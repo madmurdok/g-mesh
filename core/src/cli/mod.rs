@@ -23,6 +23,7 @@ pub mod agent_instructions;
 pub mod clean;
 pub mod config_wizard;
 pub mod init;
+pub mod map;
 pub mod plugins;
 pub mod reindex;
 pub mod status;
@@ -65,6 +66,21 @@ pub enum Command {
     Status,
     /// Wipe and rebuild the current project's index from scratch.
     Reindex,
+    /// Print (or write into AGENTS.md) a ranked, token-budgeted summary of
+    /// the project's most central files and symbols - see
+    /// docs/architecture/pushed-context-repo-map.md.
+    Map {
+        /// Token budget for the rendered map.
+        #[arg(long, default_value_t = map::DEFAULT_TOKENS)]
+        tokens: usize,
+        /// Output format when printing to stdout - ignored with `--write`.
+        #[arg(long, value_enum, default_value_t = map::Format::Text)]
+        format: map::Format,
+        /// Write the map into AGENTS.md's repo-map block instead of
+        /// printing it to stdout.
+        #[arg(long)]
+        write: bool,
+    },
     /// Inspect the installed language plugins.
     Plugins {
         #[command(subcommand)]
@@ -148,6 +164,7 @@ fn dispatch(command: Command) -> Result<()> {
         Command::Config { global } => config_wizard::run(global),
         Command::Status => status::run(),
         Command::Reindex => reindex::run(),
+        Command::Map { tokens, format, write } => map::run(tokens, format, write),
         Command::Plugins { command } => match command {
             PluginsCommand::List => plugins::run(),
         },
@@ -254,6 +271,38 @@ mod tests {
         }
     }
 
+    /// `map` with no flags at all must parse to the documented defaults:
+    /// `--tokens 1000`, `--format text`, `--write` unset.
+    #[test]
+    fn map_with_no_flags_parses_to_its_documented_defaults() {
+        match command_of(&["map"]) {
+            Command::Map { tokens, format, write } => {
+                assert_eq!(tokens, map::DEFAULT_TOKENS);
+                assert_eq!(format, map::Format::Text);
+                assert!(!write);
+            }
+            other => panic!("expected the map subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn map_accepts_tokens_format_and_write_flags() {
+        match command_of(&["map", "--tokens", "500", "--format", "json", "--write"]) {
+            Command::Map { tokens, format, write } => {
+                assert_eq!(tokens, 500);
+                assert_eq!(format, map::Format::Json);
+                assert!(write);
+            }
+            other => panic!("expected the map subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn map_rejects_an_unknown_format_value() {
+        let err = parse(&["map", "--format", "yaml"]).expect_err("yaml is not a supported format");
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
+    }
+
     /// `init` without `--agent` at all - the existing, unchanged default -
     /// parses to an empty target list.
     #[test]
@@ -320,9 +369,9 @@ mod tests {
     #[test]
     fn help_lists_every_human_facing_command_and_hides_the_daemon() {
         let help = Cli::command().render_help().to_string();
-        for name in
-            ["init", "config", "status", "reindex", "plugins", "clean", "stop", "mcp-shim"]
-        {
+        for name in [
+            "init", "config", "status", "reindex", "map", "plugins", "clean", "stop", "mcp-shim",
+        ] {
             assert!(help.contains(name), "`--help` must mention `{name}`:\n{help}");
         }
 
