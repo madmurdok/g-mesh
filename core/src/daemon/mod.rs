@@ -4,6 +4,7 @@ pub mod identity;
 pub mod indexing_status;
 pub mod lifecycle;
 pub mod manifest;
+pub mod map_refresh;
 pub mod plugin;
 pub mod registry;
 pub mod semantic;
@@ -531,6 +532,34 @@ pub fn run(root: &Path) -> Result<()> {
         }
     }
 
+    // The repo map's own debounced regeneration, on a thread of its own and
+    // fed by the watcher loop below - see `daemon::map_refresh` for the whole
+    // argument, and `docs/architecture/pushed-context-repo-map.md`'s
+    // constraint C2 for why it may never run anywhere near a request path.
+    // `None` for the overwhelmingly common case of a project that has not
+    // opted in (`[map].enabled = false`), for one that asked for
+    // `refresh = "manual"`, or for one whose index could not be opened a
+    // second time; the watcher then never pings anything and no extra thread
+    // exists at all.
+    //
+    // Built here, immediately before the watcher, because the cold-start walk
+    // above has already run: the gate it depends on (`indexing`) is only
+    // consulted per regeneration, but a refresher that existed earlier would
+    // have nothing to listen to anyway - nothing pings it until the watcher
+    // is up.
+    let map_changes = match map_refresh::MapRefresher::for_project(
+        &canonical_root,
+        &project_config.map,
+        indexing.clone(),
+    ) {
+        Some(refresher) => {
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || map_refresh::run(refresher, rx));
+            Some(tx)
+        }
+        None => None,
+    };
+
     let watcher = ProjectWatcher::new(root).context("failed to start the file watcher")?;
     {
         let conn = Arc::clone(&conn);
@@ -540,7 +569,9 @@ pub fn run(root: &Path) -> Result<()> {
         // coalesce a burst of saves into fewer plugin round trips, but
         // wiring them in is nice-to-have, not required by this ticket's
         // acceptance criteria - left for a later pass rather than scope-
-        // creeping into a batching rewrite here.
+        // creeping into a batching rewrite here. (The repo map *does* debounce
+        // - see `map_changes` above - but it debounces its own trailing-edge
+        // rebuild, not these per-file reparses.)
         thread::spawn(move || loop {
             match watcher.next_change(WATCH_POLL_INTERVAL) {
                 None => continue, // nothing arrived within the poll window; keep waiting
@@ -567,10 +598,31 @@ pub fn run(root: &Path) -> Result<()> {
                     // supervisor it resolves to owns that decision because
                     // only it can read both facts at once.
                     registry.file_changed(&conn, file_path);
+                    // Strictly *after* the reparse has been handed off and
+                    // committed, so the generation the refresher reads
+                    // already reflects it - and a bare `send` on an unbounded
+                    // channel either way, so this thread never waits on the
+                    // map's behalf. Whether anything actually changed in the
+                    // index is not decided here: the refresher answers that
+                    // from the database itself, which is what lets a saved
+                    // file no plugin claims cost a pragma read rather than a
+                    // ranking pass.
+                    if let Some(map_changes) = &map_changes {
+                        let _ = map_changes.send(());
+                    }
                 }
             }
         });
     }
+
+    // The last thing startup does, and the first moment an edit made *now*
+    // is guaranteed to be seen: the watch is registered and its thread is
+    // running. Logged because "is this daemon actually watching yet" was
+    // otherwise unanswerable from outside - a file saved between the walk
+    // finishing (`meta.bulkIndexedAt`, which is what everything downstream
+    // polls for readiness) and this point produces no event at all, since
+    // there is nothing watching to produce one.
+    eprintln!("g-mesh daemon: watching {} for changes", canonical_root.display());
 
     // Startup is over; what is left is the two idle timers and the accept
     // loop's outcome, whichever arrives first. `supervise` returning `Ok` is
