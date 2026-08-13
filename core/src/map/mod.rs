@@ -16,3 +16,4 @@
 //! - `render` (sibling task) - formats a selection as the textual map,
 //!   including the routing footer that points back at the MCP tools.
 pub mod rank;
+pub mod select;
