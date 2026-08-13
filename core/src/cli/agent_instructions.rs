@@ -31,6 +31,32 @@
 //! - [`ensure_bridge_file`] checks whether the file's first line already
 //!   reads `@AGENTS.md`. No marker is needed there because the only thing
 //!   this function ever writes is that one line, prepended once.
+//!
+//! # A second, independent block: the repo map (task #180)
+//!
+//! [`ensure_repo_map_block`] adds a *second* marker-delimited block to the
+//! same `AGENTS.md`, wrapped in its own `<!-- g-mesh:repo-map:begin -->` /
+//! `<!-- g-mesh:repo-map:end -->` markers - see
+//! `docs/architecture/pushed-context-repo-map.md`, "Interfaces > Rendered
+//! format". It follows [`ensure_agents_md`]'s write contract (marker-scoped
+//! replace, append when the marker is absent, hand-written content and the
+//! *other* block both left untouched) with one deliberate difference: the
+//! repo map's content is expected to change over the life of a project (the
+//! map is regenerated whenever the index's source changes - see the design
+//! doc's "Data Flow"), so this function always replaces the block's body
+//! in place rather than treating "marker present" as "nothing to do".
+//! Idempotence instead comes from content equality: if the freshly rendered
+//! block would produce byte-identical file contents, no write happens and
+//! `Ok(false)` is returned.
+//!
+//! It also differs from [`ensure_agents_md`] in one more way, and this one
+//! is not a style choice: per the design doc's Failure Modes table ("No
+//! `AGENTS.md`, or the map markers are absent" -> "No-op ... g-mesh does not
+//! create the file for this feature alone"), [`ensure_repo_map_block`] never
+//! creates `AGENTS.md`. If the file does not exist yet, it is a pure no-op.
+//! [`ensure_agents_md`] itself *does* create the file when absent (see
+//! above) - `g-mesh init --agent` remains the only entry point that creates
+//! `AGENTS.md` for the repo map to land in later.
 
 use std::fs;
 use std::path::Path;
@@ -42,6 +68,13 @@ use crate::cli::AgentTarget;
 const BEGIN_MARKER: &str = "<!-- g-mesh:agents-md:begin -->";
 const END_MARKER: &str = "<!-- g-mesh:agents-md:end -->";
 const BRIDGE_LINE: &str = "@AGENTS.md";
+
+/// Markers wrapping the repo-map block - see [`ensure_repo_map_block`] and
+/// the module doc's "A second, independent block" section. Distinct from
+/// [`BEGIN_MARKER`]/[`END_MARKER`] so the two blocks can be found, replaced,
+/// and removed independently of one another.
+const REPO_MAP_BEGIN_MARKER: &str = "<!-- g-mesh:repo-map:begin -->";
+const REPO_MAP_END_MARKER: &str = "<!-- g-mesh:repo-map:end -->";
 
 /// The canonical cross-tool project-instruction snippet.
 ///
@@ -150,6 +183,71 @@ pub fn ensure_bridge_file(project_root: &Path, filename: &str) -> Result<bool> {
     };
 
     fs::write(&path, new_contents).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(true)
+}
+
+/// Ensures `project_root/AGENTS.md` contains `rendered_map` wrapped in the
+/// `g-mesh:repo-map` marker comments, in place of whatever the block
+/// currently holds.
+///
+/// Three cases, matching the design doc's "Rendered format" / Failure Modes
+/// sections and mirroring [`ensure_agents_md`]'s marker-scoped contract:
+///
+/// - **No `AGENTS.md`.** No-op: returns `Ok(false)` without creating the
+///   file. Unlike [`ensure_agents_md`], this function never creates
+///   `AGENTS.md` - `g-mesh init --agent` remains the only thing that does,
+///   per the design doc's Failure Modes table.
+/// - **`AGENTS.md` exists but has no repo-map block yet** (whether or not it
+///   has the unrelated routing-snippet block, or any hand-written content).
+///   The block is appended after a blank-line separator, exactly like
+///   [`ensure_agents_md`]'s append path. Everything already in the file,
+///   including the other block, is preserved byte-for-byte above it.
+/// - **`AGENTS.md` already has a repo-map block.** Only the span between
+///   (and including) the two markers is replaced; content outside that span
+///   - hand-written or the other block - is untouched.
+///
+/// In every case, if the resulting file contents would be byte-identical to
+/// what's already on disk, nothing is written and `Ok(false)` is returned;
+/// otherwise the file is written and `Ok(true)` is returned. That equality
+/// check is what makes repeated calls with an unchanged `rendered_map`
+/// idempotent (byte-identical output) even though - unlike
+/// [`ensure_agents_md`]'s static snippet - this block's content is expected
+/// to change across calls as the index changes.
+pub fn ensure_repo_map_block(project_root: &Path, rendered_map: &str) -> Result<bool> {
+    let path = project_root.join("AGENTS.md");
+    let Some(contents) = fs::read_to_string(&path).ok() else {
+        return Ok(false);
+    };
+
+    let block = format!(
+        "{REPO_MAP_BEGIN_MARKER}\n{}\n{REPO_MAP_END_MARKER}\n",
+        rendered_map.trim_end_matches('\n')
+    );
+
+    let new_contents = match (contents.find(REPO_MAP_BEGIN_MARKER), contents.find(REPO_MAP_END_MARKER)) {
+        (Some(start), Some(end_marker_start)) if end_marker_start > start => {
+            let mut end = end_marker_start + REPO_MAP_END_MARKER.len();
+            if contents[end..].starts_with('\n') {
+                end += 1;
+            }
+            format!("{}{}{}", &contents[..start], block, &contents[end..])
+        }
+        _ => {
+            let mut new_contents = contents.clone();
+            if !new_contents.ends_with('\n') {
+                new_contents.push('\n');
+            }
+            new_contents.push('\n');
+            new_contents.push_str(&block);
+            new_contents
+        }
+    };
+
+    if new_contents == contents {
+        return Ok(false);
+    }
+
+    fs::write(&path, &new_contents).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(true)
 }
 
@@ -323,5 +421,98 @@ mod tests {
         assert!(!outcome.agents_md_written);
         assert!(!outcome.claude_md_written);
         assert!(!outcome.gemini_md_written);
+    }
+
+    #[test]
+    fn ensure_repo_map_block_is_a_noop_when_agents_md_does_not_exist() {
+        let project = project();
+
+        let written = ensure_repo_map_block(project.path(), "## Repo map (g-mesh, 10 tokens, 1 files indexed)\n").unwrap();
+
+        assert!(!written, "must not create AGENTS.md for the repo map alone");
+        assert!(!project.path().join("AGENTS.md").exists());
+    }
+
+    #[test]
+    fn ensure_repo_map_block_writing_twice_with_unchanged_input_is_byte_identical() {
+        let project = project();
+        let path = project.path().join("AGENTS.md");
+        fs::write(&path, "# My project\n").unwrap();
+        let map_text = "## Repo map (g-mesh, 10 tokens, 1 files indexed)\n\nsome disclaimer\n\nsrc/lib.rs\n  pub fn foo()\n";
+
+        let first_written = ensure_repo_map_block(project.path(), map_text).unwrap();
+        let after_first = fs::read_to_string(&path).unwrap();
+        let second_written = ensure_repo_map_block(project.path(), map_text).unwrap();
+        let after_second = fs::read_to_string(&path).unwrap();
+
+        assert!(first_written);
+        assert!(!second_written, "unchanged input must not report a write");
+        assert_eq!(after_first, after_second, "second write must be byte-identical");
+    }
+
+    #[test]
+    fn ensure_repo_map_block_leaves_the_routing_snippet_block_untouched() {
+        let project = project();
+        ensure_agents_md(project.path()).unwrap();
+        let before = fs::read_to_string(project.path().join("AGENTS.md")).unwrap();
+
+        ensure_repo_map_block(project.path(), "## Repo map (g-mesh, 10 tokens, 1 files indexed)\n").unwrap();
+
+        let after = fs::read_to_string(project.path().join("AGENTS.md")).unwrap();
+        assert!(after.contains(&before), "routing-snippet block must survive byte-for-byte: {after}");
+        assert!(after.contains(REPO_MAP_BEGIN_MARKER), "{after}");
+        assert!(after.contains(REPO_MAP_END_MARKER), "{after}");
+    }
+
+    #[test]
+    fn ensure_agents_md_leaves_the_repo_map_block_untouched() {
+        let project = project();
+        let path = project.path().join("AGENTS.md");
+        fs::write(&path, "# My project\n").unwrap();
+        ensure_repo_map_block(project.path(), "## Repo map (g-mesh, 10 tokens, 1 files indexed)\n").unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+
+        let written = ensure_agents_md(project.path()).unwrap();
+
+        assert!(written);
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains(&before), "repo-map block must survive byte-for-byte: {after}");
+        assert!(after.contains(BEGIN_MARKER), "{after}");
+    }
+
+    #[test]
+    fn ensure_repo_map_block_appends_without_disturbing_hand_written_content_when_no_marker_block_present() {
+        let project = project();
+        let path = project.path().join("AGENTS.md");
+        fs::write(&path, "# My project\n\nSome hand-written notes.\n").unwrap();
+
+        let written = ensure_repo_map_block(project.path(), "## Repo map (g-mesh, 10 tokens, 1 files indexed)\n").unwrap();
+
+        assert!(written);
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(contents.starts_with("# My project\n\nSome hand-written notes.\n"), "{contents}");
+        assert!(contents.contains(REPO_MAP_BEGIN_MARKER), "{contents}");
+        assert!(contents.contains(REPO_MAP_END_MARKER), "{contents}");
+    }
+
+    #[test]
+    fn ensure_repo_map_block_replaces_only_its_own_span_when_content_changes() {
+        let project = project();
+        let path = project.path().join("AGENTS.md");
+        fs::write(&path, "# My project\n\nSome hand-written notes.\n").unwrap();
+        ensure_repo_map_block(project.path(), "## Repo map (g-mesh, 10 tokens, 1 files indexed)\n\nold content\n").unwrap();
+
+        let written = ensure_repo_map_block(
+            project.path(),
+            "## Repo map (g-mesh, 20 tokens, 2 files indexed)\n\nnew content\n",
+        )
+        .unwrap();
+
+        assert!(written);
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(contents.starts_with("# My project\n\nSome hand-written notes.\n"), "{contents}");
+        assert!(!contents.contains("old content"), "{contents}");
+        assert!(contents.contains("new content"), "{contents}");
+        assert_eq!(contents.matches(REPO_MAP_BEGIN_MARKER).count(), 1, "the block must not be duplicated");
     }
 }
