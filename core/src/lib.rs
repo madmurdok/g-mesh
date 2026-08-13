@@ -4,6 +4,7 @@ pub mod daemon;
 pub mod embedding;
 pub mod gc;
 pub mod graph;
+pub mod map;
 pub mod mcp;
 pub mod protocol;
 pub mod shim;
