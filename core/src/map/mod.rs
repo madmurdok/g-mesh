@@ -7,13 +7,14 @@
 //! Three pieces, landing as separate tasks and slotting in here side by
 //! side:
 //!
-//! - [`rank`] (this one) - builds the file-level weighted digraph from
+//! - [`rank`] - builds the file-level weighted digraph from
 //!   `storage::edges`, runs PageRank over it, and redistributes file rank
 //!   down to individual symbols. Pure function of the DB: one read
 //!   transaction, no other I/O, no mutation.
-//! - `select` (sibling task) - takes `rank`'s output plus a token budget and
+//! - [`select`] - takes `rank`'s output plus a token budget and
 //!   returns the subset of symbols that fits.
-//! - `render` (sibling task) - formats a selection as the textual map,
-//!   including the routing footer that points back at the MCP tools.
+//! - [`render`] - formats a selection as text and JSON, including the
+//!   routing disclaimer that points back at the MCP tools (C3).
 pub mod rank;
+pub mod render;
 pub mod select;
