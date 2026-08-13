@@ -4,7 +4,8 @@
 //!
 //! - `~/.g-mesh/projects/<hash>/config.toml` - [`ProjectConfig`], one
 //!   developer's preferences for one project (plugin idle timeout, core idle
-//!   timeout, embedding model). Lives next to the project's `index.db`,
+//!   timeout, embedding model, repo-map settings). Lives next to the
+//!   project's `index.db`,
 //!   under the same per-project state directory
 //!   `storage::connection::project_dir` already computes from the project
 //!   root's hash - so this module does not invent a second way to find "the"
@@ -66,6 +67,7 @@ pub struct ProjectConfig {
     pub plugin: PluginConfig,
     pub daemon: DaemonConfig,
     pub embedding: EmbeddingConfig,
+    pub map: MapConfig,
 }
 
 /// `[plugin]`: how long the language plugin process is allowed to sit idle
@@ -115,6 +117,55 @@ impl Default for EmbeddingConfig {
         // Documented default: architecture doc's planned default
         // (`meta.embedding_model` / jina-embeddings-v2-base-code).
         Self { model: "jina-embeddings-v2-base-code".to_string() }
+    }
+}
+
+/// `[map]`: settings for the PageRank-ranked repo map pushed into
+/// `AGENTS.md`. See the architecture doc
+/// (`docs/architecture/pushed-context-repo-map.md`, "Interfaces > Config")
+/// for the full design - this module only defines the schema; nothing here
+/// selects, ranks, or renders a map, and nothing here reads it yet (that is
+/// separately-tracked tasks' job - the ranking algorithm, `map::select`
+/// rendering, the `g-mesh map` CLI subcommand, and the daemon wiring that
+/// checks `enabled` before auto-regenerating).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MapConfig {
+    /// Whether the daemon auto-regenerates the map at all. Defaults to
+    /// `false` - the feature ships opt-in until a separate g-mesh-bench
+    /// experiment task clears it for an on-by-default flip; that decision is
+    /// not made in this codebase.
+    pub enabled: bool,
+    /// Token budget passed to the (separately built) map-selection logic
+    /// when rendering the map.
+    pub tokens: usize,
+    /// How the rendered map is kept current. See [`MapRefresh`].
+    pub refresh: MapRefresh,
+}
+
+impl Default for MapConfig {
+    fn default() -> Self {
+        // Documented default: architecture doc, "Interfaces > Config".
+        Self { enabled: false, tokens: 1000, refresh: MapRefresh::OnChange }
+    }
+}
+
+/// `[map].refresh`: when the rendered map is allowed to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MapRefresh {
+    /// Regenerate whenever the index changes. The default.
+    OnChange,
+    /// Only regenerate on an explicit `g-mesh map --write` - an escape
+    /// hatch for users who want byte-stable prompts across a whole session
+    /// regardless of edits, mirroring Aider's own `--map-refresh manual`
+    /// for the same cache-stability reason (architecture doc, C2).
+    Manual,
+}
+
+impl Default for MapRefresh {
+    fn default() -> Self {
+        MapRefresh::OnChange
     }
 }
 
@@ -243,6 +294,10 @@ mod tests {
         assert_eq!(config.plugin.idle_timeout_minutes, 60);
         assert_eq!(config.daemon.core_idle_timeout_hours, 24);
         assert_eq!(config.embedding.model, "jina-embeddings-v2-base-code");
+        assert_eq!(config.map, MapConfig::default());
+        assert!(!config.map.enabled);
+        assert_eq!(config.map.tokens, 1000);
+        assert_eq!(config.map.refresh, MapRefresh::OnChange);
     }
 
     #[test]
@@ -265,6 +320,7 @@ mod tests {
             plugin: PluginConfig { idle_timeout_minutes: 15 },
             daemon: DaemonConfig { core_idle_timeout_hours: 8 },
             embedding: EmbeddingConfig { model: "custom-model".to_string() },
+            map: MapConfig { enabled: true, tokens: 500, refresh: MapRefresh::Manual },
         };
         write_toml(&path, &config).unwrap();
 
@@ -293,10 +349,56 @@ mod tests {
 
         let config: ProjectConfig = read_toml_or_default(&path).unwrap();
         assert_eq!(config.plugin.idle_timeout_minutes, 5);
-        // Omitted [daemon] and [embedding] tables still fall back to their
-        // documented defaults.
+        // Omitted [daemon], [embedding], and [map] tables still fall back to
+        // their documented defaults.
         assert_eq!(config.daemon.core_idle_timeout_hours, 24);
         assert_eq!(config.embedding.model, "jina-embeddings-v2-base-code");
+        assert_eq!(config.map, MapConfig::default());
+    }
+
+    /// Omitting `[map]` entirely - the acceptance criterion this task is
+    /// judged on - is equivalent to every documented default, in particular
+    /// `enabled = false` (the gate a later daemon-wiring task checks before
+    /// auto-regenerating the map).
+    #[test]
+    fn an_absent_map_section_is_equivalent_to_all_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "").unwrap();
+
+        let config: ProjectConfig = read_toml_or_default(&path).unwrap();
+        assert_eq!(config.map, MapConfig::default());
+        assert!(!config.map.enabled);
+        assert_eq!(config.map.tokens, 1000);
+        assert_eq!(config.map.refresh, MapRefresh::OnChange);
+    }
+
+    #[test]
+    fn an_explicit_map_section_is_parsed_including_enabled_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[map]\nenabled = true\ntokens = 500\nrefresh = \"manual\"\n").unwrap();
+
+        let config: ProjectConfig = read_toml_or_default(&path).unwrap();
+        assert!(config.map.enabled);
+        assert_eq!(config.map.tokens, 500);
+        assert_eq!(config.map.refresh, MapRefresh::Manual);
+    }
+
+    /// An invalid `refresh` value is a parse error that names the bad value,
+    /// the same way any other malformed `config.toml` fails via
+    /// [`read_toml_or_default`]'s `toml::from_str` + `with_context` - there is
+    /// no bespoke validation path for `[map]`, just the same one every other
+    /// section already relies on.
+    #[test]
+    fn an_invalid_map_refresh_value_is_a_clear_parse_error_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[map]\nrefresh = \"sometimes\"\n").unwrap();
+
+        let err = read_toml_or_default::<ProjectConfig>(&path).unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("sometimes"), "{message}");
     }
 
     #[test]
