@@ -20,8 +20,12 @@
 //!   schema field that nothing reads - out of scope here per the task's own
 //!   instructions. Skipped rather than faked.
 //! - **Low-level tuning** (traversal limits, batch size, `daemon`'s
-//!   `coreIdleTimeoutHours`) - deliberately TOML-only for power users, per
-//!   the architecture doc. The wizard reads the existing config first and
+//!   `coreIdleTimeoutHours`, the `[map]` section) - deliberately TOML-only
+//!   for power users, per the architecture doc. `[map]` in particular ships
+//!   disabled by default behind a separate bench gate (see
+//!   `docs/architecture/pushed-context-repo-map.md`), so prompting for it
+//!   here would front-run that decision. The wizard reads the existing
+//!   config first and
 //!   carries every field it does not ask about through unchanged, so running
 //!   it never resets a hand-edited value it was not asked to touch.
 //!
@@ -101,6 +105,7 @@ pub fn wizard_project<R: BufRead, W: Write>(
         plugin: PluginConfig { idle_timeout_minutes },
         daemon: existing.daemon,
         embedding: EmbeddingConfig { model },
+        map: existing.map,
     })
 }
 
@@ -230,11 +235,27 @@ mod tests {
             plugin: PluginConfig { idle_timeout_minutes: 60 },
             daemon: DaemonConfig { core_idle_timeout_hours: 24 },
             embedding: EmbeddingConfig { model: "jina-embeddings-v2-base-code".to_string() },
+            map: config::MapConfig::default(),
         };
 
         let (updated, _) = run_project_wizard(&existing, "\n\n");
 
         assert_eq!(updated, existing);
+    }
+
+    /// `[map]` is not among the fields this wizard prompts for (see the
+    /// module docs) - it must round-trip through untouched, the same way
+    /// `daemon` does.
+    #[test]
+    fn the_map_section_is_carried_through_unchanged() {
+        let existing = ProjectConfig {
+            map: config::MapConfig { enabled: true, tokens: 500, refresh: config::MapRefresh::Manual },
+            ..ProjectConfig::default()
+        };
+
+        let (updated, _) = run_project_wizard(&existing, "\n\n");
+
+        assert_eq!(updated.map, existing.map);
     }
 
     #[test]
