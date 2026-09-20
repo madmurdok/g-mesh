@@ -410,6 +410,15 @@ reach), and a same-file edge now says `resolved: true`. Corpus-wide that
 moves `resolved: false` from 100% of edges to ~8% — the cross-file ones core
 really could not confirm.
 
+The other half of trusting a result is knowing what it does not claim.
+`docs/architecture/tool-answer-guarantees.md` states, per marker, what each
+one asserts and what it is scoped to; which boundaries are narrower than a
+natural-language prompt implies; and the answers currently known to be wrong,
+each with the query that produces it and its open task. Several of those
+guarantees are language-dependent, and the response never says which language
+it was measured on — so a guarantee established on TypeScript is a guarantee
+about TypeScript until someone measures it elsewhere.
+
 Measured on the same prompt against the same project, before and after
 (4 samples each, `claude -p`, sonnet): mean cost $0.081 → $0.050, mean turns
 6.5 → 4.25, and the long verification tails (one run spent 6 greps and 3 reads
