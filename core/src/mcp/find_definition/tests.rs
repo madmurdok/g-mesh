@@ -963,3 +963,172 @@ fn a_semantic_page_is_labelled_as_candidates_and_carries_ids_to_requery() {
     assert_eq!(body["ambiguous"], false, "these are not competing readings of one name");
     assert_eq!(body["results"][0]["id"], "near", "the handle to re-query with must be present");
 }
+
+// --- rung 3.5: qualifiedName suffix --------------------------------------
+
+fn decl(conn: &mut Connection, id: &str, name: &str, qualified_name: &str, file: &str, language: &str) {
+    upsert_node(conn, NodeRecord::new(id, "Function", name, qualified_name, file, language)).unwrap();
+}
+
+/// `count` inbound `CALLS` edges onto `id`, from fresh callers.
+fn called(conn: &mut Connection, id: &str, count: usize) {
+    for i in 0..count {
+        let caller = format!("{id}_caller{i}");
+        decl(conn, &caller, &caller, &caller, "callers.rs", "rust");
+        upsert_edge(
+            conn,
+            EdgeRecord::new(format!("{id}_call{i}"), &caller, id, "CALLS", "tree-sitter", true),
+        )
+        .unwrap();
+    }
+}
+
+/// g-mesh's own shape: `read` is declared several times, so the bare name is
+/// ambiguous, and `IndexStore::read` is a tail of exactly one qualifiedName.
+fn index_store_project() -> Connection {
+    let mut conn = setup();
+    decl(&mut conn, "is_read", "read", "storage::index_store::IndexStore::read", "store.rs", "rust");
+    decl(&mut conn, "cr_read", "read", "io::ChunkedReader::read", "io.rs", "rust");
+    decl(&mut conn, "free_read", "read", "config::read", "config.rs", "rust");
+    conn
+}
+
+/// **Control.** Remove the `by_qualified_name_suffix` arm from
+/// `resolve_symbol_name`: both spellings fall through to the refusal.
+#[test]
+fn a_partial_path_resolves_by_its_qualified_name_suffix() {
+    let conn = index_store_project();
+    for query in ["IndexStore::read", "index_store::IndexStore::read"] {
+        let body = json_body(&resolved_by_name(&conn, query).unwrap());
+        assert_eq!(body["id"], "is_read", "{query}: {body}");
+        assert_eq!(body["resolvedBy"], "qualifiedNameSuffix", "{query}: {body}");
+        assert_eq!(body["qualifiedName"], "storage::index_store::IndexStore::read", "{query}");
+    }
+}
+
+/// **Control.** Make `suffix::at_boundary` accept any prefix (`Some(_) =>
+/// true`): `Store::read` resolves to `IndexStore::read`.
+#[test]
+fn a_suffix_that_splits_a_segment_is_not_a_match() {
+    let conn = index_store_project();
+    let text = error_text(&resolved_by_name(&conn, "Store::read").unwrap());
+    assert!(text.contains("no symbol named 'Store::read' found"), "{text}");
+}
+
+/// A Rust field is `module::T.f` and its getter `module::T::f`; each
+/// spelling reaches its own node, and neither answers for the other.
+///
+/// **Control.** Drop `"."` from Rust's set in `suffix::separators`: the
+/// field query is refused while the getter query still resolves.
+#[test]
+fn a_rust_field_resolves_by_its_dotted_suffix_and_its_getter_by_colons() {
+    let mut conn = setup();
+    upsert_node(
+        &mut conn,
+        NodeRecord::new("field", "Variable", "total", "gaps::Ledger.total", "gaps.rs", "rust"),
+    )
+    .unwrap();
+    decl(&mut conn, "getter", "total", "gaps::Ledger::total", "gaps.rs", "rust");
+
+    let body = json_body(&resolved_by_name(&conn, "Ledger.total").unwrap());
+    assert_eq!(
+        (body["id"].as_str(), body["resolvedBy"].as_str()),
+        (Some("field"), Some("qualifiedNameSuffix"))
+    );
+    let body = json_body(&resolved_by_name(&conn, "Ledger::total").unwrap());
+    assert_eq!(
+        (body["id"].as_str(), body["resolvedBy"].as_str()),
+        (Some("getter"), Some("qualifiedNameSuffix"))
+    );
+}
+
+/// Two trait impls of one self type: `Stream::read` is a tail of both, so it
+/// is the same ranked page as an ambiguous name - most inbound edges first.
+///
+/// **Control.** Return `matched.remove(0)` for any non-empty match set: the
+/// page becomes a single resolution. Reverse the ranking in
+/// `pagination::paginate_by_score` and the order assertion fails.
+#[test]
+fn a_suffix_several_declarations_end_in_is_a_ranked_ambiguity() {
+    let mut conn = setup();
+    decl(&mut conn, "unix", "read", "ipc::unix::<Stream as Read>::read", "unix.rs", "rust");
+    decl(&mut conn, "windows", "read", "ipc::windows::<Stream as Read>::read", "windows.rs", "rust");
+    called(&mut conn, "windows", 2);
+
+    let body = json_body(&resolved_by_name(&conn, "Stream::read").unwrap());
+    assert_eq!(body["resolvedBy"], "nameAmbiguous", "{body}");
+    assert_eq!(body["ambiguous"], true);
+    let ids: Vec<&str> =
+        body["results"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["windows", "unix"], "inbound edge count descending");
+
+    // Re-querying a candidate's own qualifiedName takes rung 2.
+    let body = json_body(&resolved_by_name(&conn, "ipc::unix::<Stream as Read>::read").unwrap());
+    assert_eq!((body["id"].as_str(), body["resolvedBy"].as_str()), (Some("unix"), Some("qualifiedName")));
+}
+
+/// Each language's own separators: TypeScript `#` (instance) and `.`
+/// (static), Python and Go `.`. A TypeScript instance member written with
+/// `.` is refused, since matching is by exact spelling.
+///
+/// **Control.** Map every language to `["::"]` in `suffix::separators`:
+/// every positive case here is refused.
+#[test]
+fn each_language_matches_on_its_own_separators() {
+    let mut conn = setup();
+    decl(&mut conn, "ts_inst", "declareSymbol", "extract.Extractor#declareSymbol", "x.ts", "typescript");
+    decl(&mut conn, "ts_static", "get", "scene.ShapeCache.get", "s.ts", "typescript");
+    decl(&mut conn, "py", "meth", "pkg.mod.Klass.meth", "mod.py", "python");
+    decl(&mut conn, "go", "Close", "render.Server.Close", "server.go", "go");
+
+    for (query, id) in [
+        ("Extractor#declareSymbol", "ts_inst"),
+        ("ShapeCache.get", "ts_static"),
+        ("Klass.meth", "py"),
+        ("mod.Klass.meth", "py"),
+        ("Server.Close", "go"),
+    ] {
+        let body = json_body(&resolved_by_name(&conn, query).unwrap());
+        assert_eq!(
+            (body["id"].as_str(), body["resolvedBy"].as_str()),
+            (Some(id), Some("qualifiedNameSuffix")),
+            "{query}"
+        );
+    }
+    let text = error_text(&resolved_by_name(&conn, "Extractor.declareSymbol").unwrap());
+    assert!(text.contains("no symbol named"), "{text}");
+}
+
+/// Queries rungs 2 and 3 answer keep their answer and label, even where a
+/// longer qualifiedName also ends in the same spelling.
+///
+/// **Control.** Move the rung ahead of `find_by_qualified_name` in
+/// `resolve_symbol_name` (answer from it whenever it matches): `pkg_b::run`
+/// becomes an ambiguity over `n2` and `n3`.
+#[test]
+fn a_query_the_earlier_rungs_answer_is_answered_as_before() {
+    let mut conn = setup();
+    decl(&mut conn, "n2", "run", "pkg_b::run", "b.rs", "rust");
+    decl(&mut conn, "n3", "run", "outer::pkg_b::run", "c.rs", "rust");
+    decl(&mut conn, "solo", "only_one", "pkg::only_one", "d.rs", "rust");
+
+    let body = json_body(&resolved_by_name(&conn, "pkg_b::run").unwrap());
+    assert_eq!((body["id"].as_str(), body["resolvedBy"].as_str()), (Some("n2"), Some("qualifiedName")));
+    let body = json_body(&resolved_by_name(&conn, "only_one").unwrap());
+    assert_eq!((body["id"].as_str(), body["resolvedBy"].as_str()), (Some("solo"), Some("name")));
+    let body = json_body(&resolved_by_name(&conn, "run").unwrap());
+    assert_eq!(body["resolvedBy"], "nameAmbiguous");
+}
+
+/// `_` is a `LIKE` wildcard; candidates are fetched by name equality, so
+/// `read_all` never reaches a declaration named `readXall`.
+///
+/// **Control.** Replace `find_by_names`' `name IN (...)` with
+/// `name LIKE ?1` on the last segment: `store::read_all` resolves to `x`.
+#[test]
+fn an_underscore_in_the_query_is_not_a_wildcard() {
+    let mut conn = setup();
+    decl(&mut conn, "x", "readXall", "store::readXall", "s.rs", "rust");
+    let text = error_text(&resolved_by_name(&conn, "store::read_all").unwrap());
+    assert!(text.contains("no symbol named 'store::read_all' found"), "{text}");
+}

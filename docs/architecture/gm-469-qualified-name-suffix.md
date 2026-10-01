@@ -1,7 +1,9 @@
 # GM-469: a qualifiedName-suffix rung in the resolution ladder
 
-Status: design (S4), for owner review. `resolvedBy` is a public field, so the
-new value and the guidance line that lists it are the owner's call.
+Status: accepted 2026-10-01, implemented without tier B. Owner decisions:
+(1) the new `qualifiedNameSuffix` value plus one word in the guidance line;
+(2) no separator-insensitive fallback (tier B is not built); (3) no
+`idx_nodes_name` here. The sections below are the design as reviewed.
 
 ## Problem, reproduced
 

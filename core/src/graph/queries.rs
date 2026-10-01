@@ -219,6 +219,21 @@ pub fn find_by_name(conn: &Connection, name: &str, file_path: Option<&str>) -> R
     rows.collect::<rusqlite::Result<_>>().context("failed to look up nodes by name")
 }
 
+/// Declarations named any of `names`, in one scan. Bound as `name IN (...)`
+/// and compared for equality, never `LIKE`: `_`, in most identifiers, is a
+/// `LIKE` wildcard.
+pub fn find_by_names(conn: &Connection, names: &[&str]) -> Result<Vec<NodeRecord>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+    let declaration = declaration_only("");
+    let mut stmt =
+        conn.prepare(&format!("SELECT * FROM nodes WHERE name IN ({placeholders}) AND {declaration}"))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(names.iter()), map_node_row)?;
+    rows.collect::<rusqlite::Result<_>>().context("failed to look up nodes by names")
+}
+
 /// Nodes declared in a file whose stem is `name` - `DropdownMenuGroup` finds
 /// `.../DropdownMenuGroup.tsx`.
 ///
