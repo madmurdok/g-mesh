@@ -9,6 +9,10 @@ Jobs (eval/gpu/jobs/gm730-<job>.toml):
     gte-grid, gte-final   train_encoder.py --model gte-small: 6 configs; frozen config + shuffled control
     rr-qat                train_ce.py --stage qat: quantization-aware fine-tune of the RR final model
                           (docs/design/GM-734-rr-qat.md), started from that run's onnx-fp32 export
+    jabs-grid, jabs-final route jabs (docs/design/GM-738-absent-negatives.md, sections 2.3 and 3):
+                          J's frozen config plus the absent term, lambda grid {0, 0.5, 2, 8};
+                          written as gm738-jabs-*.toml (its own ledger in budget.py), data set
+                          gm738-absent-v1 ($GM738_ABSENT), no teacher (alpha 0)
 A grid job has one step per config, named as `grid(route)` names it; a final
 job's steps are `final` and `shuffled`, with the args frozen in
 final_configs.json (freeze.py). `max_minutes` is the section 5 table and is
@@ -27,8 +31,8 @@ family's time factor relative to g5 (FAMILIES). The g5 jobs carry no
 Before launching any job: `budget.py check --job <toml>` (S3 and route caps).
 
 usage: make_jobs.py teacher [--family F] [--out-dir DIR]
-       make_jobs.py grid --route rr|jina|gte [--no-teacher] [--family F] [--out-dir DIR]
-       make_jobs.py final --route rr|jina|gte --final final_configs.json [--no-teacher] [--family F] [--out-dir DIR]
+       make_jobs.py grid --route rr|jina|gte|jabs [--no-teacher] [--family F] [--out-dir DIR]
+       make_jobs.py final --route rr|jina|gte|jabs --final final_configs.json [--no-teacher] [--family F] [--out-dir DIR]
        make_jobs.py qat --init-run <pulled rr-final run dir> [--family F] [--out-dir DIR]
 """
 
@@ -48,7 +52,7 @@ CHECKPOINT_MINUTES = 10
 GRACE_SECONDS = 30
 MAX_ATTEMPTS = 5
 MAX_MINUTES = {"rr-teacher": 60, "rr-grid": 190, "rr-final": 60, "jina-grid": 395, "jina-final": 180,
-               "gte-grid": 140, "gte-final": 60, "rr-qat": 60}
+               "gte-grid": 140, "gte-final": 60, "rr-qat": 60, "jabs-grid": 240, "jabs-final": 180}
 # S2: 2x the section 5 estimate (instance-hours) of each job, in minutes; rr-grid is
 # the measured bf16 job ETA (156 min) plus margin; gte-grid is the measured probe ETA
 # (111 min) plus margin; jina-grid is the g6e probe ETA without checkpointing (139.5 min)
@@ -57,7 +61,7 @@ MAX_MINUTES = {"rr-teacher": 60, "rr-grid": 190, "rr-final": 60, "jina-grid": 39
 # training, dev rows, export), so its limit is max_minutes less boot (BOOT_MINUTES 5 in
 # budget.py) and 3 min of margin
 ETA_LIMIT_MINUTES = {"rr-teacher": 48, "rr-grid": 170, "rr-final": 48, "jina-grid": 360, "jina-final": 180,
-                     "gte-grid": 125, "gte-final": 48, "rr-qat": 52}
+                     "gte-grid": 125, "gte-final": 48, "rr-qat": 52, "jabs-grid": 210, "jabs-final": 150}
 NO_TEACHER_SUFFIX = "-nt"
 # Per GPU family: the instance types a job is pinned to (None: config.toml's, the g5 sizes)
 # and the job's expected wall time relative to g5 (A10G), which scales max_minutes and
@@ -68,8 +72,10 @@ FAMILIES = {
     "g6": {"instance_types": ["g6.xlarge", "g6.2xlarge"], "time_factor": 1.6},  # L4 24 GB
 }
 DEFAULT_FAMILY = "g5"
-ROUTES = ("rr", "jina", "gte")
-ENTRY = {"rr": f"{REL}/train_ce.py", "jina": f"{REL}/train_encoder.py", "gte": f"{REL}/train_encoder.py"}
+ROUTES = ("rr", "jina", "gte")  # the GM-730 routes, whose job TOMLs are committed
+ALL_ROUTES = ROUTES + ("jabs",)
+ENTRY = {"rr": f"{REL}/train_ce.py", "jina": f"{REL}/train_encoder.py", "gte": f"{REL}/train_encoder.py",
+         "jabs": f"{REL}/train_encoder.py"}
 COMMON = {
     "rr": ["--epochs", "2", "--batch", "32", "--max-len", "256", "--bf16", "--seed", SEED],
     "jina": ["--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8",
@@ -77,9 +83,15 @@ COMMON = {
     "gte": ["--model", "gte-small", "--epochs", "3", "--batch", "64", "--docs-per-query", "8",
             "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--seed", SEED],
 }
+COMMON["jabs"] = list(COMMON["jina"])
+# J's frozen config (gm730-jina-final, full-lr1e-5-a0) and the absent-term grid of route jabs
+J_FROZEN = ["--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0"]
+JABS_LAMBDAS = ("0", "0.5", "2", "8")
+GM738_ABSENT = {"name": "gm738-absent-v1", "env": "GM738_ABSENT", "local_root": f"~/Projects/ClaudeProjects/g-mesh-data/gm738/absent-v1",
+                "include": ["train.jsonl", "dev.jsonl", "manifest.json"]}
 LORA_TARGETS = "query,key,value,dense,up_gated_layer,down_layer"  # the six Linear names of JinaBert (M9)
-CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled"}
-SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small"}
+CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled", "jabs": "shuffled"}
+SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small", "jabs": "jina"}
 D = "~/Projects/ClaudeProjects/g-mesh-data"
 
 
@@ -97,6 +109,10 @@ def grid(route, teacher=True):
     elif route == "gte":
         out = [(f"lr{lr}-a{a}", ["--lr", lr, "--tau", "0.05", "--alpha", a])
                for lr in ("2e-5", "5e-5", "1e-4") for a in ("0.5", "1.0")]
+    elif route == "jabs":
+        # abs-l0 keeps J's selection rule (best MRR) and forwards no absent row: the J replica
+        out = [(f"abs-l{lam}", J_FROZEN + ["--absent-dir", "$GM738_ABSENT", "--absent-weight", lam]
+                + (["--select", "absent"] if lam != "0" else [])) for lam in JABS_LAMBDAS]
     else:
         raise SystemExit(f"unknown route {route}")
     if not teacher and route == "rr":
@@ -128,10 +144,12 @@ def data_sets(job, route, teacher=True, init_root=None):
         out += [{"name": "gm730-ct-pairs", "env": "GM730_CT", "local_root": f"{D}/gm730/ct", "include": ["*"]},
                 hf_set(SNAPSHOT["rr-teacher"])]
         return out
-    if route in ("jina", "gte"):
+    if route in ("jina", "gte", "jabs"):
         out.append({"name": "gm456-v0.4-full-gm730", "env": "GM456_DATA", "local_root": f"{D}/gm456",
                     "include": ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]})
-    if teacher:
+    if route == "jabs":
+        out.append(dict(GM738_ABSENT))
+    elif teacher:
         out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": f"{D}/gm730/teacher", "include": ["*"]})
     out.append(hf_set(SNAPSHOT[route]))
     if init_root is not None:
@@ -142,6 +160,14 @@ def data_sets(job, route, teacher=True, init_root=None):
 
 def q(s):
     return json.dumps(s)
+
+
+TASK = {"gm730": "GM-730", "gm738": "GM-738"}
+
+
+def prefix(job):
+    """The ledger prefix of a job's name and file: gm738 for route jabs, else gm730."""
+    return "gm738" if job.startswith("jabs-") else "gm730"
 
 
 def job_name(job, teacher=True, family=DEFAULT_FAMILY):
@@ -170,7 +196,7 @@ def render(job, header, steps, data, teacher=True, family=DEFAULT_FAMILY):
         header = header + [f"On {family} ({', '.join(types)}): max_minutes and --eta-limit-minutes are the g5",
                            f"values x {FAMILIES[family]['time_factor']}, rounded up."]
     lines = [f"# {line}" if line else "#" for line in header] + [
-        f"name = {q('gm730-' + job_name(job, teacher, family))}",
+        f"name = {q(prefix(job) + '-' + job_name(job, teacher, family))}",
         f"requirements = {q(REQUIREMENTS)}",
         "smoke = true",
         f"max_minutes = {scaled(MAX_MINUTES[job], family)}",
@@ -199,8 +225,9 @@ def teacher_job(family=DEFAULT_FAMILY):
 
 def grid_job(route, teacher=True, family=DEFAULT_FAMILY):
     steps = [(name, ENTRY[route], ["--stage", "grid"] + COMMON[route] + args) for name, args in grid(route, teacher)]
-    hdr = [f"GM-730 job {route}-grid: the pre-registered dev grid, one step per config",
-           f"({'with' if teacher else 'without'} the RR-T teacher; written by make_jobs.py)."]
+    hdr = [f"{TASK[prefix(route + '-')]} job {route}-grid: the pre-registered dev grid, one step per config",
+           ("(alpha 0, no teacher; written by make_jobs.py)." if route == "jabs" else
+            f"({'with' if teacher else 'without'} the RR-T teacher; written by make_jobs.py).")]
     return render(f"{route}-grid", hdr, steps, data_sets(f"{route}-grid", route, teacher), teacher, family)
 
 
@@ -217,10 +244,12 @@ def final_job(route, final_configs, teacher=True, family=DEFAULT_FAMILY):
     entry = fc[route]
     if not entry.get("s4", {}).get("pass"):
         raise SystemExit(f"{final_configs}: route {route} failed its S4 dev gate; no final job")
+    if not entry.get("s1", {"pass": True}).get("pass"):
+        raise SystemExit(f"{final_configs}: route {route} failed its S1 replica check; no final job")
     args = list(entry["args"])
     steps = [("final", ENTRY[route], ["--stage", "final"] + COMMON[route] + args),
              ("shuffled", ENTRY[route], ["--stage", "final", "--control", CONTROL[route]] + COMMON[route] + args)]
-    hdr = [f"GM-730 job {route}-final: frozen config {entry['name']} and its {CONTROL[route]} control,",
+    hdr = [f"{TASK[prefix(route + '-')]} job {route}-final: frozen config {entry['name']} and its {CONTROL[route]} control,",
            "each exported, quantised and parity-checked at the end of its step",
            f"(final_configs.json sha256 {sha}; written by make_jobs.py)."]
     return render(f"{route}-final", hdr, steps, data_sets(f"{route}-final", route, teacher), teacher, family)
@@ -275,7 +304,7 @@ def write(job, text, out_dir):
     """Write the TOML and check it loads as a GM-457 job."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"gm730-{job}.toml"
+    path = out_dir / f"{prefix(job)}-{job}.toml"
     path.write_text(text)
     sys.path.insert(0, str(REPO / "eval" / "gpu"))
     import gpu_train
@@ -293,7 +322,7 @@ def main(argv=None):
     qa = sub.add_parser("qat")
     qa.add_argument("--init-run", required=True, type=Path, help="the pulled rr-final run dir")
     for p in (g, f):
-        p.add_argument("--route", required=True, choices=ROUTES)
+        p.add_argument("--route", required=True, choices=ALL_ROUTES)
         p.add_argument("--no-teacher", action="store_true")
     f.add_argument("--final", required=True, type=Path)
     for p in (t, g, f, qa):

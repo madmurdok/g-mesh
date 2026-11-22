@@ -14,6 +14,14 @@ usage: gm697_floor_refit.py --run <runs/jina-v2-base-code-int8-structured>
            [--json out.json] [--table out.md]
            [--report report_<arm>.json [--report-arm <arm dir name>]]
 
+--match-base-run <base run> --floors-out FILE: the matched false-alarm floors of the
+--run arm, written as a flat {language: floor} JSON (gm461 --floors-json and
+gm452_paired_bootstrap --floors matched read it), and nothing else is computed.
+Per language r_L = the share of the base arm's FIT pool (q5.fit_pool: rank-1
+positives, mechanical or not held out) below the shipped floor; the arm's floor
+is its own FIT pool cut at r_L (q5.fit_floors with rates). Control: the base
+matched to itself must return the shipped floors within MATCH_TOL, else exit 3.
+
 Without --report the controls C1-C3 compare against the base arm's constants
 read from docs/results. With --report they compare the chosen arm against
 that report's `arms[<arm>]`: C1 the D6 floors, C2 (refit) the confident-wrong
@@ -49,6 +57,7 @@ import gm468_name_floors as g468  # noqa: E402
 REPO = HERE.parents[1]
 LANGS = ("go", "python", "rust", "typescript")
 TOP = g468.TOP
+MATCH_TOL = 0.01
 
 
 def name_held_out(qid):
@@ -199,6 +208,39 @@ def check(label, got, want, results):
     return ok
 
 
+def base_rates(base_outs, shipped):
+    """language -> share of the base FIT pool scores below the shipped floor."""
+    pool = q5.fit_pool(base_outs)
+    return {l: sum(1 for x in pool[l] if x < shipped[l]) / len(pool[l]) for l in sorted(pool) if l in shipped}
+
+
+def matched_floors(outs, base_outs, shipped):
+    """(floors of `outs` at the base's rates r_L, r_L, the base matched to itself)."""
+    rates = base_rates(base_outs, shipped)
+    return q5.fit_floors(outs, rates)[0], rates, q5.fit_floors(base_outs, rates)[0]
+
+
+def match_main(a):
+    shipped = sfr.structured_floors()
+    outs, base = load(a.run, a.eval_dir), load(a.match_base_run, a.eval_dir)
+    floors, rates, self_match = matched_floors(outs, base, shipped)
+    off = {l: round(abs(self_match[l] - shipped[l]), 4) for l in LANGS}
+    print(f"shipped floors {shipped}")
+    print(f"base FIT rates below shipped r_L {({l: round(r, 4) for l, r in rates.items()})}")
+    print(f"control: base matched to itself {self_match}, |diff| {off} (<= {MATCH_TOL})")
+    print(f"matched floors of {a.run}: {floors}")
+    if set(floors) != set(LANGS):
+        sys.exit(f"STOP: matched floors cover {sorted(floors)}, not {list(LANGS)}")
+    if a.floors_out:
+        Path(a.floors_out).write_text(json.dumps({l: floors[l] for l in LANGS}, indent=1) + "\n")
+        Path(a.floors_out).with_suffix(".meta.json").write_text(json.dumps(
+            {"run": str(a.run), "baseRun": str(a.match_base_run), "rates": rates, "shipped": shipped,
+             "baseSelfMatch": self_match, "floors": floors}, indent=1) + "\n")
+    if any(v > MATCH_TOL + 1e-9 for v in off.values()):
+        print("CONTROL FAILED: the base matched to itself is not the shipped floors", file=sys.stderr)
+        sys.exit(3)
+
+
 def selftest(results):
     """Each comparison must fail on a planted mismatch (as S19 did)."""
     planted = [(1, 2), (3, 4)]
@@ -218,7 +260,11 @@ def main():
     ap.add_argument("--table")
     ap.add_argument("--report", help="report_*.json of the arm: controls read their expected values from it")
     ap.add_argument("--report-arm", help="arm key in the report (default: the --run directory name)")
+    ap.add_argument("--match-base-run", help="base arm runs dir: write --run's matched false-alarm floors and stop")
+    ap.add_argument("--floors-out", help="with --match-base-run: the flat {language: floor} JSON")
     a = ap.parse_args()
+    if a.match_base_run:
+        return match_main(a)
 
     outs = load(a.run, a.eval_dir)
     shipped = sfr.structured_floors()
