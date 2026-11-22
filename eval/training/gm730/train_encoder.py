@@ -517,6 +517,9 @@ def run(a, argv):
                   "docsPerStep": [], "trainSeconds": 0.0, "done": False}
             if absent:
                 st.update(epochEvals={0: ev0}, devAbsent={0: cw0}, absLosses=[], absHistory=[])
+            if a.stage == "final" and a.select == "absent":
+                # J's best-MRR epoch and params, the export when no epoch lands in the MRR band
+                st.update(mrrBest=m0["mrr"], mrrEpoch=0, mrrParams=st["bestParams"])
             L.progress(f"{out}: epoch 0 dev MRR {m0['mrr']:.4f} r@10 {m0['recall@10']:.4f}")
         probe = L.Probe.of(f"{route} {name}", total_steps, a)
         t_run = time.monotonic()
@@ -555,6 +558,9 @@ def run(a, argv):
                     st.update(best=m["mrr"], bestEpoch=epoch, bestEvals=ev)
                     if a.stage == "final":
                         st["bestParams"] = L.trainable_state(model)
+                if a.stage == "final" and m["mrr"] > st["mrrBest"]:
+                    st.update(mrrBest=m["mrr"], mrrEpoch=epoch,
+                              mrrParams=st["bestParams"] if sel == epoch else L.trainable_state(model))
             elif m["mrr"] > st["best"]:
                 st.update(best=m["mrr"], bestEpoch=epoch, bestEvals=ev)
                 if a.stage == "final":
@@ -568,15 +574,23 @@ def run(a, argv):
     sel_info = None
     if a.select == "absent":
         # without --mrr-ref the band's reference is only known at the end
+        # the band check is a recorded verdict (selection.inBand, read by gm738_go_rule.py
+        # --final-result), never a stop: a final run always exports and writes its metrics
         sel = L.select_epoch(st["history"], "absent", a.mrr_band, a.mrr_ref)
+        sel_info = {"rule": "absent", "band": a.mrr_band, "ref": a.mrr_ref, "inBand": sel is not None}
         if sel is None:
             sel = L.select_epoch(st["history"], "mrr")
-            sel_info = {"rule": "absent", "fallback": "no epoch >= 1 in the MRR band; best MRR"}
-        else:
-            sel_info = {"rule": "absent", "band": a.mrr_band, "ref": a.mrr_ref}
+            sel_info["fallback"] = "no epoch >= 1 in the MRR band; best MRR"
+            L.progress(f"{out}: no epoch >= 1 in the MRR band (ref {a.mrr_ref}, band {a.mrr_band}); "
+                       f"fallback to the best-MRR epoch {sel} (selection.inBand false)")
         if sel != st["bestEpoch"]:
             if a.stage == "final":
-                raise SystemExit(f"selected epoch {sel} != the online choice {st['bestEpoch']}")
+                # online choice and end choice agree inside the band (fixed --mrr-ref), so only the
+                # fallback differs; its params were kept online as mrrParams
+                if sel_info["inBand"] or sel != st["mrrEpoch"]:
+                    raise SystemExit(f"selected epoch {sel} != the online choice {st['bestEpoch']} "
+                                     f"(best-MRR epoch {st['mrrEpoch']})")
+                st["bestParams"] = st["mrrParams"]
             st.update(bestEpoch=sel, bestEvals=st["epochEvals"][sel], best=st["history"][sel]["mrr"])
     res = L.result_json(route, name, grid_args, st["bestEpoch"], st["baseEvals"], st["bestEvals"], a.seed, a.resamples,
                         absent_block(st, a, sel_info) if absent else None)
@@ -589,6 +603,8 @@ def run(a, argv):
             "checkpointBytes": (out / "checkpoint.pt").stat().st_size}
     if absent:
         info["absent"] = dict(data.absent_info, devAbsent={str(k): v for k, v in sorted(st["devAbsent"].items())})
+    if sel_info is not None:
+        info["selection"] = sel_info
     ok = True
     if a.stage == "final":
         L.load_trainable(model, st["bestParams"])

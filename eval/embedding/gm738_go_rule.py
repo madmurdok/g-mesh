@@ -14,13 +14,18 @@ Stage B (stack mode: base = today's stack, candidate = J' + L6), the D3 clauses:
   NAME  name misled <= 3% in every language at the candidate's floors (--*-name-rates:
         a flat {language: rate} JSON, rates as fractions)
 B1 (the decision) is stage B with J' at matched false-alarm floors, plus
-  MIS   NL pooled misled point <= +2 pts (else the match failed and B1 is void).
+  MIS   NL pooled misled point <= +2 pts. A MIS failure is not a B1 FAIL: the match
+        failed and the comparison is void (D4).
 B0 (D3 as-is, J' at its D6 floors) is reported next to it and decides nothing.
+SEL (--final-result, the final run's result.json): the trained J' epoch was chosen by
+  the absent rule inside the MRR band (absent.selection.inBand). False: J' is the
+  best-MRR fallback epoch, not the pre-registered selection, and the comparison is void.
 
-Go = stage A passes and B1 passes. With --stage-a-only, go = stage A passes (the gate
-before the L6 re-scoring).
+Go = stage A passes and B1 passes and nothing is void. With --stage-a-only, go = stage A
+passes (the gate before the L6 re-scoring) and nothing is void. Exit 0 go, 1 no-go,
+3 void (no go: the comparison says nothing about J').
 
-usage: gm738_go_rule.py --stage-a A.json [--stage-a-only]
+usage: gm738_go_rule.py --stage-a A.json [--stage-a-only] [--final-result result.json]
            [--b1 B1.json --b1-name-rates R1.json] [--b0 B0.json --b0-name-rates R0.json]
 """
 import argparse
@@ -34,6 +39,7 @@ A_MRR_DROP = 0.010
 B_CWA_UPPER = 0.05
 NAME_MISLED = 0.03
 B1_MISLED_POINT = 0.02
+VOID_EXIT = 3
 
 
 def row(d, key, metric):
@@ -56,8 +62,8 @@ def stage_a(d):
              f"J' {mrr['cand']:.4f} vs J {mrr['base']:.4f}")]
 
 
-def stage_b(d, name_rates, matched):
-    """[(clause, pass, value text)] of the D3 clauses (B1 adds MIS)."""
+def stage_b(d, name_rates):
+    """[(clause, pass, value text)] of the D3 clauses."""
     cwp = row(d, "NL/pooled", "cw_pos")
     per_lang = {l: row(d, f"NL/{l}", "cw_pos")["point"] for l in LANGS}
     cwa = row(d, "NL/pooled", "cw_abs")
@@ -72,11 +78,25 @@ def stage_b(d, name_rates, matched):
     out.append((f"NAME misled <= {100 * NAME_MISLED:.0f}% in every language",
                 all(name_rates[l] <= NAME_MISLED + 1e-12 for l in LANGS),
                 " ".join(f"{l} {100 * name_rates[l]:.1f}%" for l in LANGS)))
-    if matched:
-        mis = row(d, "NL/pooled", "misled")
-        out.append((f"MIS NL pooled misled point <= +{100 * B1_MISLED_POINT:.0f} pts (the match held)",
-                    mis["point"] <= B1_MISLED_POINT + 1e-12, f"{100 * mis['point']:+.1f} pts"))
     return out
+
+
+def match_held(d):
+    """B1's MIS clause as (clause, held, value text): the matched floors kept the stack's
+    misled within +2 pts of today's; not held -> B1 is void, not failed."""
+    mis = row(d, "NL/pooled", "misled")
+    return (f"MIS NL pooled misled point <= +{100 * B1_MISLED_POINT:.0f} pts (the match held)",
+            mis["point"] <= B1_MISLED_POINT + 1e-12, f"{100 * mis['point']:+.1f} pts")
+
+
+def selection_in_band(result):
+    """SEL as (clause, held, value text) from the final run's result.json."""
+    sel = (result.get("absent") or {}).get("selection")
+    if not sel or sel.get("rule") != "absent" or "inBand" not in sel:
+        raise SystemExit("STOP: --final-result has no absent.selection.inBand (a --select absent run's result.json)")
+    return ("SEL final epoch chosen by the absent rule inside the MRR band", bool(sel["inBand"]),
+            f"epoch {result['best']['epoch']} dev MRR {result['best']['mrr']:.4f}, ref {sel.get('ref')}, "
+            f"band {sel.get('band')}" + ("" if sel["inBand"] else f"; {sel.get('fallback')}"))
 
 
 def report(label, clauses):
@@ -91,18 +111,36 @@ def load(path):
     return json.loads(Path(path).read_text())
 
 
-def decide(a_json, b1=None, b1_rates=None, b0=None, b0_rates=None, stage_a_only=False):
-    """(go, {stage: pass}); prints every clause."""
-    res = {"A": report("stage A", stage_a(a_json))}
+def void_check(label, clause):
+    """Print a void-or-held clause; the void reason or None."""
+    c, held, v = clause
+    print(f"{label} {'held' if held else 'VOID'}: {c}: {v}")
+    return None if held else f"{label}: {c}: {v}"
+
+
+def decide(a_json, b1=None, b1_rates=None, b0=None, b0_rates=None, stage_a_only=False, final_result=None):
+    """(verdict "GO" | "NO-GO" | "VOID", {stage: pass, "void": [reasons]}); prints every clause."""
+    res = {"A": report("stage A", stage_a(a_json)), "void": []}
+    if final_result is not None:
+        r = void_check("final selection", selection_in_band(final_result))
+        if r:
+            res["void"].append(r)
     if b0 is not None:
-        res["B0"] = report("B0 (D3 as-is, reported)", stage_b(b0, b0_rates, matched=False))
-    if stage_a_only:
-        return res["A"], res
-    if b1 is None:
-        print("B1: not given; no go decision without it")
-        return False, res
-    res["B1"] = report("B1 (D3 at matched false alarm)", stage_b(b1, b1_rates, matched=True))
-    return res["A"] and res["B1"], res
+        res["B0"] = report("B0 (D3 as-is, reported)", stage_b(b0, b0_rates))
+    if not stage_a_only:
+        if b1 is None:
+            print("B1: not given; no go decision without it")
+            res["B1"] = False
+        else:
+            r = void_check("B1 match", match_held(b1))
+            res["B1"] = report("B1 (D3 at matched false alarm)", stage_b(b1, b1_rates))
+            if r:
+                res["void"].append(r)
+                print("B1: VOID (the match failed; the clauses above are reported, not decided)")
+    if res["void"]:
+        return "VOID", res
+    go = res["A"] and (stage_a_only or res["B1"])
+    return ("GO" if go else "NO-GO"), res
 
 
 def main(argv=None):
@@ -113,14 +151,19 @@ def main(argv=None):
     ap.add_argument("--b1-name-rates")
     ap.add_argument("--b0")
     ap.add_argument("--b0-name-rates")
+    ap.add_argument("--final-result", help="the final run's result.json (SEL: selection in the MRR band)")
     a = ap.parse_args(argv)
     for s, r in (("b1", a.b1_name_rates), ("b0", a.b0_name_rates)):
         if getattr(a, s) and not r:
             ap.error(f"--{s} needs --{s}-name-rates")
-    go, _ = decide(load(a.stage_a), load(a.b1) if a.b1 else None, load(a.b1_name_rates) if a.b1 else None,
-                   load(a.b0) if a.b0 else None, load(a.b0_name_rates) if a.b0 else None, a.stage_a_only)
-    print(f"GM-738 go rule: {'GO' if go else 'NO-GO'}")
-    return 0 if go else 1
+    verdict, res = decide(load(a.stage_a), load(a.b1) if a.b1 else None, load(a.b1_name_rates) if a.b1 else None,
+                          load(a.b0) if a.b0 else None, load(a.b0_name_rates) if a.b0 else None, a.stage_a_only,
+                          load(a.final_result) if a.final_result else None)
+    if verdict == "VOID":
+        print(f"GM-738 go rule: VOID (no go; the comparison is void: {'; '.join(res['void'])})")
+        return VOID_EXIT
+    print(f"GM-738 go rule: {verdict}")
+    return 0 if verdict == "GO" else 1
 
 
 if __name__ == "__main__":

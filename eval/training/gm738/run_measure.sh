@@ -12,8 +12,10 @@
 #   candidates, judge --dry-run --stub-verdict, verdicts, guard, export
 #   --allow-short) into $OUT/absent-dry; train_encoder.py (jina full, a tiny
 #   zustand / ky subset) with that export at lambda 0 and lambda 2 --select
-#   absent; make_jobs.py grid --route jabs for every GPU family; budget.py
-#   check of the grid job (GM-738 ledger, month total); freeze.py --route jabs on
+#   absent; a stub passing s0.json (0/60), make_jobs.py grid --route jabs refused
+#   without --s0 (control), then for every GPU family with it; budget.py check of
+#   the grid job (GM-738 ledger, month total) and its install into $OUT/jobs-installed
+#   (S3: refused -> FAILED); freeze.py --route jabs on
 #   a fake run made of the smoke results (S1 is expected to STOP); the matched
 #   floors and stage A on the stored v2 runs of the base and J (J standing in
 #   for J'): gm697_floor_refit.py --match-base-run (its self-match control must
@@ -23,14 +25,20 @@
 #   (FAILED) when a split is short of its per-language count (M5).
 # jobs: S0. --m2 K/N is the M2 sample check's false-absent count over the rows
 #   checked; point K/N > 5% or Wilson upper > 10% -> FAILED, no job TOML.
-#   Otherwise the grid TOML for every GPU family and its budget check.
+#   Otherwise the grid TOMLs for every GPU family (make_jobs.py --s0 $OUT/s0.json:
+#   route jabs refuses without a passing S0) into $OUT/jobs-staged, budget.py
+#   check of the g5 one (S3; refused -> FAILED), and only then the copy into
+#   eval/gpu/jobs.
 # freeze: freeze.py --route jabs (S1 replica, section 2.4 selection, S4 dev gate;
-#   a STOP ends the step with no final TOML), then the final TOMLs.
+#   a STOP ends the step with no final TOML), then the final TOMLs the same way:
+#   staged, budget-checked (refused -> FAILED), then copied into eval/gpu/jobs.
 # eval: C-P on both steps, S5 dev of the shuffled control, register the final and
 #   shuffled int8 exports as arms, v2 runs, the matched floors of J' against the
-#   base, stage A (J' vs J, D6 floors) and gm738_go_rule.py --stage-a-only.
+#   base, stage A (J' vs J, D6 floors) and gm738_go_rule.py --stage-a-only
+#   --final-result (SEL: the final epoch was chosen inside the MRR band; else VOID).
 #   Stage B (L6 re-scoring, gm461) is run by hand after a stage A pass.
-# Before each GPU job: python eval/training/gm730/budget.py check --job <toml>.
+# Before each GPU job: python eval/training/gm730/budget.py check --job <toml> (the
+# script checks once when it writes the TOMLs; the ledger moves with every run).
 #
 # Writes $OUT/progress.log and $OUT/summary.txt (one line per stage; FAILED on the
 # first error). Environment: PY (the gm730 venv python), GMESH_BIN (default
@@ -74,6 +82,7 @@ J_ARM=gm730-jina-full-int8-structured
 JP_ARM=gm738-jabs-int8-structured
 JP_SHUF=gm738-jabs-shuf-int8-structured
 FINAL="$GM738_DATA/final_configs.json"
+JOBS="$REPO/eval/gpu/jobs"
 ABSENT="$GM738_DATA/absent-v1"
 FAMILIES="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import make_jobs; print(" ".join(make_jobs.FAMILIES))' "$G730")"
 case "$CMD" in
@@ -114,9 +123,38 @@ absent_split() {
     "$PY" "$HERE/absent.py" verdicts --split "$split" --out "$out" >> "$lg" 2>&1
     "$PY" "$HERE/absent.py" guard --split "$split" --out "$out" --threads "$THREADS" >> "$lg" 2>&1
 }
-# stage_a <J' arm> <label>: matched floors of J' vs the base, stage A J' vs J, go rule stage A
+# s0_check <K/N> <s0.json>: the S0 sample check (point <= 5%, Wilson upper <= 10%); exit 1 on STOP
+s0_check() {
+    "$PY" - "$1" "$2" <<'PYEOF'
+import json, math, sys
+k, n = (int(x) for x in sys.argv[1].split("/"))
+z = 1.959963984540054
+p = k / n
+hi = (p + z * z / (2 * n) + z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
+ok = p <= 0.05 and hi <= 0.10
+json.dump({"falseAbsent": k, "checked": n, "point": p, "wilsonUpper": hi, "pass": ok}, open(sys.argv[2], "w"), indent=1)
+print(f"S0: false-absent {k}/{n} = {p:.3f}, Wilson upper {hi:.3f} -> {'pass' if ok else 'STOP'}")
+sys.exit(0 if ok else 1)
+PYEOF
+}
+# install_jobs <staged dir> <g5 toml name> <log>: S3 budget check of the staged g5 TOML;
+# refused -> FAILED with nothing installed; else copy every staged TOML into eval/gpu/jobs
+install_jobs() {
+    local stg="$1" name="$2" lg="$3" rc=0
+    "$PY" "$G730/budget.py" check --job "$stg/$name" > "$stg/budget.txt" 2>&1 || rc=$?
+    if [ "$rc" != 0 ]; then
+        summary "budget (g5) of $name exit $rc, REFUSED: $(tr '\n' ';' < "$stg/budget.txt"); no TOML installed"
+        false
+    fi
+    mkdir -p "$JOBS"
+    cp "$stg"/*.toml "$JOBS/"
+    echo "installed $(cd "$stg" && ls ./*.toml | tr '\n' ' ') into $JOBS" >> "$lg"
+    summary "budget (g5) of $name ok: $(tr '\n' ';' < "$stg/budget.txt")"
+}
+# stage_a <J' arm> <label> [final result.json]: matched floors of J' vs the base, stage A
+# J' vs J, go rule stage A (+ SEL when the final run's result.json is given)
 stage_a() {
-    local arm="$1" label="$2"
+    local arm="$1" label="$2" final="${3:-}"
     "$PY" "$EMB/gm697_floor_refit.py" --run "$V2_RUNS/$INT8" --eval-dir "$V2" --match-base-run "$V2_RUNS/$INT8" \
         --floors-out "$OUT/floors_base_self.json" > "$OUT/floors_base_self.txt" 2>&1
     "$PY" "$EMB/gm697_floor_refit.py" --run "$V2_RUNS/$arm" --eval-dir "$V2" --match-base-run "$V2_RUNS/$INT8" \
@@ -125,9 +163,10 @@ stage_a() {
     timed "$OUT/stage_a_$label.log" "$PY" "$EMB/gm452_paired_bootstrap.py" --base-run "$V2_RUNS/$J_ARM" --run "$V2_RUNS/$arm" \
         --eval-dir "$V2" --floors d6 --out "$OUT/stage_a_$label.json"
     local rc=0
-    "$PY" "$EMB/gm738_go_rule.py" --stage-a "$OUT/stage_a_$label.json" --stage-a-only > "$OUT/go_rule_$label.txt" 2>&1 || rc=$?
-    [ "$rc" = 0 ] || [ "$rc" = 1 ] || { summary "go rule ($label) exit $rc"; false; }
-    summary "stage A ($label, $arm vs $J_ARM): $(grep -E '^stage A (pass|FAIL)' "$OUT/go_rule_$label.txt" | tr '\n' ';'); $(tail -1 "$OUT/go_rule_$label.txt")"
+    "$PY" "$EMB/gm738_go_rule.py" --stage-a "$OUT/stage_a_$label.json" --stage-a-only \
+        ${final:+--final-result "$final"} > "$OUT/go_rule_$label.txt" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || [ "$rc" = 1 ] || [ "$rc" = 3 ] || { summary "go rule ($label) exit $rc"; false; }
+    summary "stage A ($label, $arm vs $J_ARM): $(grep -E '^(stage A|final selection) (pass|FAIL|held|VOID)' "$OUT/go_rule_$label.txt" | tr '\n' ';'); $(tail -1 "$OUT/go_rule_$label.txt")"
 }
 
 summary "GM-738 $CMD $(date '+%F %T'); uptime: $(uptime | sed 's/.*load/load/')"
@@ -137,7 +176,7 @@ summary "GM-738 $CMD $(date '+%F %T'); uptime: $(uptime | sed 's/.*load/load/')"
 # ---------------------------------------------------------------------------- dry
 if [ "$CMD" = "--dry" ]; then
     S="$OUT"
-    rm -rf "$S/absent-dry" "$S"/jabs-* "$S/jobs" "$S/fake-run"
+    rm -rf "$S/absent-dry" "$S"/jabs-* "$S"/jobs* "$S/fake-run" "$S/s0.json"
     L="$S/dry.log"; : > "$L"
     stage "absent"
     absent_split "$S/absent-dry" train "--limit 16" stub "$L"
@@ -156,9 +195,13 @@ if [ "$CMD" = "--dry" ]; then
     summary "train l2: $("$PY" -c 'import json,sys; t=json.load(open(sys.argv[1])); print([(h["epoch"], round(h["mrr"],4), h.get("cwAbsent"), h.get("absLoss")) for h in t["history"]], "docs/step", t["meanDocsPerStep"])' "$S/jabs-l2/train.json"); $(times_of "$L")"
 
     stage "jobs"
-    for fam in $FAMILIES; do "$PY" "$G730/make_jobs.py" grid --route jabs --family "$fam" --out-dir "$S/jobs" >> "$L" 2>&1; done
-    "$PY" "$G730/budget.py" check --job "$S/jobs/gm738-jabs-grid.toml" > "$S/budget.txt" 2>&1 || true
-    summary "budget: $(tr '\n' ';' < "$S/budget.txt")"
+    s0_check 0/60 "$S/s0.json" >> "$L" 2>&1
+    rc=0; "$PY" "$G730/make_jobs.py" grid --route jabs --out-dir "$S/jobs-nos0" >> "$L" 2>&1 || rc=$?
+    { [ "$rc" != 0 ] && grep -q '^STOP S0' "$L" && [ ! -e "$S/jobs-nos0/gm738-jabs-grid.toml" ]; } \
+        || { summary "S0 control: make_jobs.py grid --route jabs without --s0 was not refused (exit $rc)"; false; }
+    summary "S0 control: make_jobs.py jabs without --s0 refused (exit $rc); stub s0.json 0/60 passes"
+    for fam in $FAMILIES; do "$PY" "$G730/make_jobs.py" grid --route jabs --s0 "$S/s0.json" --family "$fam" --out-dir "$S/jobs" >> "$L" 2>&1; done
+    JOBS="$S/jobs-installed" install_jobs "$S/jobs" gm738-jabs-grid.toml "$L"
     "$PY" - "$G730" "$S/jabs-l0" "$S/jabs-l2" "$S/fake-run" <<'PYEOF'
 import json, shutil, sys
 from pathlib import Path
@@ -201,22 +244,17 @@ fi
 if [ "$CMD" = jobs ]; then
     stage "S0"
     [ -n "$M2" ] || { summary "jobs: --m2 K/N (the M2 false-absent count) is required (S0)"; false; }
-    "$PY" - "$M2" "$OUT/s0.json" <<'PYEOF'
-import json, math, sys
-k, n = (int(x) for x in sys.argv[1].split("/"))
-z = 1.959963984540054
-p = k / n
-hi = (p + z * z / (2 * n) + z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
-ok = p <= 0.05 and hi <= 0.10
-json.dump({"falseAbsent": k, "checked": n, "point": p, "wilsonUpper": hi, "pass": ok}, open(sys.argv[2], "w"), indent=1)
-print(f"S0: false-absent {k}/{n} = {p:.3f}, Wilson upper {hi:.3f} -> {'pass' if ok else 'STOP'}")
-sys.exit(0 if ok else 1)
-PYEOF
+    rm -f "$OUT/s0.json"
+    s0_check "$M2" "$OUT/s0.json" >> "$OUT/jobs.log" 2>&1
     summary "$(jget "$OUT/s0.json" point) point, $(jget "$OUT/s0.json" wilsonUpper) Wilson upper: S0 pass"
     stage "jobs"
-    for fam in $FAMILIES; do "$PY" "$G730/make_jobs.py" grid --route jabs --family "$fam" >> "$OUT/jobs.log" 2>&1; done
-    rc=0; "$PY" "$G730/budget.py" check --job "$REPO/eval/gpu/jobs/gm738-jabs-grid.toml" > "$OUT/budget.txt" 2>&1 || rc=$?
-    summary "jobs: grid TOMLs ($FAMILIES); budget (g5) exit $rc: $(tr '\n' ';' < "$OUT/budget.txt")"
+    STG="$OUT/jobs-staged"; rm -rf "$STG"
+    for fam in $FAMILIES; do
+        "$PY" "$G730/make_jobs.py" grid --route jabs --s0 "$OUT/s0.json" --family "$fam" --out-dir "$STG" >> "$OUT/jobs.log" 2>&1
+    done
+    stage "jobs budget"
+    install_jobs "$STG" gm738-jabs-grid.toml "$OUT/jobs.log"
+    summary "jobs: grid TOMLs ($FAMILIES) installed in $JOBS"
     exit 0
 fi
 
@@ -226,10 +264,14 @@ if [ "$CMD" = freeze ]; then
     rc=0; "$PY" "$G730/freeze.py" --route jabs --run "$RUN" --final "$FINAL" > "$OUT/freeze.log" 2>&1 || rc=$?
     if [ "$rc" = 2 ]; then summary "freeze jabs: STOP (S1 or S4): $(tr '\n' ';' < "$OUT/freeze.log")"; exit 0; fi
     [ "$rc" = 0 ]
+    STG="$OUT/final-staged"; rm -rf "$STG"
     for fam in $FAMILIES; do
-        "$PY" "$G730/make_jobs.py" final --route jabs --final "$FINAL" --family "$fam" >> "$OUT/freeze.log" 2>&1
+        "$PY" "$G730/make_jobs.py" final --route jabs --final "$FINAL" --s0 "$OUT/s0.json" --family "$fam" \
+            --out-dir "$STG" >> "$OUT/freeze.log" 2>&1
     done
-    summary "freeze jabs: $(grep -E 'winner|S1' "$OUT/freeze.log" | tr '\n' ';'); final TOMLs written ($FAMILIES)"
+    stage "freeze budget"
+    install_jobs "$STG" gm738-jabs-final.toml "$OUT/freeze.log"
+    summary "freeze jabs: $(grep -E 'winner|S1' "$OUT/freeze.log" | tr '\n' ';'); final TOMLs installed ($FAMILIES)"
     exit 0
 fi
 
@@ -252,5 +294,5 @@ done
 "$PY" "$REG" check-run --runs "$V2_RUNS" --names "$JP_ARM,$JP_SHUF" >> "$OUT/eval.log" 2>&1
 "$PY" "$G730/eval_checks.py" cs --runs "$V2_RUNS" --eval-dir "$V2" --arm "$JP_SHUF" --base "$INT8" > "$OUT/cs.txt" 2>&1 \
     || { summary "S5/C-S (shuffled vs base on v2) FAILED: $(tr '\n' ' ' < "$OUT/cs.txt" | cut -c1-300)"; false; }
-stage_a "$JP_ARM" final
+stage_a "$JP_ARM" final "$RUN/out/final/result.json"
 summary "EVAL DONE (stage A above; stage B by hand after a pass); uptime: $(uptime | sed 's/.*load/load/')"

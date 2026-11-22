@@ -31,10 +31,12 @@ split under <out>/work/ (`--split train|dev`):
   guard       leak_guard.run_guard(absent=True): checks 1-5 of GM-456 and the
               absent-concept check (cosine >= ABSENT_COSINE to an eval absent
               query); hits are filtered out.             -> guarded.<split>.jsonl
-  export      per (split, language, tier) the first quota rows by `order`:
-              <out>/train.jsonl, dev.jsonl, manifest.json (sha256s), card.md.
-              A (split, language) short of COUNTS stops (exit 1) unless
-              --allow-short.
+  export      per (split, language) the first hard-quota hard rows by `order`
+              (all when fewer survive), then random rows by `order` up to
+              COUNTS (a hard shortfall is filled from random; manifest
+              "hardShort" records it): <out>/train.jsonl, dev.jsonl,
+              manifest.json (sha256s), card.md. A (split, language) short of
+              COUNTS even after the fill stops (exit 1) unless --allow-short.
 
 Paths: GM456_DATA (v0.4-full and its work dir), GM738_DATA (default
 ~/Projects/ClaudeProjects/g-mesh-data/gm738); --out (default
@@ -449,20 +451,25 @@ def cmd_guard(a):
 
 # ---- export ---------------------------------------------------------------------------------
 def export_rows(rows, split):
-    """Per (language, tier) the first quota rows by `order`; returns (rows, short {lang: n})."""
+    """Per language: the first hard-quota hard rows by `order` (all of them when fewer
+    survive), then random rows by `order` up to COUNTS[split], so a hard shortfall is
+    filled from the random tier (train and dev alike). Returns (rows, short {lang: n}
+    for a language below COUNTS even after the fill, hard_short {lang: hard rows taken}
+    for a language below its hard quota)."""
     want, _ = quotas(split)
     groups = defaultdict(list)
     for r in rows:
         groups[(r["language"], r["tier"])].append(r)
-    out, short = [], {}
+    out, short, hard_short = [], {}, {}
     for lang in sorted({r["language"] for r in rows}):
-        for t in ("hard", "random"):
-            g = sorted(groups[(lang, t)], key=lambda r: r["order"])[:want[t]]
-            out += g
-        n = sum(1 for r in out if r["language"] == lang)
-        if n < COUNTS[split]:
-            short[lang] = n
-    return out, short
+        hard = sorted(groups[(lang, "hard")], key=lambda r: r["order"])[:want["hard"]]
+        rand = sorted(groups[(lang, "random")], key=lambda r: r["order"])[:COUNTS[split] - len(hard)]
+        out += hard + rand
+        if len(hard) < want["hard"]:
+            hard_short[lang] = len(hard)
+        if len(hard) + len(rand) < COUNTS[split]:
+            short[lang] = len(hard) + len(rand)
+    return out, short, hard_short
 
 
 def card(manifest):
@@ -474,17 +481,18 @@ def card(manifest):
     for split, c in manifest["counts"].items():
         for lang, t in sorted(c.items()):
             lines.append(f"| {split} | {lang} | {t.get('hard', 0)} | {t.get('random', 0)} | {sum(t.values())} |")
-    lines += ["", f"seed {SEED}; floors {json.dumps(D6_BASE)}; short {json.dumps(manifest['short'])}", ""]
+    lines += ["", f"seed {SEED}; floors {json.dumps(D6_BASE)}; short {json.dumps(manifest['short'])}; "
+              f"hard tier short (filled from random) {json.dumps(manifest['hardShort'])}", ""]
     return "\n".join(lines)
 
 
 def cmd_export(a):
     import judge
     out = Path(a.out)
-    files, counts, short, inputs = {}, {}, {}, {}
+    files, counts, short, hard_short, inputs = {}, {}, {}, {}, {}
     for split in SPLITS:
         src = stage_path(out, "guarded", split)
-        rows, sh = export_rows(C.read_jsonl(src), split)
+        rows, sh, hsh = export_rows(C.read_jsonl(src), split)
         inputs[src.name] = C.sha256_file(src)
         C.write_jsonl(out / f"{split}.jsonl", rows)
         files[f"{split}.jsonl"] = C.sha256_file(out / f"{split}.jsonl")
@@ -492,13 +500,19 @@ def cmd_export(a):
                          for lang in sorted({r["language"] for r in rows})}
         if sh:
             short[split] = sh
+        if hsh:
+            hard_short[split] = hsh
     man = {"version": "absent-v1", "source": f"gm456/{VERSION}", "seed": SEED, "floors": D6_BASE,
            "counts": counts, "want": COUNTS, "hardShare": HARD_SHARE, "oversample": OVERSAMPLE,
            "candidates": {"embed": TOP_EMBED, "bm25": TOP_BM25, "cap": CAP}, "judgeModel": judge.MODEL,
-           "judgePromptSha256": C.sha256_file(PROMPT), "inputs": inputs, "short": short, "files": files}
+           "judgePromptSha256": C.sha256_file(PROMPT), "inputs": inputs, "short": short,
+           "hardShort": hard_short, "files": files}
     C.write_json(out / "manifest.json", man)
     (out / "card.md").write_text(card(man))
     print(f"export: {json.dumps(counts)}; files {files}")
+    if hard_short:
+        print(f"export: hard tier short of {quotas('dev')[0]['hard']} (dev) / {quotas('train')[0]['hard']} (train) "
+              f"per language, filled from random: {hard_short}")
     if short:
         msg = f"export: short of {COUNTS} per language: {short}"
         if not a.allow_short:

@@ -12,7 +12,8 @@ Jobs (eval/gpu/jobs/gm730-<job>.toml):
     jabs-grid, jabs-final route jabs (docs/design/GM-738-absent-negatives.md, sections 2.3 and 3):
                           J's frozen config plus the absent term, lambda grid {0, 0.5, 2, 8};
                           written as gm738-jabs-*.toml (its own ledger in budget.py), data set
-                          gm738-absent-v1 ($GM738_ABSENT), no teacher (alpha 0)
+                          gm738-absent-v1 ($GM738_ABSENT), no teacher (alpha 0); needs
+                          --s0 <s0.json> with "pass": true (S0, run_measure.sh jobs --m2)
 A grid job has one step per config, named as `grid(route)` names it; a final
 job's steps are `final` and `shuffled`, with the args frozen in
 final_configs.json (freeze.py). `max_minutes` is the section 5 table and is
@@ -31,8 +32,9 @@ family's time factor relative to g5 (FAMILIES). The g5 jobs carry no
 Before launching any job: `budget.py check --job <toml>` (S3 and route caps).
 
 usage: make_jobs.py teacher [--family F] [--out-dir DIR]
-       make_jobs.py grid --route rr|jina|gte|jabs [--no-teacher] [--family F] [--out-dir DIR]
-       make_jobs.py final --route rr|jina|gte|jabs --final final_configs.json [--no-teacher] [--family F] [--out-dir DIR]
+       make_jobs.py grid --route rr|jina|gte|jabs [--no-teacher] [--s0 s0.json] [--family F] [--out-dir DIR]
+       make_jobs.py final --route rr|jina|gte|jabs --final final_configs.json [--no-teacher] [--s0 s0.json]
+                    [--family F] [--out-dir DIR]
        make_jobs.py qat --init-run <pulled rr-final run dir> [--family F] [--out-dir DIR]
 """
 
@@ -300,6 +302,19 @@ def qat_job(init_run, family=DEFAULT_FAMILY):
     return render("rr-qat", hdr, steps, data_sets("rr-qat", "rr", True, home_relative(onnx_dir)), True, family)
 
 
+def require_s0(path):
+    """S0 (GM-738 section 3): route jabs writes no job without a passing s0.json."""
+    if path is None:
+        raise SystemExit("STOP S0: route jabs needs --s0 <s0.json> (run_measure.sh jobs --m2 K/N writes it)")
+    try:
+        s0 = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"STOP S0: {path}: {e}")
+    if s0.get("pass") is not True:
+        raise SystemExit(f"STOP S0: {path} does not pass (point {s0.get('point')}, Wilson upper "
+                         f"{s0.get('wilsonUpper')}); no route jabs job")
+
+
 def write(job, text, out_dir):
     """Write the TOML and check it loads as a GM-457 job."""
     out_dir = Path(out_dir)
@@ -324,11 +339,14 @@ def main(argv=None):
     for p in (g, f):
         p.add_argument("--route", required=True, choices=ALL_ROUTES)
         p.add_argument("--no-teacher", action="store_true")
+        p.add_argument("--s0", type=Path, help="route jabs: the passing S0 sample check (s0.json)")
     f.add_argument("--final", required=True, type=Path)
     for p in (t, g, f, qa):
         p.add_argument("--family", choices=tuple(FAMILIES), default=DEFAULT_FAMILY)
         p.add_argument("--out-dir", type=Path, default=JOBS)
     a = ap.parse_args(argv)
+    if a.cmd in ("grid", "final") and a.route == "jabs":
+        require_s0(a.s0)
     if a.cmd == "teacher":
         write(job_name("rr-teacher", True, a.family), teacher_job(a.family), a.out_dir)
     elif a.cmd == "qat":
