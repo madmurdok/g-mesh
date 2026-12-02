@@ -39,7 +39,7 @@ split under <out>/work/ (`--split train|dev`):
               COUNTS even after the fill stops (exit 1) unless --allow-short.
 
 Paths: GM456_DATA (v0.4-full and its work dir), GM738_DATA (default
-~/Projects/ClaudeProjects/g-mesh-data/gm738); --out (default
+$GMESH_DATA/gm738); --out (default
 $GM738_DATA/absent-v1). --limit N keeps the first N rows by `order` (dry runs).
 
 usage: absent.py select --split train|dev [--limit N]
@@ -63,6 +63,8 @@ HERE = Path(__file__).resolve().parent
 TRAINING = HERE.parent
 sys.path.insert(0, str(TRAINING))
 import common as C  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
 VERSION = "v0.4-full"
 SEED = 738
@@ -84,7 +86,7 @@ STEP = "judge-absent"
 
 
 def gm738_root():
-    return Path(os.environ.get("GM738_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm738"))
+    return gmesh_data.subdir("gm738", "GM738_DATA")
 
 
 def stage_path(out, stage, split):

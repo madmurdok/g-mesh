@@ -1499,8 +1499,19 @@ fn at_start_only_a_gitignore_newer_than_the_last_walk_runs_the_gate() {
         write_file(project.path(), "generated/x.alpha-src", "");
         write_file(project.path(), "src/a.alpha-src", "");
         write_file(project.path(), ".gitignore", "");
-        set_mtime(&project.path().join(".gitignore"), (WALKED_AT_SECS as i64 + offset) as u64);
+        // A `.gitignore`'s change time (POSIX ctime, NTFS ChangeTime) cannot
+        // be set back, so the walk is moved instead: `offset` is the
+        // `.gitignore`'s age relative to the walk.
         let conn = index_walked_at(WALKED_AT);
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        conn.with(|c| {
+            c.execute(
+                "UPDATE meta SET bulkIndexedAt = datetime(?1, 'unixepoch') WHERE id = 1",
+                [now - offset],
+            )
+        })
+        .unwrap();
         insert_file_nodes(&conn, &[("alpha", "src/a.alpha-src")]);
 
         registry.recheck_gitignores_since_index(&conn);
@@ -1685,4 +1696,641 @@ fn a_change_under_a_link_into_an_excluded_dir_is_not_routed() {
 
     registry.file_changed(&conn, "src/y.alpha-src".to_string());
     assert_eq!(test_plugin::spawns(&dir).len(), 1, "an ordinary file still routes");
+}
+
+// --- GM-727: what a starvation sweep reconciles ---
+// B-numbers name the behaviours in docs/design/GM-727-starvation-watchdog.md §7.
+
+/// Records `file_path` (on disk under `root`) as indexed at its mtime: fresh.
+fn record_fresh(root: &Path, conn: &IndexStore, file_path: &str) {
+    let mtime = crate::fsutil::mtime_millis(&fs::metadata(root.join(file_path)).unwrap()).unwrap();
+    conn.with(|c| crate::storage::write::upsert_indexed_file(c, file_path, mtime, "indexed")).unwrap();
+}
+
+fn has_baseline(conn: &IndexStore, file_path: &str) -> bool {
+    conn.with(|c| staleness::has_indexed_baseline(c, file_path)).unwrap()
+}
+
+/// A sweep of `project`'s registry with no `.gitignore` newer than the
+/// watermark; returns what it reports as changed.
+fn sweep(registry: &PluginRegistry, conn: &IndexStore, project: &Path) -> usize {
+    let watcher = crate::watcher::ProjectWatcher::injected_only(project);
+    registry.starvation_sweep(conn, &watcher, i64::MAX)
+}
+
+/// B6: the sweep's mtime pre-filter leaves a file whose mtime matches its
+/// baseline alone and still reindexes a live file with no baseline (a
+/// `File` node only).
+///
+/// Control: in `reconcile_counted`'s stat pass, count a file with no
+/// recorded mtime as fresh - the file with no baseline is not reindexed.
+#[test]
+fn a_sweep_skips_files_whose_mtime_matches_and_reindexes_one_with_no_baseline() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    let conn = index_walked_at(WALKED_AT);
+    write_file(project.path(), "fresh.alpha-src", "v0");
+    record_fresh(project.path(), &conn, "fresh.alpha-src");
+    write_file(project.path(), "nobase.alpha-src", "v0");
+    insert_file_nodes(&conn, &[("alpha", "nobase.alpha-src")]);
+
+    let changed = sweep(&registry, &conn, project.path());
+
+    assert_eq!(test_plugin::file_changed_requests(&dirs[0]), vec!["nobase.alpha-src".to_string()]);
+    assert!(has_baseline(&conn, "nobase.alpha-src"), "the reindex records its baseline");
+    assert_eq!(changed, 1);
+}
+
+/// The guard holds for a sweep through the gate's deferred files: after a
+/// `.gitignore` edit un-ignores more than `GITIGNORE_REINDEX_GUARD` alpha
+/// files, a sweep indexes none of them, while a new alpha file and a new
+/// beta file created after the edit are indexed and counted.
+///
+/// Control: drop the deferred-file filter in `reconcile_counted` - the
+/// un-ignored files are indexed; or filter every created file of a language
+/// with deferred files - `src/new.alpha-src` is not indexed.
+#[test]
+fn a_sweep_skips_the_deferred_unignored_files_and_indexes_new_files_of_any_language() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha", "beta"]);
+    let (alpha, beta) = (&dirs[0], &dirs[1]);
+    unignore_more_than_the_guard(project.path());
+    let conn = index_walked_at(WALKED_AT);
+    registry.gitignore_changed(&conn, &[".gitignore".to_string()], &[]);
+    assert!(test_plugin::spawns(alpha).is_empty(), "the gate reindexed nothing over the guard");
+    write_file(project.path(), "src/new.alpha-src", "");
+    write_file(project.path(), "src/new.beta-src", "");
+
+    let changed = sweep(&registry, &conn, project.path());
+
+    assert_eq!(test_plugin::file_changed_requests(alpha), vec!["src/new.alpha-src".to_string()]);
+    assert_eq!(test_plugin::file_changed_requests(beta), vec!["src/new.beta-src".to_string()]);
+    assert!(!has_baseline(&conn, "generated/f0.alpha-src"), "a deferred file is not indexed");
+    assert_eq!(changed, 2, "the two new files, and nothing deferred");
+}
+
+/// A sweep counts only what it applied: a created file of a failed
+/// language, which never becomes live, changes nothing; once the language
+/// is healthy the same file counts.
+///
+/// Control: count every created file in `changed` (`+ created.len()`) - the
+/// first sweep reports 1.
+#[test]
+fn a_sweep_counts_a_created_file_only_once_it_is_indexed() {
+    let (project, _plugins, _dirs, registry) = registry_over(&["alpha"]);
+    let conn = index_walked_at(WALKED_AT);
+    write_file(project.path(), "new.alpha-src", "v0");
+
+    registry.set_failed_languages(["alpha".to_string()]);
+    assert_eq!(sweep(&registry, &conn, project.path()), 0, "a failed language's file is not indexed");
+    assert!(!has_baseline(&conn, "new.alpha-src"));
+
+    registry.set_failed_languages(Vec::<String>::new());
+    assert_eq!(sweep(&registry, &conn, project.path()), 1);
+    assert!(has_baseline(&conn, "new.alpha-src"));
+}
+
+/// Restores a directory's mode when dropped, so the tempdir can be removed.
+#[cfg(unix)]
+struct ModeGuard(PathBuf, u32);
+
+#[cfg(unix)]
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
+/// In a plain (non-seeded) sweep, a walked live file whose stat fails with
+/// an error other than NotFound (EACCES: its directory is readable but not
+/// searchable, so the walk lists it) is a deletion, routed through
+/// `route_settled_path` and counted.
+///
+/// Control: in `reconcile_counted`'s stat pass, count only a NotFound stat
+/// as a deletion - the file goes to `ensure_fresh`, whose stat fails: nothing
+/// is routed and nothing counted.
+#[cfg(unix)]
+#[test]
+fn a_sweep_routes_a_live_file_whose_stat_fails_with_eacces_as_a_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    let conn = index_walked_at(WALKED_AT);
+    write_file(project.path(), "locked/a.alpha-src", "v0");
+    record_fresh(project.path(), &conn, "locked/a.alpha-src");
+    let locked = project.path().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+    let _restore = ModeGuard(locked.clone(), 0o755);
+    let err = fs::metadata(locked.join("a.alpha-src")).expect_err("the stat must fail (not run as root)");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(fs::read_dir(&locked).is_ok(), "the directory still lists its files");
+
+    let changed = sweep(&registry, &conn, project.path());
+
+    assert_eq!(
+        test_plugin::file_changed_requests(&dirs[0]),
+        vec!["locked/a.alpha-src".to_string()],
+        "a failed stat is a deletion, routed to the plugin"
+    );
+    assert_eq!(changed, 1);
+}
+
+// ---------------------------------------------------------------------
+// The files an over-guard `.gitignore` change leaves out of the index
+// ---------------------------------------------------------------------
+
+/// One of the un-ignored alpha files [`unignore_more_than_the_guard`]
+/// writes, alone in its directory, for a test that routes or reconciles it
+/// by itself.
+const DEFERRED_ONE: &str = "generated/sub/one.alpha-src";
+
+/// Writes `GITIGNORE_REINDEX_GUARD + 1` alpha files under `generated/`
+/// ([`DEFERRED_ONE`] among them) and an empty root `.gitignore`: on an index
+/// holding none of them, the gate finds more than the guard un-ignored.
+fn unignore_more_than_the_guard(root: &Path) {
+    let generated = root.join("generated");
+    fs::create_dir_all(&generated).unwrap();
+    for index in 0..GITIGNORE_REINDEX_GUARD {
+        fs::File::create(generated.join(format!("f{index}.alpha-src"))).unwrap();
+    }
+    write_file(root, DEFERRED_ONE, "");
+    write_file(root, ".gitignore", "");
+}
+
+/// `language`'s deferred un-ignored files, `None` when it has none.
+fn deferred(registry: &PluginRegistry, language: &str) -> Option<HashSet<String>> {
+    registry.deferred_unignores.lock().unwrap().get(language).cloned()
+}
+
+/// [`registry_over`], each plugin also watching `<language>.mod` (a
+/// workspace file whose change reindexes the whole language).
+fn registry_with_watch_files(
+    languages: &[&str],
+) -> (tempfile::TempDir, tempfile::TempDir, Vec<PathBuf>, PluginRegistry) {
+    let project = tempfile::tempdir().expect("failed to create a project root");
+    let plugins = tempfile::tempdir().expect("failed to create a plugin root");
+    let dirs = languages
+        .iter()
+        .map(|language| {
+            let extension = extension_for(language);
+            let watch_file = format!("{language}.mod");
+            test_plugin::install_with_workspace(
+                plugins.path(),
+                language,
+                &[extension.as_str()],
+                &[watch_file.as_str()],
+                &[],
+            )
+        })
+        .collect();
+    let discovered = discover(&[plugins.path().to_path_buf()]).expect("the fixtures must discover cleanly");
+    let state_dir = crate::paths::state_dir::project_dir(project.path())
+        .expect("failed to resolve the fixture project's state directory");
+    fs::create_dir_all(&state_dir).expect("failed to create the fixture state directory");
+    let registry = PluginRegistry::new(
+        project.path(),
+        state_dir,
+        discovered,
+        None,
+        None,
+        Arc::new(EmbeddingPipeline::disabled()),
+    );
+    (project, plugins, dirs, registry)
+}
+
+/// A file-backed index in `project`'s state directory (a language reindex
+/// swaps it by its path), fully walked at [`WALKED_AT`]: `bulkIndexedAt` and
+/// the `.gitignore` baseline both at that moment.
+fn walked_store(project: &Path) -> IndexStore {
+    let conn = crate::storage::connection::open(project).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    schema::ensure_current(&conn, &fixture_indexer_version()).unwrap();
+    conn.execute("UPDATE meta SET bulkIndexedAt = ?1 WHERE id = 1", [WALKED_AT]).unwrap();
+    schema::record_gitignore_baseline(&conn).unwrap();
+    IndexStore::new(conn)
+}
+
+/// The guard's line is logged only when the gate defers a file that was not
+/// deferred yet: a gate repeating a deferral, or deferring a subset of it,
+/// has nothing new to report; one adding a file over the guard does.
+///
+/// Control: make `defer_unignores` return whether the guard tripped - the
+/// repeat reports again.
+#[test]
+fn only_a_deferral_with_a_file_not_deferred_yet_has_something_to_report() {
+    let (_project, _plugins, _dirs, registry) = registry_over(&["alpha"]);
+    let root = ["".to_string()];
+    let files = |range: std::ops::Range<usize>| -> HashSet<String> {
+        range.map(|index| format!("generated/f{index}.alpha-src")).collect()
+    };
+    let over = GITIGNORE_REINDEX_GUARD + 2;
+
+    assert!(registry.defer_unignores("alpha", &root, files(0..over)), "the first deferral reports");
+    assert!(!registry.defer_unignores("alpha", &root, files(0..over)), "the same files again");
+    assert!(!registry.defer_unignores("alpha", &root, files(1..over)), "a subset still over the guard");
+    assert_eq!(deferred(&registry, "alpha").map(|files| files.len()), Some(over - 1));
+    assert!(registry.defer_unignores("alpha", &root, files(0..over)), "f0 is not deferred any more");
+}
+
+/// A gate that compares a language and does not trip the guard forgets that
+/// language's deferred files under the directories it compared, and only
+/// there: a nested `.gitignore` elsewhere leaves them, re-ignoring
+/// `generated/` drops them all - although alpha then has no file walked or
+/// indexed under the root, so only its deferred files bring it into the gate.
+///
+/// Control: drop the `retain` in `defer_unignores`, or leave the deferred
+/// languages out of the gate's `languages` - the re-ignore leaves the
+/// deferral in place.
+#[test]
+fn a_gate_under_the_guard_forgets_the_deferred_files_under_its_directories_only() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    unignore_more_than_the_guard(project.path());
+    write_file(project.path(), "other/.gitignore", "");
+    let conn = index_walked_at(WALKED_AT);
+    let deferred_count = |registry: &PluginRegistry| deferred(registry, "alpha").map(|files| files.len());
+
+    registry.gitignore_changed(&conn, &[".gitignore".to_string()], &[]);
+    assert_eq!(deferred_count(&registry), Some(GITIGNORE_REINDEX_GUARD + 1));
+
+    registry.gitignore_changed(&conn, &["other/.gitignore".to_string()], &[]);
+    assert_eq!(deferred_count(&registry), Some(GITIGNORE_REINDEX_GUARD + 1), "nothing deferred under other/");
+
+    write_file(project.path(), ".gitignore", "generated/\n");
+    registry.gitignore_changed(&conn, &[".gitignore".to_string()], &[]);
+    assert_eq!(deferred_count(&registry), None, "re-ignored: nothing is deferred");
+    assert!(test_plugin::spawns(&dirs[0]).is_empty(), "and nothing was reindexed");
+}
+
+/// A whole-language reindex for a reason other than a `.gitignore` (here a
+/// workspace file) walks the language under the current rules and forgets
+/// its deferred files: a plain reconcile that skipped a deferred file before
+/// it indexes the same file after it.
+///
+/// Control: drop `clear_deferred_unignores` from `workspace_reindex::run_with`
+/// - the second reconcile skips the file too.
+#[test]
+fn a_whole_language_reindex_forgets_its_deferred_files() {
+    let (project, _plugins, dirs, registry) = registry_with_watch_files(&["alpha"]);
+    let alpha = &dirs[0];
+    write_file(project.path(), "alpha.mod", "");
+    unignore_more_than_the_guard(project.path());
+    let conn = walked_store(project.path());
+    registry.gitignore_changed(&conn, &[".gitignore".to_string()], &[]);
+    let sub = ["generated/sub".to_string()];
+
+    registry.reconcile_since_index(&conn, ReconcileMode::Plain, ReconcileScope::Rescan(&sub));
+    assert!(test_plugin::file_changed_requests(alpha).is_empty(), "deferred before the reindex");
+
+    registry.workspace_file_changed(&conn, "alpha", "alpha.mod");
+    assert!(test_plugin::bulk_walks(alpha) > 0, "alpha was reindexed");
+    registry.reconcile_since_index(&conn, ReconcileMode::Plain, ReconcileScope::Rescan(&sub));
+
+    assert_eq!(test_plugin::file_changed_requests(alpha), vec![DEFERRED_ONE.to_string()]);
+    assert_eq!(deferred(&registry, "alpha"), None);
+}
+
+/// A deferred file whose own change is routed (a user saved it) is indexed
+/// and is no longer deferred; the others stay deferred.
+///
+/// Control: drop the deferred-set removal in `file_changed` - the saved file
+/// stays deferred.
+#[test]
+fn a_routed_change_of_a_deferred_file_indexes_it_and_forgets_only_it() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    unignore_more_than_the_guard(project.path());
+    let conn = index_walked_at(WALKED_AT);
+    registry.gitignore_changed(&conn, &[".gitignore".to_string()], &[]);
+
+    registry.route_settled_path(&conn, DEFERRED_ONE.to_string());
+
+    assert_eq!(test_plugin::file_changed_requests(&dirs[0]), vec![DEFERRED_ONE.to_string()]);
+    let still = deferred(&registry, "alpha").expect("the other files stay deferred");
+    assert!(!still.contains(DEFERRED_ONE));
+    assert_eq!(still.len(), GITIGNORE_REINDEX_GUARD);
+}
+
+/// A daemon start after an over-guard un-ignore and then another language's
+/// reindex (whose swap moves `meta.bulkIndexedAt` past the `.gitignore`
+/// edit): the start's recheck still compares against the full walk's
+/// `.gitignore` baseline, so it runs the gate and defers the un-ignored
+/// files again, and the start's reconcile indexes none of them, while a file
+/// created after the recheck is indexed. A registry that never ran the gate
+/// stands for the restarted daemon.
+///
+/// Control: compare with `bulk_indexed_at_unix` in
+/// `recheck_gitignores_since_index`, record the baseline in the per-language
+/// swap, or drop the deferred-file filter in `reconcile_counted` - the
+/// un-ignored files are indexed.
+#[test]
+fn a_restart_after_an_unignore_and_another_languages_reindex_indexes_none_of_the_deferred_files() {
+    let (project, _plugins, dirs, registry) = registry_with_watch_files(&["alpha", "beta"]);
+    let alpha = &dirs[0];
+    write_file(project.path(), "beta.mod", "");
+    write_file(project.path(), "src/b.beta-src", "");
+    let conn = walked_store(project.path());
+    unignore_more_than_the_guard(project.path());
+    let edited = WALKED_AT_SECS + 3600;
+    set_mtime(&project.path().join(".gitignore"), edited);
+    // The un-ignored files predate the edit, as they would on a real disk.
+    for index in 0..GITIGNORE_REINDEX_GUARD {
+        set_mtime(&project.path().join(format!("generated/f{index}.alpha-src")), edited - 60);
+    }
+    set_mtime(&project.path().join(DEFERRED_ONE), edited - 60);
+
+    registry.workspace_file_changed(&conn, "beta", "beta.mod");
+    let (bulk, baseline) = conn
+        .with(|c| {
+            Ok::<_, anyhow::Error>((schema::bulk_indexed_at_unix(c)?, schema::gitignore_baseline_unix(c)?))
+        })
+        .unwrap();
+    assert!(bulk.is_some_and(|bulk| bulk > edited as i64), "beta's swap moved bulkIndexedAt: {bulk:?}");
+    assert_eq!(baseline, Some(WALKED_AT_SECS as i64), "a per-language swap leaves the .gitignore baseline");
+
+    registry.recheck_gitignores_since_index(&conn);
+    write_file(project.path(), "src/late.alpha-src", "");
+    registry.reconcile_since_index(&conn, ReconcileMode::Plain, ReconcileScope::Start);
+
+    assert_eq!(test_plugin::file_changed_requests(alpha), vec!["src/late.alpha-src".to_string()]);
+    assert!(!has_baseline(&conn, DEFERRED_ONE), "no un-ignored file is indexed");
+}
+
+/// A day: how far from now a fixture's mtime is set, so that no assertion
+/// rests on the clock order of two writes.
+const DAY_SECS: u64 = 86_400;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// Creates the empty file `relative` under `root` with its mtime at
+/// `since_epoch_secs`.
+fn write_at(root: &Path, relative: &str, since_epoch_secs: u64) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = fs::File::create(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(since_epoch_secs)).unwrap();
+}
+
+/// Writes `old` alpha files under `generated/` with an mtime a day in the
+/// past and `new` alpha files under `generated/new/` with an mtime a day
+/// ahead, then an empty root `.gitignore`, edited now: the files the edit
+/// un-ignored and files created after it. Returns both sets of paths.
+fn unignore_old_and_new(root: &Path, old: usize, new: usize) -> (HashSet<String>, Vec<String>) {
+    let now = now_secs();
+    let old: HashSet<String> = (0..old).map(|index| format!("generated/f{index}.alpha-src")).collect();
+    for file_path in &old {
+        write_at(root, file_path, now - DAY_SECS);
+    }
+    let new: Vec<String> = (0..new).map(|index| format!("generated/new/n{index}.alpha-src")).collect();
+    for file_path in &new {
+        write_at(root, file_path, now + DAY_SECS);
+    }
+    write_file(root, ".gitignore", "");
+    (old, new)
+}
+
+/// A daemon start after an over-guard un-ignore whose directory also holds
+/// files newer than the `.gitignore` edit: the recheck defers only the files
+/// that predate the edit, and the start's reconcile indexes the newer ones
+/// and none of the deferred.
+///
+/// Control: make `predates_unignore` return `true` - the newer files are
+/// deferred too, and the reconcile indexes nothing.
+#[test]
+fn a_restart_defers_only_the_files_older_than_the_gitignore_edit_and_indexes_the_newer_ones() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    let alpha = &dirs[0];
+    let conn = index_walked_at(WALKED_AT);
+    let (old, new) = unignore_old_and_new(project.path(), GITIGNORE_REINDEX_GUARD + 1, 3);
+
+    registry.recheck_gitignores_since_index(&conn);
+    assert_eq!(deferred(&registry, "alpha"), Some(old), "exactly the files older than the edit");
+    registry.reconcile_since_index(&conn, ReconcileMode::Plain, ReconcileScope::Start);
+
+    let mut indexed = test_plugin::file_changed_requests(alpha);
+    indexed.sort();
+    assert_eq!(indexed, new, "the newer files are indexed as created");
+    assert_eq!(test_plugin::bulk_walks(alpha), 0, "alpha was not reindexed whole");
+    assert!(!has_baseline(&conn, "generated/f0.alpha-src"), "no deferred file is indexed");
+}
+
+/// More files than the guard in the difference, but no more than the guard
+/// older than the `.gitignore` edit: the guard does not trip, so the
+/// language is reindexed whole and nothing is deferred.
+///
+/// Control: decide the trip on the whole difference (`added`) instead of the
+/// older files' count - alpha is not reindexed.
+#[test]
+fn an_unignore_over_the_guard_only_with_files_newer_than_the_edit_reindexes_the_language() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    unignore_old_and_new(project.path(), 9_000, 1_500);
+    let conn = index_walked_at(WALKED_AT);
+
+    registry.gitignore_changed(&conn, &[".gitignore".to_string()], &[]);
+
+    assert!(!test_plugin::spawns(&dirs[0]).is_empty(), "alpha is reindexed whole");
+    assert_eq!(deferred(&registry, "alpha"), None);
+}
+
+/// A governing `.gitignore` deleted by the edit has no edit time, so every
+/// file under it counts as un-ignored, a file newer than the other
+/// governing `.gitignore` included.
+///
+/// Control: skip a governing `.gitignore` with no edit time in
+/// `predates_unignore` - the nested one governs alone and the newer files
+/// are not deferred.
+#[test]
+fn a_deleted_governing_gitignore_defers_every_file_under_it_however_new() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    unignore_old_and_new(project.path(), GITIGNORE_REINDEX_GUARD + 1, 3);
+    write_file(project.path(), "generated/.gitignore", "");
+    fs::remove_file(project.path().join(".gitignore")).unwrap();
+    let conn = index_walked_at(WALKED_AT);
+
+    registry.gitignore_changed(&conn, &[".gitignore".to_string(), "generated/.gitignore".to_string()], &[]);
+
+    let deferred = deferred(&registry, "alpha").expect("the gate tripped the guard");
+    assert_eq!(deferred.len(), GITIGNORE_REINDEX_GUARD + 4);
+    assert!(deferred.contains("generated/new/n0.alpha-src"));
+    assert!(test_plugin::spawns(&dirs[0]).is_empty());
+}
+
+/// A gate triggered by links alone has no `.gitignore` edit to compare
+/// with: every file it would gain through the link counts as un-ignored,
+/// however new.
+///
+/// Control: count a file with no governing `.gitignore` as newer in
+/// `predates_unignore` - nothing is deferred and alpha is reindexed.
+#[cfg(unix)]
+#[test]
+fn a_gate_on_links_alone_defers_every_file_it_would_gain_however_new() {
+    let (_project, root, _plugins, dir, registry) = canonical_alpha_registry(&[]);
+    unignore_old_and_new(&root, GITIGNORE_REINDEX_GUARD + 1, 3);
+    write_file(&root, ".gitignore", "generated/\n");
+    link_at(&root, "src/api", "../generated");
+    let conn = index_walked_at(WALKED_AT);
+
+    registry.gitignore_changed(&conn, &[], &["src/api".to_string()]);
+
+    let deferred = deferred(&registry, "alpha").expect("the gate tripped the guard");
+    assert_eq!(deferred.len(), GITIGNORE_REINDEX_GUARD + 4);
+    assert!(deferred.contains("src/api/new/n0.alpha-src"));
+    assert!(test_plugin::spawns(&dir).is_empty());
+}
+
+/// A file counts as un-ignored when its mtime is not later than the latest
+/// edit among the edited `.gitignore` files in its own or an ancestor
+/// directory, matched by whole path component; an equal mtime and an
+/// unreadable one count as un-ignored.
+///
+/// Control: compare with the earliest governing edit - `gen/a` reads as
+/// newer; match the directory as a string prefix - `generated/x` reads as
+/// un-ignored; count an unreadable mtime as newer - `missing` reads as
+/// newer.
+#[test]
+fn a_file_predates_the_latest_edit_of_the_gitignore_files_governing_its_directory() {
+    let (project, _plugins, _dirs, registry) = registry_over(&["alpha"]);
+    let root = project.path();
+    let at = |secs: u64| Some(std::time::UNIX_EPOCH + Duration::from_secs(secs));
+    let edits = vec![(String::new(), at(WALKED_AT_SECS)), ("gen".to_string(), at(WALKED_AT_SECS + 7200))];
+    for file_path in ["gen/a.alpha-src", "generated/x.alpha-src", "top.alpha-src"] {
+        write_at(root, file_path, WALKED_AT_SECS + 3600);
+    }
+    write_at(root, "same.alpha-src", WALKED_AT_SECS);
+
+    assert!(registry.predates_unignore("gen/a.alpha-src", &edits), "under gen/ its later edit governs");
+    assert!(!registry.predates_unignore("generated/x.alpha-src", &edits), "gen/ does not govern generated/");
+    assert!(!registry.predates_unignore("top.alpha-src", &edits), "newer than the root's edit");
+    assert!(registry.predates_unignore("same.alpha-src", &edits), "an equal mtime predates the edit");
+    assert!(registry.predates_unignore("missing.alpha-src", &edits), "an unreadable mtime");
+}
+
+/// A `.gitignore` moved into place while the daemon was down keeps an mtime
+/// older than the last walk but takes a new change time (POSIX ctime, NTFS
+/// ChangeTime): the start's recheck still
+/// passes it to the gate, and the gate defers the un-ignored files, whose
+/// mtimes lie between the `.gitignore`'s mtime and its move.
+///
+/// Control: date a `.gitignore` by its mtime alone in `gitignore_edit_time`
+/// (or only in `gitignores_newer_than`) - nothing is deferred.
+#[test]
+fn a_gitignore_moved_in_with_an_old_mtime_still_trips_the_guard_at_the_restart_recheck() {
+    let (project, _plugins, dirs, registry) = registry_over(&["alpha"]);
+    for index in 0..=GITIGNORE_REINDEX_GUARD {
+        write_at(project.path(), &format!("generated/f{index}.alpha-src"), WALKED_AT_SECS - 60);
+    }
+    write_file(project.path(), ".gitignore", "");
+    set_mtime(&project.path().join(".gitignore"), WALKED_AT_SECS - 3600);
+    let conn = index_walked_at(WALKED_AT);
+
+    registry.recheck_gitignores_since_index(&conn);
+
+    assert_eq!(deferred(&registry, "alpha").map(|files| files.len()), Some(GITIGNORE_REINDEX_GUARD + 1));
+    assert!(test_plugin::spawns(&dirs[0]).is_empty());
+}
+
+/// A Rescan rechecks a `.gitignore` whose mtime is older than its watermark
+/// when its change time (POSIX ctime, NTFS ChangeTime) is newer (moved into
+/// place), and none edited after it.
+///
+/// Control: date a `.gitignore` by its mtime alone in
+/// `gitignores_newer_than` - the moved-in file is not listed.
+#[test]
+fn a_gitignore_with_an_old_mtime_and_a_new_change_time_is_newer_than_the_watermark() {
+    let (project, _plugins, _dirs, registry) = registry_over(&["alpha"]);
+    write_file(project.path(), ".gitignore", "");
+    set_mtime(&project.path().join(".gitignore"), WALKED_AT_SECS - 3600);
+
+    assert_eq!(registry.gitignores_newer_than(WALKED_AT_SECS as i64), vec![".gitignore".to_string()]);
+    assert!(registry.gitignores_newer_than((now_secs() + DAY_SECS) as i64).is_empty());
+}
+
+/// A `.gitignore` written now and then backdated keeps the change time of
+/// the backdating, so its edit time is the change time; one whose mtime lies
+/// ahead of the change time is dated by the mtime; a missing file has none.
+///
+/// Control: return `modified` alone from `gitignore_edit_time` - the
+/// backdated file is dated by its old mtime.
+#[test]
+fn a_gitignore_edit_time_is_the_later_of_its_mtime_and_its_change_time() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().join(".gitignore");
+    // Margin for file systems that store times coarser than the clock.
+    let before = std::time::SystemTime::now() - Duration::from_secs(2);
+    write_file(project.path(), ".gitignore", "");
+
+    set_mtime(&path, WALKED_AT_SECS - 3600);
+    let edited = gitignore_edit_time(&path).expect("a readable .gitignore has an edit time");
+    assert!(edited >= before, "an old mtime: dated by the change time, got {edited:?}");
+
+    let ahead = now_secs() + DAY_SECS;
+    set_mtime(&path, ahead);
+    assert_eq!(gitignore_edit_time(&path), Some(std::time::UNIX_EPOCH + Duration::from_secs(ahead)));
+
+    assert_eq!(gitignore_edit_time(&project.path().join("missing")), None);
+}
+
+/// FILETIME counts 100 ns ticks from 1601-01-01 UTC; zero (FAT/exFAT keep no
+/// change time) and negative values are no time at all.
+///
+/// Control: drop the `t > 0` filter in `filetime_to_system_time` - zero
+/// reads as 1601-01-01.
+#[test]
+fn a_filetime_converts_from_the_1601_epoch_and_a_non_positive_one_is_none() {
+    const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    assert_eq!(filetime_to_system_time(UNIX_EPOCH_TICKS), Some(std::time::UNIX_EPOCH));
+    assert_eq!(
+        filetime_to_system_time(UNIX_EPOCH_TICKS + 1),
+        Some(std::time::UNIX_EPOCH + Duration::from_nanos(100))
+    );
+    assert_eq!(
+        filetime_to_system_time(UNIX_EPOCH_TICKS + WALKED_AT_SECS as i64 * 10_000_000 + 12_345_678),
+        Some(std::time::UNIX_EPOCH + Duration::new(WALKED_AT_SECS + 1, 234_567_800))
+    );
+    assert_eq!(filetime_to_system_time(0), None);
+    assert_eq!(filetime_to_system_time(-1), None);
+    assert_eq!(filetime_to_system_time(i64::MIN), None);
+}
+
+/// The NTFS ChangeTime of a file written now is now, and stays now after its
+/// mtime is set back; a path that cannot be opened has none.
+///
+/// Control: return `None` from `windows_change_time` - no change time.
+#[cfg(windows)]
+#[test]
+fn the_windows_change_time_of_a_backdated_file_is_the_backdating() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().join(".gitignore");
+    let before = std::time::SystemTime::now() - Duration::from_secs(2);
+    write_file(project.path(), ".gitignore", "");
+    set_mtime(&path, WALKED_AT_SECS - 3600);
+
+    let changed = windows_change_time(&path).expect("an NTFS file has a change time");
+    assert!(changed >= before, "change time {changed:?} is older than the backdating");
+    assert_eq!(windows_change_time(&project.path().join("missing")), None);
+}
+
+/// A `.gitignore` whose mtime and creation time both predate the walk,
+/// renamed into the project, is newer than the walk: only its ChangeTime
+/// says it moved, the creation time does not.
+///
+/// Control: date the `.gitignore` by `metadata.created()` instead of
+/// `windows_change_time` in `gitignore_edit_time` - it is not listed.
+#[cfg(windows)]
+#[test]
+fn a_gitignore_renamed_in_with_an_old_mtime_and_creation_time_is_newer_than_the_watermark() {
+    use std::os::windows::fs::FileTimesExt;
+    let (project, _plugins, _dirs, registry) = registry_over(&["alpha"]);
+    let outside = tempfile::tempdir().unwrap();
+    let staged = outside.path().join(".gitignore");
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(WALKED_AT_SECS - 3600);
+    let file = fs::File::create(&staged).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(old).set_created(old)).unwrap();
+    drop(file);
+
+    let moved = project.path().join(".gitignore");
+    fs::rename(&staged, &moved).unwrap();
+
+    let metadata = fs::metadata(&moved).unwrap();
+    assert_eq!(metadata.modified().unwrap(), old, "the rename keeps the old mtime");
+    assert_eq!(metadata.created().unwrap(), old, "the rename keeps the old creation time");
+    assert_eq!(registry.gitignores_newer_than(WALKED_AT_SECS as i64), vec![".gitignore".to_string()]);
 }

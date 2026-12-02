@@ -22,7 +22,7 @@ device = "cuda"
 [[data]]
 name = "gm456-v0.4-full-adapter-gte-small"
 env = "GM456_DATA"
-local_root = "~/Projects/ClaudeProjects/g-mesh-data/gm456"
+local_root = "$GMESH_DATA/gm456"
 include = [
   "v0.4-full/queries.jsonl",
   "v0.4-full/manifest.json",
@@ -37,5 +37,5 @@ include = [
 [[data]]
 name = "gm436-cache-gte-small"
 env = "GM436_DATA"
-local_root = "~/Projects/ClaudeProjects/g-mesh-data/gm436"
+local_root = "$GMESH_DATA/gm436"
 include = ["cache/vec/gte-small-structured@*/**"]

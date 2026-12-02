@@ -27,7 +27,8 @@ scheduler_role = "gmesh-train-scheduler"
 fis_role = "gmesh-train-fis"
 security_group = "gmesh-train"
 
-local_runs = "~/Projects/ClaudeProjects/g-mesh-data/gpu-runs"
+# A leading $GMESH_DATA here and in a job's local_root is the data root (eval/gmesh_data.py).
+local_runs = "$GMESH_DATA/gpu-runs"
 
 # "Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04)", resolved from
 # the public SSM parameter below. Refresh only on purpose:

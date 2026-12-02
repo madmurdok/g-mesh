@@ -33,6 +33,9 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
+
 LFS = "lfs"
 # name -> repo, revision, {path: pinned sha256 or None}, {optional path: pinned sha256}
 PINS = {
@@ -71,7 +74,7 @@ META = "snapshot.json"
 
 
 def data_root():
-    return Path(os.environ.get("GM730_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm730"))
+    return gmesh_data.subdir("gm730", "GM730_DATA")
 
 
 def hf_root():

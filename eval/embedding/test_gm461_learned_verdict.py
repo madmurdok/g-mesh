@@ -4,7 +4,7 @@ Synthetic fixtures only: tiny fake corpora for feature extraction and generated
 rows for the fit; the held-out split and the eval data are never read. numpy
 must import.
 
-Run: ~/Projects/ClaudeProjects/g-mesh-data/gm436/venv/bin/python -I eval/embedding/test_gm461_learned_verdict.py
+Run: ~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm436/venv/bin/python -I eval/embedding/test_gm461_learned_verdict.py
 """
 
 import copy

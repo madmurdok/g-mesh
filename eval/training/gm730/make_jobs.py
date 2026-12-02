@@ -46,6 +46,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.append(str(REPO / "eval"))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
+
 JOBS = REPO / "eval" / "gpu" / "jobs"
 REL = "eval/training/gm730"
 REQUIREMENTS = f"{REL}/requirements-linux-cu121.txt"
@@ -89,13 +92,21 @@ COMMON["jabs"] = list(COMMON["jina"])
 # J's frozen config (gm730-jina-final, full-lr1e-5-a0) and the absent-term grid of route jabs
 J_FROZEN = ["--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0"]
 JABS_LAMBDAS = ("0", "0.5", "2", "8")
-GM738_ABSENT = {"name": "gm738-absent-v1", "env": "GM738_ABSENT", "local_root": f"~/Projects/ClaudeProjects/g-mesh-data/gm738/absent-v1",
-                "include": ["train.jsonl", "dev.jsonl", "manifest.json"]}
 LORA_TARGETS = "query,key,value,dense,up_gated_layer,down_layer"  # the six Linear names of JinaBert (M9)
 CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled", "jabs": "shuffled"}
 SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small", "jabs": "jina"}
-D = "~/Projects/ClaudeProjects/g-mesh-data"
 
+
+def local(name, env, *parts):
+    """A local_root: `$env` or the data root's `name`, joined with `parts`, written as
+    `$GMESH_DATA/...` under the data root (gpu_train.py expands it), else absolute or `~/...`."""
+    return gmesh_data.collapse(gmesh_data.subdir(name, env).joinpath(*parts))
+
+
+
+def gm738_absent():
+    return {"name": "gm738-absent-v1", "env": "GM738_ABSENT", "local_root": local("gm738", "GM738_DATA", "absent-v1"),
+            "include": ["train.jsonl", "dev.jsonl", "manifest.json"]}
 
 def grid(route, teacher=True):
     """[(config name, args)] of the route's pre-registered dev grid (section 1)."""
@@ -133,26 +144,26 @@ def hf_set(snapshot):
     import snapshots as S
     repo, rev, _, _ = S.PINS[snapshot]
     d = f"{repo.split('/')[-1]}@{rev}"
-    return {"name": f"gm730-hf-{snapshot}", "env": "GM730_HF", "local_root": f"{D}/gm730/hf", "include": [f"{d}/*"]}
+    return {"name": f"gm730-hf-{snapshot}", "env": "GM730_HF", "local_root": local("gm730", "GM730_DATA", "hf"), "include": [f"{d}/*"]}
 
 
 def data_sets(job, route, teacher=True, init_root=None):
     """The `[[data]]` entries a job reads; `init_root` (rr-qat) is the onnx-fp32 directory
     the fine-tune starts from, shipped as $GM730_INIT."""
-    windows = {"name": "gm730-windows", "env": "GM730_WINDOWS", "local_root": f"{D}/gm730/windows",
+    windows = {"name": "gm730-windows", "env": "GM730_WINDOWS", "local_root": local("gm730", "GM730_DATA", "windows"),
                "include": ["train/*", "dev/*"]}
     out = [windows]
     if job == "rr-teacher":
-        out += [{"name": "gm730-ct-pairs", "env": "GM730_CT", "local_root": f"{D}/gm730/ct", "include": ["*"]},
+        out += [{"name": "gm730-ct-pairs", "env": "GM730_CT", "local_root": local("gm730", "GM730_DATA", "ct"), "include": ["*"]},
                 hf_set(SNAPSHOT["rr-teacher"])]
         return out
     if route in ("jina", "gte", "jabs"):
-        out.append({"name": "gm456-v0.4-full-gm730", "env": "GM456_DATA", "local_root": f"{D}/gm456",
+        out.append({"name": "gm456-v0.4-full-gm730", "env": "GM456_DATA", "local_root": local("gm456", "GM456_DATA"),
                     "include": ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]})
     if route == "jabs":
-        out.append(dict(GM738_ABSENT))
+        out.append(gm738_absent())
     elif teacher:
-        out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": f"{D}/gm730/teacher", "include": ["*"]})
+        out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": local("gm730", "GM730_DATA", "teacher"), "include": ["*"]})
     out.append(hf_set(SNAPSHOT[route]))
     if init_root is not None:
         out.append({"name": "gm730-rr-final-onnx-fp32", "env": "GM730_INIT", "local_root": init_root,
@@ -261,12 +272,6 @@ QAT = ["--steps", "400", "--eval-every", "100", "--lr", "1e-5", "--tau-t", "1", 
        "--max-len", "256", "--micro-queries", "4", "--micro-batch", "128", "--cp2-safety", "0.005", "--seed", SEED]
 
 
-def home_relative(path):
-    """`path` with the home directory written as `~`, as the other local_roots are."""
-    path, home = Path(path).expanduser().resolve(), Path.home().resolve()
-    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
-
-
 def qat_job(init_run, family=DEFAULT_FAMILY):
     """rr-qat: one step `qat` from <init_run>/out/final (a pulled rr-final run): its
     train.json bestParamsSha256 pins the start, and its onnx-fp32/model.onnx must be the
@@ -299,7 +304,7 @@ def qat_job(init_run, family=DEFAULT_FAMILY):
     hdr = ["GM-734 job rr-qat: quantization-aware fine-tune of the RR final model, exported,",
            "quantised and parity-checked (C-P, C-P2) at the end of its step",
            f"(start: {Path(init_run).name}, params sha256 {want}; written by make_jobs.py)."]
-    return render("rr-qat", hdr, steps, data_sets("rr-qat", "rr", True, home_relative(onnx_dir)), True, family)
+    return render("rr-qat", hdr, steps, data_sets("rr-qat", "rr", True, gmesh_data.collapse(onnx_dir)), True, family)
 
 
 def require_s0(path):
@@ -325,6 +330,9 @@ def write(job, text, out_dir):
     import gpu_train
     j = gpu_train.load_job(path)
     print(f"{path}: {len(j['steps'])} steps, {len(j['data'])} data sets, max_minutes {j['max_minutes']}")
+    for ds in j["data"]:
+        if not gmesh_data.expand(ds["local_root"]).is_dir():
+            print(f"warning: {ds['name']}: local_root {ds['local_root']} is not a directory here", file=sys.stderr)
     return path
 
 
