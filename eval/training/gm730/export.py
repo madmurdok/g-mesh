@@ -42,6 +42,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import snapshots as S  # noqa: E402
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py, on sys.path via snapshots)
 
 OPSET = 17
 MAX_TOKENS = 512
@@ -385,7 +386,7 @@ def plant_row(src, dst, factor=1.01):
 
 # ---- C-R inputs ---------------------------------------------------------------------
 def gm456_root():
-    return Path(os.environ.get("GM456_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm456"))
+    return gmesh_data.subdir("gm456", "GM456_DATA")
 
 
 def default_texts(n):

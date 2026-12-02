@@ -20,7 +20,6 @@ A run of the job itself must be pulled before the next launch: this check reads 
 
 import argparse
 import json
-import os
 import sys
 import tomllib
 from pathlib import Path
@@ -28,6 +27,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 GPU_CONFIG = REPO / "eval" / "gpu" / "config.toml"
+sys.path.append(str(REPO / "eval"))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
+
 ROUTE_CAP = {"rr": 5.25, "jina": 8.95, "gte": 3.0}
 NO_NEW_JOB = 20.0
 R3_SKIP = 15.0
@@ -87,6 +89,9 @@ def check(job_path, runs_dir, usd_per_hour, cfg):
         if family not in USD_PER_HOUR_BY_FAMILY:
             return [f"{job_path}: no planning price for GPU family {family}; give --usd-per-hour"], None
         usd_per_hour = USD_PER_HOUR_BY_FAMILY[family]
+    if not Path(runs_dir).is_dir():
+        # A missing runs dir would count as $0 spent and pass every rule.
+        return [f"{runs_dir}: no pulled-runs directory; pull the runs or give --runs"], None
     by, total, problems = spent(runs_dir)
     w = worst_usd(job, cfg, usd_per_hour)
     rules = [(f"route {route}: spent ${by[route]:.2f} + worst ${w:.2f} <= cap ${ROUTE_CAP[route]:.2f}",
@@ -109,7 +114,7 @@ def main(argv=None):
     c.add_argument("--usd-per-hour", type=float, help="default: the planning price of the job's GPU family")
     a = ap.parse_args(argv)
     cfg = tomllib.loads(GPU_CONFIG.read_text())
-    runs = a.runs or Path(os.path.expanduser(cfg["local_runs"]))
+    runs = a.runs or gmesh_data.expand(cfg["local_runs"])
     problems, info = check(a.job, runs, a.usd_per_hour, cfg)
     if info:
         priced = f"family {info['family']}" if info["family"] else "--usd-per-hour"

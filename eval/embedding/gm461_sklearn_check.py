@@ -1,7 +1,7 @@
 """GM-461 control 4: the numpy IRLS fit of gm461_learned_verdict.py equals scikit-learn's L2 logistic regression.
 
 Reads the .npz written by `gm461_learned_verdict.py --dump-fit`; needs numpy + scikit-learn only, so it runs
-under an interpreter without the eval stack (e.g. g-mesh-data/gm436/venv).
+under an interpreter without the eval stack (e.g. $GMESH_DATA/gm436/venv).
 
   <venv>/bin/python -I gm461_sklearn_check.py <fit.npz> [--tol 1e-4]
 """

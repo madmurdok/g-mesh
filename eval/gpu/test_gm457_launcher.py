@@ -348,6 +348,15 @@ class JobsAndIds(unittest.TestCase):
         m = G.data_manifest(self.root / "d", ["sub/**"])
         self.assertEqual([f["path"] for f in m["files"]], ["sub/deep/c.txt"])
 
+    def test_data_manifest_expands_the_data_root_placeholder(self):
+        """A job's `local_root = "$GMESH_DATA/<sub>"` hashes the files under $GMESH_DATA/<sub>."""
+        (self.root / "data" / "gm730" / "windows" / "train").mkdir(parents=True)
+        (self.root / "data" / "gm730" / "windows" / "train" / "w.jsonl").write_text("w")
+        with mock.patch.dict(os.environ, {"GMESH_DATA": str(self.root / "data")}):
+            for root in ("$GMESH_DATA/gm730/windows", "${GMESH_DATA}/gm730/windows"):
+                m = G.data_manifest(root, ["train/*"])
+                self.assertEqual([(f["path"], f["size"]) for f in m["files"]], [("train/w.jsonl", 1)])
+
     def test_adapter_job_data_includes_run_dirs(self):
         job = G.load_job(HERE / "jobs" / "gm436-resume.toml")
         inc = [i for d in job["data"] for i in d["include"]]

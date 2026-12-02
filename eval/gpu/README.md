@@ -21,7 +21,8 @@ archive HEAD`), uploads the code, the env lock and the job's data subsets
 then watches every 30 s. An interrupted attempt, or one whose instance vanished
 without a status before its lifetime, is relaunched with the same run id (up to
 `max_attempts`); the trainer resumes from the last uploaded checkpoint. At the
-end the run is pulled to `~/Projects/ClaudeProjects/g-mesh-data/gpu-runs/<run-id>/`,
+end the run is pulled to `$GMESH_DATA/gpu-runs/<run-id>/` (`$GMESH_DATA`: the data root,
+default `~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data`; eval/gmesh_data.py),
 `cost.json` is written, and the instances are checked terminated.
 
 Options: `--set k=v` (a job key such as `max_minutes`, or a `[vars]` entry such
