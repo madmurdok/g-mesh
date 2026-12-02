@@ -117,6 +117,10 @@ CRE_QAT = ["--lr", "1e-5", "--batch", "32", "--max-len-doc", "256", "--max-len-q
 # load, teacher pass and export the job ETA stays under cre-qat's 82-minute limit while the
 # step takes up to ~1.3 s, and the S2 probe stops the job (exit 76) beyond that.
 CRE_QAT_STEPS = 3380
+# cre-final: the CPU minutes per step of export, C-P and Q0 (R1 int8 + C-P2 dev MRR) that the S2
+# probe adds to the job ETA (--export-minutes). ~12 min on the laptop; x3 for the instance CPU
+# (4-8 vCPUs of g5/g6/g6e xlarge-2xlarge), not scaled by the GPU family's time factor.
+CRE_FINAL_EXPORT_MINUTES = 36
 
 
 def local(name, env, *parts):
@@ -290,6 +294,8 @@ def final_job(route, final_configs, teacher=True, family=DEFAULT_FAMILY):
     if not entry.get("s1", {"pass": True}).get("pass"):
         raise SystemExit(f"{final_configs}: route {route} failed its S1 replica check; no final job")
     args = list(entry["args"])
+    if route == "cre":
+        args += ["--export-minutes", str(CRE_FINAL_EXPORT_MINUTES)]
     steps = [("final", ENTRY[route], ["--stage", "final"] + COMMON[route] + args),
              ("shuffled", ENTRY[route], ["--stage", "final", "--control", CONTROL[route]] + COMMON[route] + args)]
     hdr = [f"{TASK[prefix(route + '-')]} job {route}-final: frozen config {entry['name']} and its {CONTROL[route]} control,",

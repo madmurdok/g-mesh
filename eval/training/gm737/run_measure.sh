@@ -12,7 +12,7 @@
 # --dry: the CPU smoke. The cre grid TOMLs for every GPU family, budget-checked and
 #   installed into $OUT/jobs-installed; train_encoder.py --model cre on a tiny subset
 #   (grid, then final: export, C-P, Q0); freeze.py --route cre on a fake run made of the
-#   smoke result (S4 is expected to STOP); recipe.py --sweep 0.7 --limit 8 on the smoke
+#   smoke result (S4 may pass or STOP on 16 dev queries); recipe.py --sweep 0.7 --limit 8 on the smoke
 #   export (M9); go_rule.py on GM-736's stored CRE base int8 reports (expected NO-GO).
 # pre: S0 (no spend on failure). snapshots.py verify cre; C-R1 (the training-side load of
 #   the pinned CRE vs the GM-703 fp32 ONNX: CLS cosine distance <= 1e-4 on 1,000 dev node
@@ -20,18 +20,20 @@
 #   unmodified CRE) and the base int8 (GM-736 s7) dev MRR, kept for S1 and C-P2; C-R2 (our
 #   cre export of the unmodified model, R1 at alpha 0.7 s7, gate median within 0.001 of
 #   GM-736's 0.9957). Writes $OUT/s0.json; then the committed grid TOMLs must equal the
-#   generated ones, and the g5 one passes budget.py (S3).
+#   generated ones, and budget.py (S3) admits at least one family's (each refused one is named).
 # freeze: freeze.py --route cre --base-mrr <C-0> (S1, S4; a STOP ends the step with no final
-#   TOML), then the final TOMLs for every family: staged, budget-checked (refused -> FAILED),
-#   copied into eval/gpu/jobs.
+#   TOML), then the final TOMLs for every family: staged, each budget-checked; the admitted ones
+#   are copied into eval/gpu/jobs, a refused one is removed from there (none admitted -> FAILED).
 # quant: stage Q, section 5. C-P of both steps (instance); Q1 R1 sweep 0.3-0.7, export at the
 #   best alpha, gate on the frozen parity sample, laptop C-P2; only if Q1 missed: Q1b (best
 #   alpha 0.7: sweep 0.8, 0.9; export and gate again only on a new best alpha), then Q2 (R2
 #   sensitivity + greedy at the best alpha, export, gate, C-P2); only if Q2 missed: the
-#   cre-qat TOMLs (make_jobs.py qat --route cre, --steps $QAT_STEPS when set) staged, budget-checked,
-#   installed (D4 a: launched by rule). With --qat-run: Q3 on the QAT'd fp32 (R1 sweep, export,
-#   gate, C-P2; the plain s7 selection median is reported beside it), Q4 STOP on a miss. On a
-#   pass the shuffled control is quantised with the same alpha and exclusions (no selection).
+#   cre-qat TOMLs (make_jobs.py qat --route cre, --steps $QAT_STEPS when set) staged, each
+#   budget-checked, the admitted ones installed (D4 a: launched by rule). With --qat-run: Q3 quantises the QAT'd fp32 (R1 sweep and
+#   plain s7, both measured against the fine-tuned fp32 of --run), exports the one with the
+#   higher selection median, gates it and runs C-P2 against the fine-tuned fp32; Q4 STOP on a
+#   miss. On a pass the shuffled control is quantised with the same recipe (alpha or plain) and
+#   exclusions (no selection).
 #   Writes $OUT/quant/recipe.json.
 # eval: stage B, section 6. S5 dev of the shuffled control, the arms (candidate int8 with its
 #   words-shuffled row, shuffled int8, candidate fp32) registered and run on v2, check-run,
@@ -134,19 +136,34 @@ timed() {  # timed <log> <cmd...>: run, append /usr/bin/time -p to the log; rc k
     return $rc
 }
 times_of() { grep -E '^(real|user|sys) ' "$1" | tail -3 | tr '\n' ' '; }
-# install_jobs <staged dir> <g5 toml name> <log>: S3 budget check of the staged g5 TOML;
-# refused -> FAILED with nothing installed; else copy every staged TOML into $JOBS
+# budget_each <out dir> <toml>...: S3 budget check of each TOML (the family it launches on, at
+# the ledger's current spend); writes <out dir>/budget-<toml name>.txt and sets BUDGET_OK and
+# BUDGET_REFUSED to the passing and refused TOML names. Returns 1 when none passes.
+budget_each() {
+    local dir="$1" f n rc; shift
+    BUDGET_OK=""; BUDGET_REFUSED=""
+    for f in "$@"; do
+        n="$(basename "$f")"; rc=0
+        "$PY" "$G730/budget.py" check --job "$f" > "$dir/budget-$n.txt" 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then BUDGET_OK="$BUDGET_OK $n"; else BUDGET_REFUSED="$BUDGET_REFUSED $n(rc=$rc)"; fi
+        log "budget $n exit $rc: $(tr '\n' ';' < "$dir/budget-$n.txt")"
+    done
+    [ -n "$BUDGET_OK" ]
+}
+# install_jobs <staged dir> <log>: S3 budget check of every staged TOML; only the admitted ones
+# are copied into $JOBS, and a refused one is removed from $JOBS, so no TOML there would breach
+# the cap at the current spend. None admitted -> FAILED with nothing installed.
 install_jobs() {
-    local stg="$1" name="$2" lg="$3" rc=0
-    "$PY" "$G730/budget.py" check --job "$stg/$name" > "$stg/budget.txt" 2>&1 || rc=$?
-    if [ "$rc" != 0 ]; then
-        summary "budget (g5) of $name exit $rc, REFUSED: $(tr '\n' ';' < "$stg/budget.txt"); no TOML installed"
+    local stg="$1" lg="$2" n
+    if ! budget_each "$stg" "$stg"/*.toml; then
+        summary "budget of every staged TOML REFUSED:$BUDGET_REFUSED; no TOML installed (see $stg/budget-*.txt)"
         false
     fi
     mkdir -p "$JOBS"
-    cp "$stg"/*.toml "$JOBS/"
-    echo "installed $(find "$stg" -maxdepth 1 -name '*.toml' -exec basename {} \; | sort | tr '\n' ' ') into $JOBS" >> "$lg"
-    summary "budget (g5) of $name ok: $(tr '\n' ';' < "$stg/budget.txt")"
+    for n in $BUDGET_OK; do cp "$stg/$n" "$JOBS/$n"; done
+    for n in $BUDGET_REFUSED; do rm -f "$JOBS/${n%%(*}"; done
+    echo "installed$BUDGET_OK into $JOBS; refused:${BUDGET_REFUSED:- none}" >> "$lg"
+    summary "budget: installed$BUDGET_OK; refused (not installed, do not launch):${BUDGET_REFUSED:- none}"
 }
 # devmrr <out.json> <onnx>...: laptop ORT dev MRR of each ONNX the way train_encoder.py
 # --model cre evaluates it (CLS, query prefix); DEV_ARGS narrows the dev set (smoke only)
@@ -197,35 +214,47 @@ best_of() {
     "$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d["best_alpha"]
 print(a, next(r["median"] for r in d["rows"] if r["alpha"] == a))' "$1"
 }
-# try_gate <step> <models dir> <fp32 dir> <alpha> [exclude file] [C-P2 fp32 dir]: export, gate,
-# C-P2 (against the fine-tuned fp32: <fp32 dir> unless given); returns 0 when both pass, 3 on
-# a miss; records $Q/<step>-gate.json and $Q/cp2-<step>.json. Called in an `||` list, where
-# set -e is off, so every command's status is returned explicitly.
+# try_gate <step> <models dir> <fp32 dir> <alpha|plain> [exclude file] [reference fp32 dir]:
+# export (<alpha> R1 smoothing, or `plain`: the s7 recipe without smoothing) from <fp32 dir>,
+# gate and C-P2 against the reference fp32 (the fine-tuned one: <fp32 dir> unless given);
+# returns 0 when both pass, 3 on a miss; records $Q/<step>-gate.json and $Q/cp2-<step>.json.
+# Called in an `||` list, where set -e is off, so every command's status is returned explicitly.
 try_gate() {
-    local step="$1" models="$2" fp32="$3" alpha="$4" excl="${5:-}" ref="${6:-$3}" rc=0
-    recipe "$models" "$fp32" --export --alpha "$alpha" ${excl:+--exclude-file "$excl"} >> "$Q/quant.log" 2>&1 || return $?
-    recipe "$models" "$fp32" --gate >> "$Q/quant.log" 2>&1 || rc=$?
+    local step="$1" models="$2" fp32="$3" alpha="$4" excl="${5:-}" ref="${6:-$3}" rc=0 how
+    if [ "$alpha" = plain ]; then how=(--plain); else how=(--alpha "$alpha"); fi
+    recipe "$models" "$fp32" --ref-fp32-dir "$ref" --export "${how[@]}" ${excl:+--exclude-file "$excl"} >> "$Q/quant.log" 2>&1 || return $?
+    recipe "$models" "$fp32" --ref-fp32-dir "$ref" --gate >> "$Q/quant.log" 2>&1 || rc=$?
     [ "$rc" = 0 ] || [ "$rc" = 3 ] || return "$rc"
     cp "$Q/work/gate-s7.json" "$Q/$step-gate.json" || return $?
     local crc=0
     cp2 "$step" "$ref/model.onnx" "$models/coderankembed-int8-sq-s7/model.onnx" || crc=$?
     [ "$crc" = 0 ] || [ "$crc" = 3 ] || return "$crc"
-    summary "$step: alpha $alpha${excl:+, exclusions $excl}; gate $( [ "$rc" = 0 ] && echo pass || echo MISS ) (median $(jget "$Q/$step-gate.json" Q-D.coderankembed.median), p1 $(jget "$Q/$step-gate.json" Q-D.coderankembed.p1), $(jget "$Q/$step-gate.json" size.bytes) B); C-P2 $( [ "$crc" = 0 ] && echo pass || echo MISS ) (int8 $(jget "$Q/cp2-$step.json" int8DevMrr) >= floor $(jget "$Q/cp2-$step.json" floor))"
+    summary "$step: $( [ "$alpha" = plain ] && echo 'plain s7' || echo "alpha $alpha")${excl:+, exclusions $excl}; reference $ref; gate $( [ "$rc" = 0 ] && echo pass || echo MISS ) (median $(jget "$Q/$step-gate.json" Q-D.coderankembed.median), p1 $(jget "$Q/$step-gate.json" Q-D.coderankembed.p1), $(jget "$Q/$step-gate.json" size.bytes) B); C-P2 $( [ "$crc" = 0 ] && echo pass || echo MISS ) (int8 $(jget "$Q/cp2-$step.json" int8DevMrr) >= floor $(jget "$Q/cp2-$step.json" floor))"
     [ "$rc" = 0 ] && [ "$crc" = 0 ] && return 0
     return 3
 }
-# passed <step> <models dir> <alpha> [exclude file]: writes $Q/recipe.json for the passing step
+# passed <step> <models dir> <alpha|plain> [exclude file]: writes $Q/recipe.json for the passing
+# step (alpha null for plain s7)
 passed() {
     "$PY" - "$Q/recipe.json" "$1" "$2/coderankembed-int8-sq-s7" "$3" "${4:-}" <<'PYEOF'
 import json, sys
-json.dump({"step": sys.argv[2], "modelDir": sys.argv[3], "alpha": float(sys.argv[4]),
-           "excludeFile": sys.argv[5] or None}, open(sys.argv[1], "w"), indent=1)
+plain = sys.argv[4] == "plain"
+json.dump({"step": sys.argv[2], "modelDir": sys.argv[3], "recipe": "plain s7" if plain else "R1 s7",
+           "alpha": None if plain else float(sys.argv[4]), "excludeFile": sys.argv[5] or None},
+          open(sys.argv[1], "w"), indent=1)
 PYEOF
     summary "quant: $1 passes; recipe $(tr -d '\n ' < "$Q/recipe.json")"
 }
 
 summary "GM-737 $CMD $(date '+%F %T'); uptime: $(uptime | sed 's/.*load/load/')"
 "$PY" -c 'import torch, transformers, numpy; assert torch.__version__.startswith("2.2.2") and transformers.__version__ == "4.48.3" and numpy.__version__ == "1.26.4"'
+# einops: CodeRankEmbed's remote code imports it; requirements.txt pins it
+"$PY" - "$G730/requirements.txt" <<'PYEOF' || { summary "STOP: $PY lacks the pinned einops (uv pip install --python $PY --require-hashes --no-deps -r <the einops lines of $G730/requirements.txt>)"; false; }
+import re, sys
+want = re.search(r"^einops==(\S+)", open(sys.argv[1]).read(), re.M).group(1)
+import einops
+assert einops.__version__ == want, f"einops {einops.__version__} != pinned {want}"
+PYEOF
 
 # ---------------------------------------------------------------------------- dry
 if [ "$CMD" = "--dry" ]; then
@@ -234,7 +263,7 @@ if [ "$CMD" = "--dry" ]; then
     L="$S/dry.log"; : > "$L"
     stage "jobs"
     for fam in $FAMILIES; do "$PY" "$G730/make_jobs.py" grid --route cre --family "$fam" --out-dir "$S/jobs" >> "$L" 2>&1; done
-    JOBS="$S/jobs-installed" install_jobs "$S/jobs" gm737-cre-grid.toml "$L"
+    JOBS="$S/jobs-installed" install_jobs "$S/jobs" "$L"
 
     stage "train"
     ENC=(--model cre --epochs 1 --batch 8 --resamples 1000 --train-repos zustand --max-train-queries 24
@@ -260,8 +289,9 @@ PYEOF
     base="$(jget "$S/cre-grid/result.json" base.mrr)"
     rc=0; "$PY" "$G730/freeze.py" --route cre --run "$S/fake-run" --final "$S/jobs/final_configs.json" --base-mrr "$base" \
         > "$S/freeze.txt" 2>&1 || rc=$?
-    [ "$rc" = 2 ] || { summary "freeze cre exit $rc (S4 expected to STOP on the smoke): $(tr '\n' ' ' < "$S/freeze.txt")"; false; }
-    summary "freeze (smoke results, S4 expected to STOP): exit $rc; $(tr '\n' ';' < "$S/freeze.txt")"
+    # the smoke's 16 dev queries can land either side of S4's 0.5448: a pass (0) or a STOP (2)
+    [ "$rc" = 0 ] || [ "$rc" = 2 ] || { summary "freeze cre exit $rc (0 or 2 expected on the smoke): $(tr '\n' ' ' < "$S/freeze.txt")"; false; }
+    summary "freeze (smoke results): exit $rc ($( [ "$rc" = 0 ] && echo 'S4 pass' || echo 'S4/S1 STOP')); $(tr '\n' ';' < "$S/freeze.txt")"
 
     stage "quant (M9)"
     Q="$S/q"; mkdir -p "$Q/work"
@@ -349,9 +379,11 @@ PYEOF
     for f in "$STG"/*.toml; do
         cmp -s "$f" "$JOBS/$(basename "$f")" || { summary "grid TOML $(basename "$f") differs from the committed one"; false; }
     done
-    "$PY" "$G730/budget.py" check --job "$JOBS/gm737-cre-grid.toml" > "$STG/budget.txt" 2>&1 \
-        || { summary "budget (g5) of gm737-cre-grid.toml REFUSED: $(tr '\n' ';' < "$STG/budget.txt")"; false; }
-    summary "S0 pass; committed grid TOMLs ($FAMILIES) equal the generated ones; budget: $(tr '\n' ';' < "$STG/budget.txt")"
+    GRID_TOMLS=()
+    for f in "$STG"/*.toml; do GRID_TOMLS+=("$JOBS/$(basename "$f")"); done
+    budget_each "$STG" "${GRID_TOMLS[@]}" \
+        || { summary "budget of every grid TOML REFUSED:$BUDGET_REFUSED (see $STG/budget-*.txt)"; false; }
+    summary "S0 pass; committed grid TOMLs ($FAMILIES) equal the generated ones; budget admits$BUDGET_OK; refused (do not launch):${BUDGET_REFUSED:- none}"
     exit 0
 fi
 
@@ -368,7 +400,7 @@ if [ "$CMD" = freeze ]; then
         "$PY" "$G730/make_jobs.py" final --route cre --final "$FINAL" --family "$fam" --out-dir "$STG" >> "$OUT/freeze.log" 2>&1
     done
     stage "freeze budget"
-    install_jobs "$STG" gm737-cre-final.toml "$OUT/freeze.log"
+    install_jobs "$STG" "$OUT/freeze.log"
     summary "freeze cre: $(grep -E 'winner|S1' "$OUT/freeze.log" | tr '\n' ';'); final TOMLs installed ($FAMILIES)"
     exit 0
 fi
@@ -427,52 +459,59 @@ if [ "$CMD" = quant ]; then
                 "$PY" "$G730/make_jobs.py" qat --route cre --init-run "$RUN" ${STEPS_ARG[@]+"${STEPS_ARG[@]}"} --family "$fam" \
                     --out-dir "$STG" >> "$Q/quant.log" 2>&1
             done
-            install_jobs "$STG" gm737-cre-qat.toml "$Q/quant.log"
+            install_jobs "$STG" "$Q/quant.log"
             summary "Q1-Q2 missed: cre-qat TOMLs ($FAMILIES, ${QAT_STEPS:-make_jobs default} steps) installed; launch by rule, then quant --qat-run"
             exit 0
         fi
     else
         stage "Q3"
+        # The QAT'd fp32 ($QFP) is calibrated and quantised; the int8 is compared with the
+        # fine-tuned fp32 the QAT distilled to ($FIN) in the sweep, the selection, the gate and C-P2.
         QFP="$QAT_RUN/out/qat/onnx-fp32"
-        recipe "$Q/q3" "$QFP" --sweep "$Q1_ALPHAS" >> "$Q/quant.log" 2>&1
+        recipe "$Q/q3" "$QFP" --ref-fp32-dir "$FIN" --sweep "$Q1_ALPHAS" >> "$Q/quant.log" 2>&1
         cp "$Q/work/sweep-s7.json" "$Q/q3-sweep.json"
         read -r ALPHA MED <<< "$(best_of "$Q/q3-sweep.json")"
-        "$PYQ" -I - "$EMB/gm736" "$QFP" "$Q/q3-plain.json" <<'PYEOF' >> "$Q/quant.log" 2>&1
+        "$PYQ" -I - "$EMB/gm736" "$QFP" "$Q/q3-plain.json" "$FIN" <<'PYEOF' >> "$Q/quant.log" 2>&1
 import argparse, json, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import recipe as R
 import smooth as S
 fp32 = Path(sys.argv[2])
-a = argparse.Namespace(fp32_dir=fp32, work=Path(sys.argv[3]).parent / "work", calib=R.CALIB, select=R.SELECT, limit=None)
+a = argparse.Namespace(fp32_dir=fp32, ref_fp32_dir=Path(sys.argv[4]), work=Path(sys.argv[3]).parent / "work",
+                       calib=R.CALIB, select=R.SELECT, limit=None)
 c = R.Ctx(a)
 ids, ref = c.select()
 with tempfile.TemporaryDirectory(prefix="gm737-plain-") as tmp:
     q = Path(tmp) / "int8.onnx"
     S.quantize(fp32 / "model.onnx", q, "s7")
     r = R.qd(q, ids, ref)
-Path(sys.argv[3]).write_text(json.dumps({"recipe": "plain s7", **r}, indent=1) + "\n")
+Path(sys.argv[3]).write_text(json.dumps({"recipe": "plain s7", **c.common(), **r}, indent=1) + "\n")
 print(json.dumps(r))
 PYEOF
-        summary "Q3: R1 best alpha $ALPHA (selection median $MED); plain s7 selection median $(jget "$Q/q3-plain.json" median)"
-        if "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)' "$(jget "$Q/q3-plain.json" median)" "$MED"; then
-            summary "STOP Q3: plain s7 is above R1 on the selection sample; recipe.py exports only smoothed int8, so its gate is run by hand"
-            exit 0
+        PMED="$(jget "$Q/q3-plain.json" median)"
+        # the higher selection median is gated, once; a tie goes to R1
+        if "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)' "$PMED" "$MED"; then
+            Q3_HOW=plain
+        else
+            Q3_HOW="$ALPHA"
         fi
-        rc=0; try_gate q3 "$Q/q3" "$QFP" "$ALPHA" "" "$FIN" || rc=$?
+        summary "Q3 (reference: the fine-tuned fp32): R1 best alpha $ALPHA (selection median $MED); plain s7 selection median $PMED; gating $( [ "$Q3_HOW" = plain ] && echo 'plain s7' || echo "R1 at alpha $ALPHA")"
+        rc=0; try_gate q3 "$Q/q3" "$QFP" "$Q3_HOW" "" "$FIN" || rc=$?
         [ "$rc" = 0 ] || [ "$rc" = 3 ] || false
         if [ "$rc" = 3 ]; then
             summary "STOP Q4: no int8 recipe for CRE-ft (Q1, Q1b, Q2, Q3 missed); GM-737 is a no-go"
             exit 0
         fi
-        passed q3 "$Q/q3" "$ALPHA"
+        passed q3 "$Q/q3" "$Q3_HOW"
     fi
 
     stage "shuffled int8"
     EXCL="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["excludeFile"] or "")' "$Q/recipe.json")"
-    ALPHA="$(jget "$Q/recipe.json" alpha)"
-    recipe "$Q/shuffled" "$RUN/out/shuffled/onnx-fp32" --export --alpha "$ALPHA" ${EXCL:+--exclude-file "$EXCL"} >> "$Q/quant.log" 2>&1
-    summary "quant done: candidate $(jget "$Q/recipe.json" modelDir); shuffled $Q/shuffled/coderankembed-int8-sq-s7 (alpha $ALPHA${EXCL:+, $EXCL})"
+    ALPHA="$("$PY" -c 'import json,sys; a=json.load(open(sys.argv[1]))["alpha"]; print("plain" if a is None else a)' "$Q/recipe.json")"
+    if [ "$ALPHA" = plain ]; then HOW=(--plain); else HOW=(--alpha "$ALPHA"); fi
+    recipe "$Q/shuffled" "$RUN/out/shuffled/onnx-fp32" --export "${HOW[@]}" ${EXCL:+--exclude-file "$EXCL"} >> "$Q/quant.log" 2>&1
+    summary "quant done: candidate $(jget "$Q/recipe.json" modelDir); shuffled $Q/shuffled/coderankembed-int8-sq-s7 ($( [ "$ALPHA" = plain ] && echo 'plain s7' || echo "alpha $ALPHA")${EXCL:+, $EXCL})"
     exit 0
 fi
 

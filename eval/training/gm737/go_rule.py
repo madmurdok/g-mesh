@@ -16,15 +16,18 @@ Clauses:
   G-B   vs J (its validity line fails on floor parity for a fine-tuned reference, so the
         paired bounds are read from the arm's gates and falseAlarmDelta, not the verdict):
         dMRR lower > 0 (Q2 of a quality-role arm is exactly that bound), dr@10 lower >= -1.0
-        pt (Q1's printed bound, 0.1 pt resolution), Q5 upper vs J <= +5 pts.
+        pt, Q5 upper vs J <= +5 pts. The report JSON carries the dr@10 lower bound only as
+        Q1's text, rounded to 0.1 pt, so the bound is taken at the low end of its rounding
+        interval (printed - 0.05 pt): a printed -1.0 (true value in [-1.05, -0.95]) fails, a
+        printed -0.9 passes.
   C     costs, from costs.toml (medians of the timed rounds): pass time <= 1.5x jina int8,
         max RSS <= 1.2x, model size <= 162 MB; query latency printed, not gated. A cost pass
-        whose load gate warned (a `WARN` line in log.txt) is under load.
+        whose load gate warned (a `WARN` line in log.txt) is under load. No --costs fails C.
 
-Verdict and exit status:
+Verdict and exit status (a failing clause decides before the load does):
   0  GO              G-A, G-B and C pass on a cost pass with no load warning
-  4  GO pending costs  G-A and G-B pass, the cost pass ran under load or is missing
-  1  NO-GO           anything else (the first failing clause is named)
+  4  GO pending costs  G-A, G-B and C pass, but the cost pass ran under load
+  1  NO-GO           anything else, a missing cost pass included (the first failing clause is named)
   2  bad input
 """
 
@@ -39,6 +42,7 @@ JINA_INT8 = "jina-v2-base-code-int8-structured"
 J_ARM = "gm730-jina-full-int8-structured"
 GA_GATES = ("Q1", "Q2", "Q3", "Q4", "Q5")
 GB_R10_LOWER_MIN_PTS = -1.0
+R10_PRINT_HALF_STEP_PTS = 0.05  # Q1's text rounds the bound to 0.1 pt
 GB_Q5_UPPER_MAX = 0.05
 COST_PASS_MAX = 1.5
 COST_RSS_MAX = 1.2
@@ -96,7 +100,8 @@ def gb_clauses(report, arm, path):
     if not m1 or not m2:
         raise BadInput(f"{path}: Q1/Q2 of {arm} are not the quality-role bounds: {g['Q1']['detail']!r}, "
                        f"{g['Q2']['detail']!r}")
-    r10_lower = float(m1.group(1))
+    r10_printed = float(m1.group(1))
+    r10_lower = r10_printed - R10_PRINT_HALF_STEP_PTS
     fa = a.get("falseAlarmDelta") or {}
     if fa.get("upper") is None:
         raise BadInput(f"{path}: arm {arm} has no falseAlarmDelta.upper")
@@ -104,7 +109,7 @@ def gb_clauses(report, arm, path):
     return [
         ("G-B dMRR lower > 0 vs J", bool(g["Q2"]["passed"]), g["Q2"]["detail"]),
         (f"G-B dr@10 lower >= {GB_R10_LOWER_MIN_PTS} pt vs J", r10_lower >= GB_R10_LOWER_MIN_PTS - 1e-9,
-         f"lower {r10_lower:+.1f} pts (printed at 0.1 pt)"),
+         f"lower printed {r10_printed:+.1f} pts, taken as {r10_lower:+.2f} (the low end of its 0.1 pt rounding)"),
         (f"G-B Q5 upper <= +{GB_Q5_UPPER_MAX * 100:.0f} pts vs J", upper <= GB_Q5_UPPER_MAX + EPS,
          f"false-alarm delta point {float(fa.get('point', float('nan'))) * 100:+.1f} pts, upper {upper * 100:+.1f} pts"),
     ]
@@ -152,8 +157,8 @@ def decide(ga, gb, arm, costs_dir=None):
         if not ok and first_fail is None:
             first_fail = name
     if costs_dir is None:
-        lines.append("C costs: no cost pass given")
-        under_load, cost_fail = True, None
+        lines.append("C costs: FAIL (no cost pass given)")
+        under_load, cost_fail = False, "C costs (no cost pass given)"
     else:
         clauses, under_load, det = cost_clauses(costs_dir, arm)
         cost_fail = None
@@ -165,13 +170,13 @@ def decide(ga, gb, arm, costs_dir=None):
     if first_fail is not None:
         lines.append(f"verdict: NO-GO (first failing clause: {first_fail})")
         return NO_GO, lines
-    if under_load:
-        lines.append("verdict: GO pending costs (G-A and G-B pass; the cost pass ran under load or is missing; "
-                     "no adoption claim until a quiet re-run)")
-        return PENDING, lines
     if cost_fail is not None:
         lines.append(f"verdict: NO-GO (first failing clause: {cost_fail})")
         return NO_GO, lines
+    if under_load:
+        lines.append("verdict: GO pending costs (G-A, G-B and C pass, but the cost pass ran under load; "
+                     "no adoption claim until a quiet re-run)")
+        return PENDING, lines
     lines.append("verdict: GO")
     return GO, lines
 

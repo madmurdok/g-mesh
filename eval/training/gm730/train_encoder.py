@@ -74,6 +74,11 @@ rows whose max cosine over all dev nodes of their own repo clears it (`cwAbsent`
 CW-absent, ties to the higher MRR, then the earlier epoch; --select mrr is J's rule.
 A final stage with --select absent needs --mrr-ref (the epoch is then chosen online).
 
+--model cre --stage final: the S2 probe's job ETA also counts the time outside the training
+steps: this process's elapsed time, the load and epoch-0 dev time again for each later step
+of the job, --epochs dev evaluations at the epoch-0 dev time and --export-minutes (the CPU
+export, C-P and Q0 of one step) for this step and each later one.
+
 --stage qat (--model cre only; GM-737 section 5, Q3): quantization-aware self-distillation of
 a fine-tuned CRE. The trainable parameters of --init-weights (a final run's
 weights/model.safetensors; $VARs expanded) are loaded after their trainlib.params_sha256 is
@@ -803,6 +808,7 @@ def run(a, argv):
     if a.stage == "qat":
         return run_qat(a, argv)
     import torch
+    t_proc = time.monotonic()
     route, snap, _ = MODELS[a.model]
     cfg, cfg_sha = L.config_of(a)
     out = Path(a.out)
@@ -852,8 +858,14 @@ def run(a, argv):
                 # J's best-MRR epoch and params, the export when no epoch lands in the MRR band
                 st.update(mrrBest=m0["mrr"], mrrEpoch=0, mrrParams=st["bestParams"])
             L.progress(f"{out}: epoch 0 dev MRR {m0['mrr']:.4f} r@10 {m0['recall@10']:.4f}")
-        probe = L.Probe.of(f"{route} {name}", total_steps, a)
         t_run = time.monotonic()
+        extra = None
+        if a.model == "cre" and a.stage == "final":
+            # time outside the training steps, rest of the job (cre's export is CPU-bound)
+            pre, dev0, rest = t_run - t_proc, float(st["history"][0].get("devSeconds") or 0.0), max(1, a.job_steps)
+            extra = lambda done: (time.monotonic() - t_proc + pre * (rest - 1)  # noqa: E731
+                                  + rest * (a.epochs * dev0 + a.export_minutes * 60))
+        probe = L.Probe.of(f"{route} {name}", total_steps, a, extra=extra)
 
         def state():
             return dict(st, params=L.trainable_state(model), opt=opt.state_dict(), sched=sched.state_dict(),
@@ -1006,7 +1018,8 @@ def parse(argv):
     q.add_argument("--init-sha256", help="refuse --init-weights unless trainlib.params_sha256 of it is this")
     q.add_argument("--steps", type=int, help="qat optimiser steps")
     q.add_argument("--export-minutes", type=float, default=5.0,
-                   help="export + C-P time the S2 probe adds to the job ETA; not part of the config")
+                   help="export + C-P time (cre final: + Q0, per step) the S2 probe adds to the job ETA; "
+                        "not part of the config")
     L.add_common_args(ap)
     a = ap.parse_args(argv)
     if a.stage == "qat":
@@ -1019,9 +1032,11 @@ def parse(argv):
         if a.control != "none" or a.mode != "full" or a.absent_dir:
             ap.error("--stage qat has no control, LoRA or absent term")
     else:
-        # a grid / final config (and its sha) does not depend on the qat options
+        # a grid / final config (and its sha) does not depend on the qat options;
+        # --export-minutes stays for cre's final stage (its S2 probe)
         for k in QAT_ARGS:
-            delattr(a, k)
+            if not (k == "export_minutes" and a.model == "cre" and a.stage == "final"):
+                delattr(a, k)
     if a.mode == "lora" and a.model != "jina":
         ap.error("--mode lora is route J's (jina) only")
     if (a.absent_weight > 0 or a.select == "absent") and not a.absent_dir:
