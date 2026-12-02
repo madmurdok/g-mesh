@@ -44,12 +44,32 @@ export.json with C-P (torch vs fp32 ONNX, 1,000 dev node texts) and, for jina,
 C-P2 (dev MRR of the int8 ONNX on the CPU vs the fp32 torch dev MRR, against the
 base's own fp32-vs-int8 gap + 0.01).
 
+GM-738 absent term (docs/design/GM-738-absent-negatives.md, sections 2 and 2.4; every
+flag off by default, and then the step, the config sha256 and result.json are J's):
+--absent-dir DIR (train.jsonl, dev.jsonl, manifest.json of absent.py; sha256s checked)
+loads absent rows: a query text, its repo Y and Y's nodes judged not to answer it.
+With --absent-weight lambda > 0 each step adds --absent-per-step A rows (a per-epoch
+permutation from the generator (seed, epoch, 2), A consecutive rows per step) with
+--absent-docs k of their candidates each (generator (seed, epoch, 1, row index)), in
+forwards of their own, so the positive batch, its hard negatives and their vectors are
+exactly J's. With s_abs(a) = max cos(a, a's own candidates) and s_pos(q) = cos(q, gold):
+    + lambda * mean over same-language (a, q) pairs of softplus((s_abs - s_pos) / tau_p) * tau_p
+(tau_p = --absent-tau; no pair, no term). lambda 0 forwards no absent row.
+Dev, per epoch: per language the floor is shipped_floor_rates.fit_floor at 3% over the
+top cosine of the dev positives whose top hit is right; CW-absent = share of dev absent
+rows whose max cosine over all dev nodes of their own repo clears it (`cwAbsent`, pooled
+= mean of the languages). --select absent: among epochs >= 1 with dev MRR >= ref -
+--mrr-band (ref = --mrr-ref, else the run's best epoch >= 1 MRR) the lowest pooled
+CW-absent, ties to the higher MRR, then the earlier epoch; --select mrr is J's rule.
+A final stage with --select absent needs --mrr-ref (the epoch is then chosen online).
+
 usage: train_encoder.py --model jina|gte-small --stage grid|final --lr X --tau X --alpha X --out DIR
                         [--mode full|lora --rank R --lora-targets a,b] [--control shuffled]
-                        [--grad-checkpoint] [options]
+                        [--grad-checkpoint] [--absent-dir DIR --absent-weight L --select absent] [options]
 """
 
 import argparse
+import json
 import shutil
 import sys
 import time
@@ -154,13 +174,77 @@ class Data:
         self.train_q = keep
         if not self.train_q or not self.dev_q:
             raise SystemExit("no train or dev queries left")
+        self.absent_train, self.absent_dev, self.absent_info = [], [], None
+        if a.absent_dir:
+            self.load_absent(a)
+
+    def load_absent(self, a):
+        """Absent rows of --absent-dir: files checked against manifest.json's sha256s; train
+        candidates without a text dropped (a row left with none is dropped); dev rows kept
+        only for repos with dev nodes (subset runs)."""
+        root = absent_path(a.absent_dir)
+        man = json.loads((root / "manifest.json").read_text())
+        rows = {}
+        for split in ("train", "dev"):
+            f = root / f"{split}.jsonl"
+            want = man["files"][f.name]
+            got = L.S.sha256_file(f)
+            if got != want:
+                raise SystemExit(f"{f}: sha256 {got} != manifest.json's {want}")
+            rows[split] = L.read_jsonl(f)
+        dropped = {"candidatesWithoutText": 0, "trainRowsWithoutCandidates": 0, "devRowsWithoutNodes": 0}
+        for r in rows["train"]:
+            keys = [c["key"] for c in r["negatives"]]
+            cands = [k for k in keys if k in self.texts]
+            dropped["candidatesWithoutText"] += len(keys) - len(cands)
+            if not cands:
+                dropped["trainRowsWithoutCandidates"] += 1
+                continue
+            self.absent_train.append({"id": r["id"], "repo": r["repo"], "language": r["language"], "text": r["text"],
+                                      "candidates": cands})
+        dev_repos = {t["repo"] for t in self.dev_nodes}
+        for r in rows["dev"]:
+            if r["repo"] not in dev_repos:
+                dropped["devRowsWithoutNodes"] += 1
+                continue
+            self.absent_dev.append({"id": r["id"], "repo": r["repo"], "language": r["language"], "text": r["text"],
+                                    "cluster": r["target"]})
+        if a.absent_weight > 0 and not self.absent_train:
+            raise SystemExit(f"{root}: no train absent rows left")
+        self.absent_info = {"manifestSha256": L.S.sha256_file(root / "manifest.json"),
+                            "train": len(self.absent_train), "dev": len(self.absent_dev), "dropped": dropped}
 
     def sample_negatives(self, qi, q, k, seed, epoch):
-        negs = q["negatives"]
-        if len(negs) <= k:
-            return list(negs)
-        rng = np.random.default_rng([seed, epoch, qi])
-        return [negs[i] for i in sorted(rng.choice(len(negs), size=k, replace=False).tolist())]
+        return sample_keys(q["negatives"], k, [seed, epoch, qi])
+
+    def sample_absent_docs(self, ai, row, k, seed, epoch):
+        return sample_keys(row["candidates"], k, [seed, epoch, 1, ai])
+
+    def absent_batch(self, step, epoch, a):
+        """[(row index, row)] of a step: rows step*A .. step*A + A - 1 (mod n) of the epoch's
+        permutation from the generator (seed, epoch, 2)."""
+        n = len(self.absent_train)
+        perm = np.random.default_rng([a.seed, epoch, 2]).permutation(n)
+        idx = [int(perm[(step * a.absent_per_step + j) % n]) for j in range(min(a.absent_per_step, n))]
+        return [(i, self.absent_train[i]) for i in idx]
+
+
+def absent_path(arg):
+    """--absent-dir with `~` and `$VAR` expanded; the config keeps the unexpanded text."""
+    import os
+    p = os.path.expandvars(os.path.expanduser(arg))
+    if "$" in p:
+        raise SystemExit(f"--absent-dir {arg}: an environment variable is not set")
+    return Path(p)
+
+
+def sample_keys(keys, k, gen):
+    """k of `keys` (all when there are no more), drawn without replacement by the generator
+    `gen`, in their stored order."""
+    if len(keys) <= k:
+        return list(keys)
+    rng = np.random.default_rng(gen)
+    return [keys[i] for i in sorted(rng.choice(len(keys), size=k, replace=False).tolist())]
 
 
 def batch_columns(batch_q, docs):
@@ -185,7 +269,7 @@ def batch_columns(batch_q, docs):
     return cols, pos, valid
 
 
-def train_step(model, opt, sched, toks, data, idx, epoch, device, a, autocast):
+def train_step(model, opt, sched, toks, data, idx, epoch, device, a, autocast, step=0):
     import torch
     import torch.nn.functional as F
     qtok, dtok = toks
@@ -226,11 +310,50 @@ def train_step(model, opt, sched, toks, data, idx, epoch, device, a, autocast):
             kl = torch.stack(kls).mean()
             loss = loss + a.alpha * kl
             kl_val = float(kl)
+    abs_val, abs_docs = None, 0
+    if a.absent_weight > 0:
+        rows = data.absent_batch(step, epoch, a)
+        adocs = [data.sample_absent_docs(ai, r, a.absent_docs, a.seed, epoch) for ai, r in rows]
+        av = L.forward_sorted(f, qtok.encode_batch([r["text"] for _, r in rows]), a.fwd_batch, L.pad_id(qtok), device)
+        flat = [k for ds in adocs for k in ds]
+        adv = L.forward_sorted(f, dtok.encode_batch([data.texts[k] for k in flat]), a.fwd_batch, L.pad_id(dtok), device)
+        s_abs = absent_scores(av, adv, [len(ds) for ds in adocs])
+        gold = torch.tensor([cols.index(q["gold"]) for q in batch], device=device)
+        s_pos = (qv * dv[gold]).sum(1)
+        term = absent_term(s_abs, s_pos, [r["language"] for _, r in rows], [q["language"] for q in batch], a.absent_tau)
+        loss = loss + a.absent_weight * term
+        abs_val, abs_docs = float(term), len(flat)
     opt.zero_grad(set_to_none=True)
     loss.backward()
     opt.step()
     sched.step()
-    return {"loss": float(loss), "nce": float(nce), "kl": kl_val, "docs": len(keys)}
+    out = {"loss": float(loss), "nce": float(nce), "kl": kl_val, "docs": len(keys)}
+    if a.absent_weight > 0:
+        out.update({"abs": abs_val, "absDocs": abs_docs})
+    return out
+
+
+def absent_scores(av, adv, sizes):
+    """s_abs per absent row: the max cosine of row j's vector av[j] over its own documents,
+    the j-th consecutive block of `sizes[j]` rows of adv."""
+    import torch
+    out, at = [], 0
+    for j, n in enumerate(sizes):
+        out.append((adv[at:at + n] @ av[j]).max())
+        at += n
+    return torch.stack(out)
+
+
+def absent_term(s_abs, s_pos, lang_abs, lang_pos, tau_p):
+    """Mean over the same-language (absent a, positive q) pairs of
+    softplus((s_abs[a] - s_pos[q]) / tau_p) * tau_p; 0 when no pair shares a language."""
+    import torch
+    import torch.nn.functional as F
+    mask = torch.tensor([[la == lq for lq in lang_pos] for la in lang_abs], device=s_abs.device)
+    if not bool(mask.any()):
+        return s_abs.sum() * 0.0
+    v = F.softplus((s_abs[:, None] - s_pos[None, :]) / tau_p) * tau_p
+    return v[mask].mean()
 
 
 def embed_all(fn_feed, tok, texts, chunk, device):
@@ -250,14 +373,34 @@ def dev_rank(qmat, nmat, data):
     return ev
 
 
-def dev_eval(model, toks, data, device, a):
+def dev_eval(model, toks, data, device, a, absent=False):
+    """Dev ranks; with `absent`, (ranks, dev_absent's CW-absent) and the absent rows embedded too."""
     import contextlib
     model.eval()
     f = embed_fn(model, contextlib.nullcontext())
     qmat = embed_all(f, toks[0], [q["text"] for q in data.dev_q], a.eval_batch, device)
     nmat = embed_all(f, toks[1], [t["structured"] for t in data.dev_nodes], a.eval_batch, device)
+    amat = embed_all(f, toks[0], [r["text"] for r in data.absent_dev], a.eval_batch, device) if absent else None
     model.train()
-    return dev_rank(qmat, nmat, data)
+    ev = dev_rank(qmat, nmat, data)
+    return (ev, dev_absent(qmat, nmat, amat, ev, data)) if absent else ev
+
+
+def dev_absent(qmat, nmat, amat, ev, data):
+    """trainlib.cw_absent of the dev set: a positive's top cosine and an absent row's max
+    cosine are taken over the dev nodes of its own repo only."""
+    by_repo = {}
+    for j, t in enumerate(data.dev_nodes):
+        by_repo.setdefault(t["repo"], []).append(j)
+    rank = {qid: r for qid, _, r in ev}
+    pos = []
+    for i, q in enumerate(data.dev_q):
+        cols = by_repo.get(q["repo"])
+        if cols:
+            pos.append((q["language"], float((nmat[cols] @ qmat[i]).max()), rank.get(q["id"]) == 1))
+    rows = [(r["id"], r["cluster"], r["language"], float((nmat[by_repo[r["repo"]]] @ amat[i]).max()))
+            for i, r in enumerate(data.absent_dev)]
+    return L.cw_absent(pos, rows)
 
 
 def ort_dev_eval(onnx_path, toks, data, a):
@@ -333,8 +476,11 @@ def run(a, argv):
     cfg, cfg_sha = L.config_of(a)
     out = Path(a.out)
     device = L.setup_torch(a)
+    if a.absent_dir:
+        route = "jabs"
     name, grid_args = L.grid_identity(route, argv, out)
     data = Data(a)
+    absent = bool(a.absent_dir)
     toks = (L.tokenizer(L.S.path_of(snap), a.max_len_query), L.tokenizer(L.S.path_of(snap), a.max_len_doc))
     model = load_model(a.model, a, device)
     if a.grad_checkpoint:
@@ -348,6 +494,9 @@ def run(a, argv):
     L.progress(f"{out}: {a.model} {a.mode}, {len(data.train_q)} train / {len(data.dev_q)} dev queries, "
                f"{len(data.dev_nodes)} dev nodes, {len(data.windows)} teacher windows, {steps_per_epoch} steps/epoch, "
                f"params {L.count_params(model)}")
+    if absent:
+        L.progress(f"{out}: absent rows {data.absent_info['train']} train / {data.absent_info['dev']} dev, "
+                   f"lambda {a.absent_weight}, select {a.select}; dropped {data.absent_info['dropped']}")
     gl = toks[1].encode_batch([data.texts[q["gold"]] for q in data.train_q])
     lengths = [len(e.ids) for e in gl]
 
@@ -360,12 +509,17 @@ def run(a, argv):
             L.progress(f"{out}: resumed at epoch {st['epoch']} step {st['step']}")
         else:
             t = time.monotonic()
-            ev0 = dev_eval(model, toks, data, device, a)
+            ev0, cw0 = dev_eval(model, toks, data, device, a, absent=True) if absent else (dev_eval(model, toks, data, device, a), None)
             m0 = L.summarize(ev0)
             st = {"epoch": 1, "step": 0, "globalStep": 0, "baseEvals": ev0, "bestEvals": ev0, "bestEpoch": 0,
-                  "best": m0["mrr"], "history": [{"epoch": 0, **m0, "devSeconds": time.monotonic() - t}],
+                  "best": m0["mrr"], "history": [{"epoch": 0, **m0, **cw_fields(cw0), "devSeconds": time.monotonic() - t}],
                   "bestParams": L.trainable_state(model) if a.stage == "final" else None, "losses": [],
                   "docsPerStep": [], "trainSeconds": 0.0, "done": False}
+            if absent:
+                st.update(epochEvals={0: ev0}, devAbsent={0: cw0}, absLosses=[], absHistory=[])
+            if a.stage == "final" and a.select == "absent":
+                # J's best-MRR epoch and params, the export when no epoch lands in the MRR band
+                st.update(mrrBest=m0["mrr"], mrrEpoch=0, mrrParams=st["bestParams"])
             L.progress(f"{out}: epoch 0 dev MRR {m0['mrr']:.4f} r@10 {m0['recall@10']:.4f}")
         probe = L.Probe.of(f"{route} {name}", total_steps, a)
         t_run = time.monotonic()
@@ -378,18 +532,36 @@ def run(a, argv):
             epoch = st["epoch"]
             batches = L.bucketed_batches(lengths, a.batch, a.seed, epoch)
             for bi in range(st["step"], len(batches)):
-                r = train_step(model, opt, sched, toks, data, batches[bi], epoch, device, a, autocast)
+                r = train_step(model, opt, sched, toks, data, batches[bi], epoch, device, a, autocast, step=bi)
                 st["losses"].append(r["loss"])
+                if r.get("abs") is not None:
+                    st["absLosses"].append(r["abs"])
                 st["docsPerStep"].append(r["docs"])
                 st["step"], st["globalStep"] = bi + 1, st["globalStep"] + 1
                 probe.tick(st["globalStep"])
                 ck.at_step(st["globalStep"], state)
             t = time.monotonic()
-            ev = dev_eval(model, toks, data, device, a)
+            ev, cw = dev_eval(model, toks, data, device, a, absent=True) if absent else (dev_eval(model, toks, data, device, a), None)
             m = L.summarize(ev)
-            st["history"].append({"epoch": epoch, **m, "loss": float(np.mean(st["losses"])) if st["losses"] else None,
+            st["history"].append({"epoch": epoch, **m, **cw_fields(cw),
+                                  "loss": float(np.mean(st["losses"])) if st["losses"] else None,
+                                  **({"absLoss": float(np.mean(st["absLosses"])) if st["absLosses"] else None}
+                                     if absent else {}),
                                   "devSeconds": time.monotonic() - t})
-            if m["mrr"] > st["best"]:
+            if absent:
+                st["epochEvals"][epoch], st["devAbsent"][epoch] = ev, cw
+                st["absLosses"] = []
+            if a.select == "absent":
+                # with a fixed --mrr-ref each epoch's eligibility is final, so the choice is online
+                sel = L.select_epoch(st["history"], "absent", a.mrr_band, a.mrr_ref)
+                if sel == epoch:
+                    st.update(best=m["mrr"], bestEpoch=epoch, bestEvals=ev)
+                    if a.stage == "final":
+                        st["bestParams"] = L.trainable_state(model)
+                if a.stage == "final" and m["mrr"] > st["mrrBest"]:
+                    st.update(mrrBest=m["mrr"], mrrEpoch=epoch,
+                              mrrParams=st["bestParams"] if sel == epoch else L.trainable_state(model))
+            elif m["mrr"] > st["best"]:
                 st.update(best=m["mrr"], bestEpoch=epoch, bestEvals=ev)
                 if a.stage == "final":
                     st["bestParams"] = L.trainable_state(model)
@@ -399,7 +571,29 @@ def run(a, argv):
             ck.save(state())
         st["trainSeconds"] += time.monotonic() - t_run
 
-    res = L.result_json(route, name, grid_args, st["bestEpoch"], st["baseEvals"], st["bestEvals"], a.seed, a.resamples)
+    sel_info = None
+    if a.select == "absent":
+        # without --mrr-ref the band's reference is only known at the end
+        # the band check is a recorded verdict (selection.inBand, read by gm738_go_rule.py
+        # --final-result), never a stop: a final run always exports and writes its metrics
+        sel = L.select_epoch(st["history"], "absent", a.mrr_band, a.mrr_ref)
+        sel_info = {"rule": "absent", "band": a.mrr_band, "ref": a.mrr_ref, "inBand": sel is not None}
+        if sel is None:
+            sel = L.select_epoch(st["history"], "mrr")
+            sel_info["fallback"] = "no epoch >= 1 in the MRR band; best MRR"
+            L.progress(f"{out}: no epoch >= 1 in the MRR band (ref {a.mrr_ref}, band {a.mrr_band}); "
+                       f"fallback to the best-MRR epoch {sel} (selection.inBand false)")
+        if sel != st["bestEpoch"]:
+            if a.stage == "final":
+                # online choice and end choice agree inside the band (fixed --mrr-ref), so only the
+                # fallback differs; its params were kept online as mrrParams
+                if sel_info["inBand"] or sel != st["mrrEpoch"]:
+                    raise SystemExit(f"selected epoch {sel} != the online choice {st['bestEpoch']} "
+                                     f"(best-MRR epoch {st['mrrEpoch']})")
+                st["bestParams"] = st["mrrParams"]
+            st.update(bestEpoch=sel, bestEvals=st["epochEvals"][sel], best=st["history"][sel]["mrr"])
+    res = L.result_json(route, name, grid_args, st["bestEpoch"], st["baseEvals"], st["bestEvals"], a.seed, a.resamples,
+                        absent_block(st, a, sel_info) if absent else None)
     info = {"config": cfg, "configSha256": cfg_sha, "stage": a.stage, "control": a.control, "history": st["history"],
             "lastParamsSha256": L.params_sha256(L.trainable_state(model)), "params": L.count_params(model),
             "queries": {"train": len(data.train_q), "dev": len(data.dev_q), "devNodes": len(data.dev_nodes),
@@ -407,6 +601,10 @@ def run(a, argv):
             "stepsPerEpoch": steps_per_epoch, "meanDocsPerStep": float(np.mean(st["docsPerStep"])) if st["docsPerStep"] else None,
             "trainSeconds": st["trainSeconds"], "gradCheckpoint": a.grad_checkpoint, "determinism": L.determinism_note(a),
             "checkpointBytes": (out / "checkpoint.pt").stat().st_size}
+    if absent:
+        info["absent"] = dict(data.absent_info, devAbsent={str(k): v for k, v in sorted(st["devAbsent"].items())})
+    if sel_info is not None:
+        info["selection"] = sel_info
     ok = True
     if a.stage == "final":
         L.load_trainable(model, st["bestParams"])
@@ -417,6 +615,22 @@ def run(a, argv):
     L.progress(f"{out}: done; best epoch {res['best']['epoch']} dev MRR {res['best']['mrr']:.4f}, "
                f"gain {res['gain']['mrr']:+.4f} [{res['gain']['lower']:+.4f}, {res['gain']['upper']:+.4f}]")
     return 0 if ok else 1
+
+
+def cw_fields(cw):
+    """The per-epoch history fields of a dev CW-absent (none without absent rows)."""
+    return {} if cw is None else {"cwAbsent": cw["pooled"], "cwAbsentByLanguage": cw["byLanguage"],
+                                  "absentFloors": cw["floors"]}
+
+
+def absent_block(st, a, sel_info):
+    """result.json's "absent": the selected and the base epoch's dev CW-absent (pooled, per
+    language, indicators) and the paired (best - base) pooled difference."""
+    best, base = st["devAbsent"][st["bestEpoch"]], st["devAbsent"][0]
+    keep = ("floors", "byLanguage", "pooled", "indicators")
+    return {"selection": sel_info or {"rule": "mrr"}, "best": {k: best[k] for k in keep},
+            "base": {k: base[k] for k in keep},
+            "gain": L.absent_paired_bootstrap(base["indicators"], best["indicators"], a.resamples)}
 
 
 def parse(argv):
@@ -448,10 +662,24 @@ def parse(argv):
     ap.add_argument("--dev-repos", nargs="*")
     ap.add_argument("--max-train-queries", type=int)
     ap.add_argument("--max-dev-queries", type=int)
+    ap.add_argument("--absent-dir", help="absent.py export (train.jsonl, dev.jsonl, manifest.json); $VARs expanded")
+    ap.add_argument("--absent-weight", type=float, default=0.0, help="lambda of the absent term; 0 forwards no absent row")
+    ap.add_argument("--absent-per-step", type=int, default=8, help="absent rows per step")
+    ap.add_argument("--absent-docs", type=int, default=7, help="judged candidates per absent row per step")
+    ap.add_argument("--absent-tau", type=float, default=0.05, help="tau_p of the absent term")
+    ap.add_argument("--select", choices=["mrr", "absent"], default="mrr", help="epoch selection rule")
+    ap.add_argument("--mrr-band", type=float, default=0.010, help="--select absent: MRR band below the reference")
+    ap.add_argument("--mrr-ref", type=float, help="--select absent: the band's reference MRR (default: the run's best)")
     L.add_common_args(ap)
     a = ap.parse_args(argv)
     if a.mode == "lora" and a.model != "jina":
         ap.error("--mode lora is route J's (jina) only")
+    if (a.absent_weight > 0 or a.select == "absent") and not a.absent_dir:
+        ap.error("--absent-weight > 0 and --select absent need --absent-dir")
+    if a.absent_weight < 0 or a.absent_per_step < 1 or a.absent_docs < 1 or a.absent_tau <= 0:
+        ap.error("--absent-weight >= 0, --absent-per-step >= 1, --absent-docs >= 1, --absent-tau > 0")
+    if a.stage == "final" and a.select == "absent" and a.mrr_ref is None:
+        ap.error("a final stage with --select absent needs --mrr-ref (the epoch is chosen online)")
     return a
 
 

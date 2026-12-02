@@ -61,6 +61,12 @@ VERSION = "v0.4-full"
 # argparse dests that never change what a run computes; everything else is the config
 NOT_CONFIG = {"out", "device", "allow_device_change", "stop_after_steps", "ckpt_minutes", "threads",
               "job_steps", "eta_limit_minutes", "grad_checkpoint", "export_minutes"}
+# train_encoder.py's absent-term flags at their off values: left out of the config, so a run
+# without them has the config (and sha256) it had before they existed
+OFF_DEFAULTS = {"absent_dir": None, "absent_weight": 0.0, "absent_per_step": 8, "absent_docs": 7,
+                "absent_tau": 0.05, "select": "mrr", "mrr_band": 0.010, "mrr_ref": None}
+ABSENT_RATE = 0.03
+ABSENT_SEED = 738
 # exit code of a step whose S2 probe ETA for the rest of its job is over --eta-limit-minutes
 ETA_EXIT = 76
 # set to 1 to train on a teacher data set whose C-T did not pass (or was skipped)
@@ -172,7 +178,8 @@ def subset_by_repo(rows, repos=None, limit=None):
 
 # ---- run identity ----------------------------------------------------------------------
 def config_of(a):
-    cfg = {k: v for k, v in sorted(vars(a).items()) if k not in NOT_CONFIG}
+    cfg = {k: v for k, v in sorted(vars(a).items())
+           if k not in NOT_CONFIG and not (k in OFF_DEFAULTS and v == OFF_DEFAULTS[k])}
     return cfg, sha256_bytes(json.dumps(cfg, sort_keys=True).encode())
 
 
@@ -405,9 +412,9 @@ def summarize(evals):
     return DM.metrics([r for *_, r in evals])
 
 
-def result_json(route, name, args, best_epoch, base_evals, best_evals, seed, resamples):
+def result_json(route, name, args, best_epoch, base_evals, best_evals, seed, resamples, absent=None):
     """freeze.py's result.json: best, base and the paired (best - base) MRR gain over the
-    same dev queries, clustered by target."""
+    same dev queries, clustered by target; with `absent` (absent_block) also its "absent" block."""
     if [q for q, *_ in base_evals] != [q for q, *_ in best_evals]:
         raise SystemExit("base and best dev evals cover different queries")
     b, s = summarize(base_evals), summarize(best_evals)
@@ -416,7 +423,93 @@ def result_json(route, name, args, best_epoch, base_evals, best_evals, seed, res
     return {"route": route, "name": name, "args": list(args),
             "best": {"epoch": int(best_epoch), "mrr": s["mrr"], "recall@10": s["recall@10"]},
             "base": {"mrr": b["mrr"], "recall@10": b["recall@10"]},
-            "gain": {"mrr": g["point"], "lower": g["lower"], "upper": g["upper"]}}
+            "gain": {"mrr": g["point"], "lower": g["lower"], "upper": g["upper"]}} | (
+                {"absent": absent} if absent is not None else {})
+
+
+# ---- dev CW-absent ------------------------------------------------------------------------
+def fit_floor(scores, rate=ABSENT_RATE):
+    """The D6 floor rule: eval/embedding/shipped_floor_rates.fit_floor."""
+    sys.path.insert(0, str(HERE.parents[1] / "embedding"))
+    import shipped_floor_rates as SFR
+    return SFR.fit_floor(scores, rate)
+
+
+def cw_absent(pos_rows, abs_rows):
+    """pos_rows: [(language, top cosine, top hit right)] of the dev positives; abs_rows:
+    [(id, cluster, language, max cosine over its own repo's nodes)]. Per language the floor
+    is fit_floor at ABSENT_RATE over the right-top positives' top cosines; an absent row is
+    1 when its max cosine clears its language's floor. Returns {floors, byLanguage, pooled
+    (mean of the languages), indicators: [[id, cluster, language, 0|1, max cosine]]}."""
+    tops = {}
+    for lang, top, right in pos_rows:
+        if right:
+            tops.setdefault(lang, []).append(top)
+    floors = {lang: fit_floor(v) for lang, v in sorted(tops.items())}
+    ind, by = [], {}
+    for i, c, lang, m in abs_rows:
+        f = floors.get(lang)
+        if f is None:
+            continue
+        x = int(m >= f)
+        ind.append([i, c, lang, x, float(m)])
+        by.setdefault(lang, []).append(x)
+    by_lang = {lang: float(np.mean(v)) for lang, v in sorted(by.items())}
+    pooled = float(np.mean(list(by_lang.values()))) if by_lang else None
+    return {"floors": floors, "byLanguage": by_lang, "pooled": pooled, "indicators": ind}
+
+
+def absent_paired_bootstrap(base_ind, cand_ind, resamples, seed=ABSENT_SEED, alpha=0.05):
+    """Paired (cand - base) pooled CW-absent over the rows both cover, resampling clusters
+    (donor targets) with replacement; pooled = mean of the per-language shares.
+    Indicators as cw_absent's. Returns {point, lower, upper, n}."""
+    b = {r[0]: r for r in base_ind}
+    rows = [(r, b[r[0]]) for r in cand_ind if r[0] in b]
+    if not rows:
+        return {"point": None, "lower": None, "upper": None, "n": 0}
+    langs = sorted({c[2] for c, _ in rows})
+    clusters = sorted({c[1] for c, _ in rows})
+    ci = np.array([clusters.index(c[1]) for c, _ in rows])
+    li = np.array([langs.index(c[2]) for c, _ in rows])
+    d = np.array([c[3] - bb[3] for c, bb in rows], float)
+
+    def pooled(w):
+        vals = []
+        for k in range(len(langs)):
+            m = li == k
+            tot = w[..., m].sum(-1)
+            vals.append(np.where(tot > 0, (w[..., m] * d[m]).sum(-1) / np.maximum(tot, 1e-12), np.nan))
+        return np.nanmean(np.stack(vals), 0)
+
+    point = float(pooled(np.ones(len(d))))
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(clusters), size=(resamples, len(clusters)))
+    counts = np.stack([np.bincount(r, minlength=len(clusters)) for r in draws])
+    stats = pooled(counts[:, ci].astype(float))
+    lo, hi = np.nanpercentile(stats, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return {"point": point, "lower": float(lo), "upper": float(hi), "n": len(rows)}
+
+
+def select_epoch(history, rule="mrr", band=0.010, ref=None):
+    """The selected epoch of a run's per-epoch history ([{epoch, mrr, cwAbsent?}]).
+    mrr: the first maximum MRR, epoch 0 included (J's rule). absent: among epochs >= 1 with
+    mrr >= ref - band (ref None: the best MRR of epochs >= 1) the lowest cwAbsent, ties to
+    the higher MRR, then the earlier epoch; None when no epoch is eligible."""
+    if rule == "mrr":
+        best = history[0]
+        for h in history[1:]:
+            if h["mrr"] > best["mrr"]:
+                best = h
+        return best["epoch"]
+    later = [h for h in history if h["epoch"] >= 1 and h.get("cwAbsent") is not None]
+    if not later:
+        return None
+    if ref is None:
+        ref = max(h["mrr"] for h in later)
+    ok = [h for h in later if h["mrr"] >= ref - band - 1e-12]
+    if not ok:
+        return None
+    return min(ok, key=lambda h: (h["cwAbsent"], -h["mrr"], h["epoch"]))["epoch"]
 
 
 # ---- checkpoints ----------------------------------------------------------------------------
