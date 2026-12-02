@@ -14,6 +14,12 @@ Jobs (eval/gpu/jobs/gm730-<job>.toml):
                           written as gm738-jabs-*.toml (its own ledger in budget.py), data set
                           gm738-absent-v1 ($GM738_ABSENT), no teacher (alpha 0); needs
                           --s0 <s0.json> with "pass": true (S0, run_measure.sh jobs --m2)
+    cre-grid, cre-final   route cre (docs/design/GM-737-cre-finetune.md, sections 3 and 4):
+                          train_encoder.py --model cre (CodeRankEmbed: CLS pooling, query prefix),
+                          J's frozen settings at lr {1e-5, 2e-5}, alpha 0, no teacher data set;
+                          written as gm737-cre-*.toml (its own ledger in budget.py)
+    cre-qat               train_encoder.py --model cre --stage qat from a pulled gm737-cre-final
+                          run's weights/model.safetensors, shipped as $GM737_INIT (section 5, Q3)
 A grid job has one step per config, named as `grid(route)` names it; a final
 job's steps are `final` and `shuffled`, with the args frozen in
 final_configs.json (freeze.py). `max_minutes` is the section 5 table and is
@@ -32,10 +38,11 @@ family's time factor relative to g5 (FAMILIES). The g5 jobs carry no
 Before launching any job: `budget.py check --job <toml>` (S3 and route caps).
 
 usage: make_jobs.py teacher [--family F] [--out-dir DIR]
-       make_jobs.py grid --route rr|jina|gte|jabs [--no-teacher] [--s0 s0.json] [--family F] [--out-dir DIR]
-       make_jobs.py final --route rr|jina|gte|jabs --final final_configs.json [--no-teacher] [--s0 s0.json]
+       make_jobs.py grid --route rr|jina|gte|jabs|cre [--no-teacher] [--s0 s0.json] [--family F] [--out-dir DIR]
+       make_jobs.py final --route rr|jina|gte|jabs|cre --final final_configs.json [--no-teacher] [--s0 s0.json]
                     [--family F] [--out-dir DIR]
        make_jobs.py qat --init-run <pulled rr-final run dir> [--family F] [--out-dir DIR]
+       make_jobs.py qat --route cre --init-run <pulled gm737-cre-final run dir> --steps N [--family F] [--out-dir DIR]
 """
 
 import argparse
@@ -57,7 +64,8 @@ CHECKPOINT_MINUTES = 10
 GRACE_SECONDS = 30
 MAX_ATTEMPTS = 5
 MAX_MINUTES = {"rr-teacher": 60, "rr-grid": 190, "rr-final": 60, "jina-grid": 395, "jina-final": 180,
-               "gte-grid": 140, "gte-final": 60, "rr-qat": 60, "jabs-grid": 240, "jabs-final": 180}
+               "gte-grid": 140, "gte-final": 60, "rr-qat": 60, "jabs-grid": 240, "jabs-final": 180,
+               "cre-grid": 140, "cre-final": 180, "cre-qat": 90}
 # S2: 2x the section 5 estimate (instance-hours) of each job, in minutes; rr-grid is
 # the measured bf16 job ETA (156 min) plus margin; gte-grid is the measured probe ETA
 # (111 min) plus margin; jina-grid is the g6e probe ETA without checkpointing (139.5 min)
@@ -66,7 +74,8 @@ MAX_MINUTES = {"rr-teacher": 60, "rr-grid": 190, "rr-final": 60, "jina-grid": 39
 # training, dev rows, export), so its limit is max_minutes less boot (BOOT_MINUTES 5 in
 # budget.py) and 3 min of margin
 ETA_LIMIT_MINUTES = {"rr-teacher": 48, "rr-grid": 170, "rr-final": 48, "jina-grid": 360, "jina-final": 180,
-                     "gte-grid": 125, "gte-final": 48, "rr-qat": 52, "jabs-grid": 210, "jabs-final": 150}
+                     "gte-grid": 125, "gte-final": 48, "rr-qat": 52, "jabs-grid": 210, "jabs-final": 150,
+                     "cre-grid": 125, "cre-final": 150, "cre-qat": 82}
 NO_TEACHER_SUFFIX = "-nt"
 # Per GPU family: the instance types a job is pinned to (None: config.toml's, the g5 sizes)
 # and the job's expected wall time relative to g5 (A10G), which scales max_minutes and
@@ -78,9 +87,10 @@ FAMILIES = {
 }
 DEFAULT_FAMILY = "g5"
 ROUTES = ("rr", "jina", "gte")  # the GM-730 routes, whose job TOMLs are committed
-ALL_ROUTES = ROUTES + ("jabs",)
+ALL_ROUTES = ROUTES + ("jabs", "cre")
+NO_TEACHER_ROUTES = ("jabs", "cre")  # alpha 0 by design: no teacher data set, whatever --no-teacher says
 ENTRY = {"rr": f"{REL}/train_ce.py", "jina": f"{REL}/train_encoder.py", "gte": f"{REL}/train_encoder.py",
-         "jabs": f"{REL}/train_encoder.py"}
+         "jabs": f"{REL}/train_encoder.py", "cre": f"{REL}/train_encoder.py"}
 COMMON = {
     "rr": ["--epochs", "2", "--batch", "32", "--max-len", "256", "--bf16", "--seed", SEED],
     "jina": ["--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8",
@@ -89,12 +99,18 @@ COMMON = {
             "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--seed", SEED],
 }
 COMMON["jabs"] = list(COMMON["jina"])
+COMMON["cre"] = ["--model", "cre"] + COMMON["jina"][2:]  # J's settings and seed, CodeRankEmbed
 # J's frozen config (gm730-jina-final, full-lr1e-5-a0) and the absent-term grid of route jabs
 J_FROZEN = ["--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0"]
 JABS_LAMBDAS = ("0", "0.5", "2", "8")
 LORA_TARGETS = "query,key,value,dense,up_gated_layer,down_layer"  # the six Linear names of JinaBert (M9)
-CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled", "jabs": "shuffled"}
-SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small", "jabs": "jina"}
+CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled", "jabs": "shuffled", "cre": "shuffled"}
+SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small", "jabs": "jina", "cre": "cre"}
+# route cre: J's two best full configs (alpha 0); lr 1e-5 is J_FROZEN
+CRE_LRS = ("1e-5", "2e-5")
+# cre-qat (GM-737 section 5): fp32 self-distillation from the final weights; --steps is given by the caller
+CRE_QAT_SEED = "737"
+CRE_QAT = ["--lr", "1e-5", "--max-len-doc", "256", "--max-len-query", "64", "--seed", CRE_QAT_SEED]
 
 
 def local(name, env, *parts):
@@ -126,6 +142,8 @@ def grid(route, teacher=True):
         # abs-l0 keeps J's selection rule (best MRR) and forwards no absent row: the J replica
         out = [(f"abs-l{lam}", J_FROZEN + ["--absent-dir", "$GM738_ABSENT", "--absent-weight", lam]
                 + (["--select", "absent"] if lam != "0" else [])) for lam in JABS_LAMBDAS]
+    elif route == "cre":
+        out = [(f"full-lr{lr}-a0", ["--mode", "full", "--lr", lr, "--tau", "0.05", "--alpha", "0"]) for lr in CRE_LRS]
     else:
         raise SystemExit(f"unknown route {route}")
     if not teacher and route == "rr":
@@ -148,8 +166,8 @@ def hf_set(snapshot):
 
 
 def data_sets(job, route, teacher=True, init_root=None):
-    """The `[[data]]` entries a job reads; `init_root` (rr-qat) is the onnx-fp32 directory
-    the fine-tune starts from, shipped as $GM730_INIT."""
+    """The `[[data]]` entries a job reads; `init_root` is what the fine-tune starts from: the
+    onnx-fp32 directory (rr-qat, $GM730_INIT) or the weights directory (cre-qat, $GM737_INIT)."""
     windows = {"name": "gm730-windows", "env": "GM730_WINDOWS", "local_root": local("gm730", "GM730_DATA", "windows"),
                "include": ["train/*", "dev/*"]}
     out = [windows]
@@ -157,15 +175,18 @@ def data_sets(job, route, teacher=True, init_root=None):
         out += [{"name": "gm730-ct-pairs", "env": "GM730_CT", "local_root": local("gm730", "GM730_DATA", "ct"), "include": ["*"]},
                 hf_set(SNAPSHOT["rr-teacher"])]
         return out
-    if route in ("jina", "gte", "jabs"):
+    if route in ("jina", "gte", "jabs", "cre"):
         out.append({"name": "gm456-v0.4-full-gm730", "env": "GM456_DATA", "local_root": local("gm456", "GM456_DATA"),
                     "include": ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]})
     if route == "jabs":
         out.append(gm738_absent())
-    elif teacher:
+    elif teacher and route not in NO_TEACHER_ROUTES:
         out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": local("gm730", "GM730_DATA", "teacher"), "include": ["*"]})
     out.append(hf_set(SNAPSHOT[route]))
-    if init_root is not None:
+    if init_root is not None and route == "cre":
+        out.append({"name": "gm737-cre-final-weights", "env": "GM737_INIT", "local_root": init_root,
+                    "include": ["model.safetensors"]})
+    elif init_root is not None:
         out.append({"name": "gm730-rr-final-onnx-fp32", "env": "GM730_INIT", "local_root": init_root,
                     "include": ["model.onnx"]})
     return out
@@ -175,12 +196,15 @@ def q(s):
     return json.dumps(s)
 
 
-TASK = {"gm730": "GM-730", "gm738": "GM-738"}
+TASK = {"gm730": "GM-730", "gm738": "GM-738", "gm737": "GM-737"}
 
 
 def prefix(job):
-    """The ledger prefix of a job's name and file: gm738 for route jabs, else gm730."""
-    return "gm738" if job.startswith("jabs-") else "gm730"
+    """The ledger prefix of a job's name and file: gm738 for route jabs, gm737 for route cre,
+    else gm730."""
+    if job.startswith("jabs-"):
+        return "gm738"
+    return "gm737" if job.startswith("cre-") else "gm730"
 
 
 def job_name(job, teacher=True, family=DEFAULT_FAMILY):
@@ -239,7 +263,7 @@ def teacher_job(family=DEFAULT_FAMILY):
 def grid_job(route, teacher=True, family=DEFAULT_FAMILY):
     steps = [(name, ENTRY[route], ["--stage", "grid"] + COMMON[route] + args) for name, args in grid(route, teacher)]
     hdr = [f"{TASK[prefix(route + '-')]} job {route}-grid: the pre-registered dev grid, one step per config",
-           ("(alpha 0, no teacher; written by make_jobs.py)." if route == "jabs" else
+           ("(alpha 0, no teacher; written by make_jobs.py)." if route in NO_TEACHER_ROUTES else
             f"({'with' if teacher else 'without'} the RR-T teacher; written by make_jobs.py).")]
     return render(f"{route}-grid", hdr, steps, data_sets(f"{route}-grid", route, teacher), teacher, family)
 
@@ -307,6 +331,46 @@ def qat_job(init_run, family=DEFAULT_FAMILY):
     return render("rr-qat", hdr, steps, data_sets("rr-qat", "rr", True, gmesh_data.collapse(onnx_dir)), True, family)
 
 
+def sha256_path(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cre_qat_job(init_run, steps, family=DEFAULT_FAMILY):
+    """cre-qat: one step `qat` from <init_run>/out/final/weights/model.safetensors (a pulled
+    gm737-cre-final run). The file's parameters must hash (trainlib.params_sha256) to its
+    train.json bestParamsSha256; that hash is passed as --init-sha256, which the trainer checks
+    again on the instance."""
+    final = Path(init_run).expanduser() / "out" / "final"
+    weights = final / "weights" / "model.safetensors"
+    for f in (final / "train.json", weights):
+        if not f.exists():
+            raise SystemExit(f"{f}: missing; --init-run must be a pulled gm737-cre-final run")
+    want = json.loads((final / "train.json").read_text()).get("bestParamsSha256")
+    if not want:
+        raise SystemExit(f"{final / 'train.json'}: no bestParamsSha256")
+    if int(steps) <= 0:
+        raise SystemExit(f"--steps {steps}: must be positive")
+    sys.path.insert(0, str(HERE))
+    import trainlib as L
+    from safetensors.torch import load_file
+    got = L.params_sha256(load_file(str(weights)))
+    if got != want:
+        raise SystemExit(f"{weights}: parameters sha256 {got} != train.json bestParamsSha256 {want}")
+    steps_ = [("qat", ENTRY["cre"], ["--model", "cre", "--stage", "qat", "--init-weights", "$GM737_INIT/model.safetensors",
+                                     "--init-sha256", want, "--steps", str(int(steps))] + CRE_QAT)]
+    hdr = ["GM-737 job cre-qat: quantization-aware self-distillation of the CRE final model (fp32),",
+           "exported fp32 at the end of its step; int8 is quantised on the laptop (Q3)",
+           f"(start: {Path(init_run).name}, params sha256 {want}, file sha256 {sha256_path(weights)};",
+           "written by make_jobs.py)."]
+    return render("cre-qat", hdr, steps_, data_sets("cre-qat", "cre", False, gmesh_data.collapse(weights.parent)),
+                  True, family)
+
+
 def require_s0(path):
     """S0 (GM-738 section 3): route jabs writes no job without a passing s0.json."""
     if path is None:
@@ -343,7 +407,9 @@ def main(argv=None):
     g = sub.add_parser("grid")
     f = sub.add_parser("final")
     qa = sub.add_parser("qat")
-    qa.add_argument("--init-run", required=True, type=Path, help="the pulled rr-final run dir")
+    qa.add_argument("--init-run", required=True, type=Path, help="the pulled rr-final (or gm737-cre-final) run dir")
+    qa.add_argument("--route", choices=("rr", "cre"), default="rr")
+    qa.add_argument("--steps", type=int, help="route cre: QAT optimizer steps (sized by the probe; required)")
     for p in (g, f):
         p.add_argument("--route", required=True, choices=ALL_ROUTES)
         p.add_argument("--no-teacher", action="store_true")
@@ -357,6 +423,10 @@ def main(argv=None):
         require_s0(a.s0)
     if a.cmd == "teacher":
         write(job_name("rr-teacher", True, a.family), teacher_job(a.family), a.out_dir)
+    elif a.cmd == "qat" and a.route == "cre":
+        if a.steps is None:
+            raise SystemExit("qat --route cre needs --steps N")
+        write(job_name("cre-qat", True, a.family), cre_qat_job(a.init_run, a.steps, a.family), a.out_dir)
     elif a.cmd == "qat":
         write(job_name("rr-qat", True, a.family), qat_job(a.init_run, a.family), a.out_dir)
     elif a.cmd == "grid":

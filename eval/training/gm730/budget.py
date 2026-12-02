@@ -20,13 +20,20 @@ A run of the job itself must be pulled before the next launch: this check reads 
 GM-738 jobs (gm738-jabs-*, docs/design/GM-738-absent-negatives.md section 3, D3) are
 checked against their own ledger, the pulled gm738-* runs only: refused when its spend +
 the job's worst case > $7.50 (the GM-738 cap), or its spend >= $9.00 (S3 hard stop:
-everything stops). Each ledger excludes the other's runs. Every check also prints the
-month total: totalUsd of every pulled run (any prefix) of the current UTC month, by the
-first attempt's start, next to the $50 kill switch.
+everything stops). GM-737 jobs (gm737-cre-*, docs/design/GM-737-cre-finetune.md section 4,
+D3) have their own ledger the same way: cap $8.00, hard stop $9.50. Each ledger excludes the
+others' runs.
+
+Month rule (every ledger): refused when the month total + the job's worst case > $45 (the
+$50 kill switch lags by hours; $5 margin), or when a pulled run of the month (or one whose
+month is unknown) has no cost.json. The month total is totalUsd of every pulled run (any
+prefix) of the current UTC month, by the first attempt's start; a run without cost.json is
+dated by the YYYYMMDDTHHMM stamp of its directory name.
 """
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -51,15 +58,23 @@ REFUSED = 3
 GM738_ROUTES = ("jabs",)
 GM738_CAP = 7.50
 GM738_HARD_STOP = 9.00
+GM737_ROUTES = ("cre",)
+GM737_CAP = 8.00
+GM737_HARD_STOP = 9.50
 KILL_SWITCH = 50.0
-LEDGER_ROUTES = {"gm730": tuple(ROUTE_CAP), "gm738": GM738_ROUTES}
+MONTH_LIMIT = 45.0  # the kill switch less a $5 margin for its lag
+LEDGER_ROUTES = {"gm730": tuple(ROUTE_CAP), "gm738": GM738_ROUTES, "gm737": GM737_ROUTES}
+# (task, cap, hard stop) of the single-cap ledgers; gm730 has route caps instead
+LEDGER_CAPS = {"gm738": ("GM-738", GM738_CAP, GM738_HARD_STOP), "gm737": ("GM-737", GM737_CAP, GM737_HARD_STOP)}
+RUN_STAMP = re.compile(r"-(\d{4})(\d{2})\d{2}T\d{4}(?:-|$)")
 
 
 def ledger_of(job_name):
     """(ledger prefix, route) of a job or run name."""
     parts = job_name.split("-")
     if len(parts) < 3 or parts[0] not in LEDGER_ROUTES or parts[1] not in LEDGER_ROUTES[parts[0]]:
-        raise SystemExit(f"{job_name}: not a GM-730 or GM-738 job name (gm730-<rr|jina|gte>-..., gm738-jabs-...)")
+        raise SystemExit(f"{job_name}: not a GM-730, GM-738 or GM-737 job name "
+                         "(gm730-<rr|jina|gte>-..., gm738-jabs-..., gm737-cre-...)")
     return parts[0], parts[1]
 
 
@@ -81,9 +96,16 @@ def spent(runs_dir, ledger="gm730"):
     return by, sum(by.values()), problems
 
 
+def stamp_month(run_name):
+    """'YYYY-MM' of a run dir name's YYYYMMDDTHHMM stamp, or None."""
+    m = RUN_STAMP.search(run_name)
+    return f"{m.group(1)}-{m.group(2)}" if m else None
+
+
 def month_total(runs_dir, now=None):
     """($, month 'YYYY-MM', runs without cost.json) over every pulled run of the current UTC
-    month, by its first attempt's start."""
+    month, by its first attempt's start. The runs without cost.json are those of the month by
+    their name's stamp, plus those with no stamp."""
     import datetime
     month = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m")
     total, unknown = 0.0, []
@@ -92,7 +114,8 @@ def month_total(runs_dir, now=None):
             continue
         cost = d / "cost.json"
         if not cost.exists():
-            unknown.append(d.name)
+            if stamp_month(d.name) in (None, month):
+                unknown.append(d.name)
             continue
         c = json.loads(cost.read_text())
         start = (c.get("attempts") or [{}])[0].get("start") or ""
@@ -134,20 +157,22 @@ def check(job_path, runs_dir, usd_per_hour, cfg, now=None):
     by, total, problems = spent(runs_dir, ledger)
     w = worst_usd(job, cfg, usd_per_hour)
     month, month_name, unknown = month_total(runs_dir, now)
-    if ledger == "gm738":
-        rules = [(f"GM-738 ledger: spent ${total:.2f} + worst ${w:.2f} <= cap ${GM738_CAP:.2f}", total + w <= GM738_CAP),
-                 (f"GM-738 ledger: spent ${total:.2f} < ${GM738_HARD_STOP:.2f} (S3 hard stop)", total < GM738_HARD_STOP)]
-        problems += [f"refused: {text}" for text, ok in rules if not ok]
-        return problems, {"job": job["name"], "ledger": ledger, "route": route, "spentByRoute": by, "spentTotal": total,
-                          "worstUsd": w, "family": family, "usdPerHour": usd_per_hour,
-                          "monthTotal": month, "month": month_name, "monthUnknown": unknown,
-                          "rules": [{"rule": t, "pass": ok} for t, ok in rules]}
-    rules = [(f"route {route}: spent ${by[route]:.2f} + worst ${w:.2f} <= cap ${ROUTE_CAP[route]:.2f}",
-              by[route] + w <= ROUTE_CAP[route]),
-             (f"GM-730 total: spent ${total:.2f} + worst ${w:.2f} <= ${NO_NEW_JOB:.2f} (S3 no new job)",
-              total + w <= NO_NEW_JOB)]
-    if route == "gte":
-        rules.append((f"R3: spent ${total:.2f} + worst ${w:.2f} <= ${R3_SKIP:.2f} (S3 R3 skipped)", total + w <= R3_SKIP))
+    if ledger in LEDGER_CAPS:
+        task, cap, stop = LEDGER_CAPS[ledger]
+        rules = [(f"{task} ledger: spent ${total:.2f} + worst ${w:.2f} <= cap ${cap:.2f}", total + w <= cap),
+                 (f"{task} ledger: spent ${total:.2f} < ${stop:.2f} (S3 hard stop)", total < stop)]
+    else:
+        rules = [(f"route {route}: spent ${by[route]:.2f} + worst ${w:.2f} <= cap ${ROUTE_CAP[route]:.2f}",
+                  by[route] + w <= ROUTE_CAP[route]),
+                 (f"GM-730 total: spent ${total:.2f} + worst ${w:.2f} <= ${NO_NEW_JOB:.2f} (S3 no new job)",
+                  total + w <= NO_NEW_JOB)]
+        if route == "gte":
+            rules.append((f"R3: spent ${total:.2f} + worst ${w:.2f} <= ${R3_SKIP:.2f} (S3 R3 skipped)",
+                          total + w <= R3_SKIP))
+    rules.append((f"month {month_name}: pulled ${month:.2f} + worst ${w:.2f} <= ${MONTH_LIMIT:.2f} "
+                  f"(${KILL_SWITCH:.0f} kill switch less its lag margin)", month + w <= MONTH_LIMIT))
+    rules.append((f"month {month_name}: every pulled run of the month has cost.json (missing: {unknown or 'none'})",
+                  not unknown))
     problems += [f"refused: {text}" for text, ok in rules if not ok]
     return problems, {"job": job["name"], "ledger": ledger, "route": route, "spentByRoute": by, "spentTotal": total,
                       "worstUsd": w, "family": family, "usdPerHour": usd_per_hour,
