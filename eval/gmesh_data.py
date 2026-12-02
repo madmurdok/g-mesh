@@ -19,13 +19,14 @@ PLACEHOLDERS = ("${GMESH_DATA}", "$GMESH_DATA")
 
 
 def root():
-    return Path(os.path.expanduser(os.environ.get(ENV) or DEFAULT))
+    """`$GMESH_DATA` or DEFAULT, `~` expanded, as an absolute path with symlinks resolved."""
+    return Path(os.path.expanduser(os.environ.get(ENV) or DEFAULT)).resolve()
 
 
 def subdir(name, env=None):
-    """root()/name, or `$env` when that variable is set and non-empty."""
+    """root()/name, or `$env` (resolved like root()) when that variable is set and non-empty."""
     v = os.environ.get(env) if env else None
-    return Path(os.path.expanduser(v)) if v else root() / name
+    return Path(os.path.expanduser(v)).resolve() if v else root() / name
 
 
 def expand(path):
@@ -41,7 +42,7 @@ def collapse(path):
     """The inverse of expand for a local path: `$GMESH_DATA/<rel>` under root(), else
     `~/<rel>` under the home directory, else the absolute path."""
     p = Path(path).expanduser().resolve()
-    r, home = root().resolve(), Path.home().resolve()
+    r, home = root(), Path.home().resolve()
     if p.is_relative_to(r):
         rel = p.relative_to(r).as_posix()
         return PLACEHOLDERS[1] if rel == "." else f"{PLACEHOLDERS[1]}/{rel}"

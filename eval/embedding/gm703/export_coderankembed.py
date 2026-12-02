@@ -45,7 +45,7 @@ HIDDEN = 768
 QUANTIZE_ARGS = {"weight_type": "QInt8", "per_channel": True, "reduce_range": True}
 # ORT's zero point for symmetric QUInt8 weights (WeightSymmetric), every channel.
 U8_ZERO_POINT = 128
-DEFAULT_OUT = gmesh_data.root() / "gm703" / "models"
+DEFAULT_OUT = gmesh_data.subdir("gm703", "GM703_DATA") / "models"
 
 
 def sha256(path):

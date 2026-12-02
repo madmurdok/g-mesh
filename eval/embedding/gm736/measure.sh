@@ -24,6 +24,7 @@ if [ -z "${GM736_CAFFEINATED:-}" ]; then
 fi
 
 GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+GMESH_DATA="${GMESH_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
 GM736_DATA="${GM736_DATA:-$GMESH_DATA/gm736}"
 GM703_DATA="${GM703_DATA:-$GMESH_DATA/gm703}"
 EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-eval-data/v2}"

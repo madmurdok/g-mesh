@@ -36,7 +36,7 @@ import parity as P  # noqa: E402
 import smooth as S  # noqa: E402
 import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
-DATA = gmesh_data.root() / "gm736"
+DATA = gmesh_data.subdir("gm736", "GM736_DATA")
 FP32_DIR = E.DEFAULT_OUT / "coderankembed-fp32"
 CALIB = HERE / "calib_sample.jsonl"
 SELECT = HERE / "select_sample.jsonl"

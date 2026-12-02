@@ -83,7 +83,12 @@ COMMON = {
 LORA_TARGETS = "query,key,value,dense,up_gated_layer,down_layer"  # the six Linear names of JinaBert (M9)
 CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled"}
 SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small"}
-D = "$GMESH_DATA"  # the data root; gpu_train.py resolves it in local_root
+
+
+def local(name, env, *parts):
+    """A local_root: `$env` or the data root's `name`, joined with `parts`, written as
+    `$GMESH_DATA/...` under the data root (gpu_train.py expands it), else absolute or `~/...`."""
+    return gmesh_data.collapse(gmesh_data.subdir(name, env).joinpath(*parts))
 
 
 def grid(route, teacher=True):
@@ -118,24 +123,24 @@ def hf_set(snapshot):
     import snapshots as S
     repo, rev, _, _ = S.PINS[snapshot]
     d = f"{repo.split('/')[-1]}@{rev}"
-    return {"name": f"gm730-hf-{snapshot}", "env": "GM730_HF", "local_root": f"{D}/gm730/hf", "include": [f"{d}/*"]}
+    return {"name": f"gm730-hf-{snapshot}", "env": "GM730_HF", "local_root": local("gm730", "GM730_DATA", "hf"), "include": [f"{d}/*"]}
 
 
 def data_sets(job, route, teacher=True, init_root=None):
     """The `[[data]]` entries a job reads; `init_root` (rr-qat) is the onnx-fp32 directory
     the fine-tune starts from, shipped as $GM730_INIT."""
-    windows = {"name": "gm730-windows", "env": "GM730_WINDOWS", "local_root": f"{D}/gm730/windows",
+    windows = {"name": "gm730-windows", "env": "GM730_WINDOWS", "local_root": local("gm730", "GM730_DATA", "windows"),
                "include": ["train/*", "dev/*"]}
     out = [windows]
     if job == "rr-teacher":
-        out += [{"name": "gm730-ct-pairs", "env": "GM730_CT", "local_root": f"{D}/gm730/ct", "include": ["*"]},
+        out += [{"name": "gm730-ct-pairs", "env": "GM730_CT", "local_root": local("gm730", "GM730_DATA", "ct"), "include": ["*"]},
                 hf_set(SNAPSHOT["rr-teacher"])]
         return out
     if route in ("jina", "gte"):
-        out.append({"name": "gm456-v0.4-full-gm730", "env": "GM456_DATA", "local_root": f"{D}/gm456",
+        out.append({"name": "gm456-v0.4-full-gm730", "env": "GM456_DATA", "local_root": local("gm456", "GM456_DATA"),
                     "include": ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]})
     if teacher:
-        out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": f"{D}/gm730/teacher", "include": ["*"]})
+        out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": local("gm730", "GM730_DATA", "teacher"), "include": ["*"]})
     out.append(hf_set(SNAPSHOT[route]))
     if init_root is not None:
         out.append({"name": "gm730-rr-final-onnx-fp32", "env": "GM730_INIT", "local_root": init_root,

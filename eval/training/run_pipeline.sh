@@ -43,6 +43,7 @@ case "$from" in ""|*[[:space:]]*) echo "--from: one of $order" >&2; exit 2 ;; es
 case " $order " in *" $from "*) ;; *) echo "--from: one of $order" >&2; exit 2 ;; esac
 
 GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+GMESH_DATA="${GMESH_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
 data="${GM456_DATA:-$GMESH_DATA/gm456}"
 vdir="$data/$version"
 mkdir -p "$vdir/logs"
