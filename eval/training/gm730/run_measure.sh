@@ -66,8 +66,9 @@ done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-GM730_DATA="${GM730_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm730}"
-GM456_DATA="${GM456_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm456}"
+GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+GM730_DATA="${GM730_DATA:-$GMESH_DATA/gm730}"
+GM456_DATA="${GM456_DATA:-$GMESH_DATA/gm456}"
 EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-eval-data/v2}"
 PY="${PY:-$GM730_DATA/venv-probe/bin/python}"
 BIN="${GMESH_BIN:-$REPO/target/release/g-mesh}"

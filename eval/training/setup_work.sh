@@ -26,7 +26,8 @@ while [ $# -gt 0 ]; do
 done
 
 here="eval/training"
-data="${GM456_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm456}"
+GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+data="${GM456_DATA:-$GMESH_DATA/gm456}"
 if [ -z "$eval_work" ]; then
   # The main checkout's stored eval work dir (a worktree has none).
   main="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"

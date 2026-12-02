@@ -26,8 +26,10 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "gm703"))
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parents[1]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
-os.environ.setdefault("HF_HOME", str(Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm703/hf"))
+os.environ.setdefault("HF_HOME", str(gmesh_data.root() / "gm703" / "hf"))
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 

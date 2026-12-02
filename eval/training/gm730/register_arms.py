@@ -38,6 +38,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.append(str(HERE.parents[1]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 VARIANTS = REPO / "eval" / "embedding" / "v2" / "variants.toml"
 CE_LOCAL = REPO / "eval" / "embedding" / "ce_local.json"
 BASE_ROW = {"jina": "jina-v2-base-code-int8-structured", "gte": "gte-small-structured"}
@@ -49,7 +51,7 @@ PIN_RE = re.compile(r"^# gm730 pins: (.*)$")
 
 
 def data_root():
-    return Path(os.environ.get("GM730_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm730"))
+    return gmesh_data.subdir("gm730", "GM730_DATA")
 
 
 def sha256_file(p):

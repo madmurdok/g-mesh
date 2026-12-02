@@ -43,6 +43,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.append(str(HERE.parent))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
+
 TAG = "gmesh-train"
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
 TERMINATE_TARGET = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances"
@@ -169,7 +172,7 @@ def env_key(lock_bytes):
 def data_manifest(root, include):
     """{"files": [{"path", "size", "sha256"}]} for the files under root matching the
     include globs (`**` recurses), sorted by path. Fails on a glob that matches nothing."""
-    root = Path(os.path.expanduser(root))
+    root = gmesh_data.expand(root)
     files = {}
     for pattern in include:
         # A trailing `**` matches directories only before Python 3.13; `**/*` matches
@@ -776,7 +779,7 @@ def sync_data(s3, bucket, ds, manifest=None):
     prefix = f"data/{ds['name']}/{sha}/"
     if s3_exists(s3, bucket, prefix + "MANIFEST.json"):
         return {"name": ds["name"], "env": ds["env"], "sha": sha, "prefix": prefix, "uploaded": False}
-    root = Path(os.path.expanduser(ds["local_root"]))
+    root = gmesh_data.expand(ds["local_root"])
     total = 0
     for f in manifest["files"]:
         s3.upload_file(str(root / f["path"]), bucket, prefix + f["path"])
@@ -1078,7 +1081,7 @@ def record_cost(ctx):
 def pull(aws, cfg, bucket, run_id):
     """runs/<run-id>/ (manifest, status, launches, cost, out, logs) to local_runs; not the checkpoints."""
     s3 = aws.client("s3", cfg["bucket_region"])
-    dest = Path(os.path.expanduser(cfg["local_runs"])) / run_id
+    dest = gmesh_data.expand(cfg["local_runs"]) / run_id
     n = 0
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"runs/{run_id}/"):
         for obj in page.get("Contents", []):

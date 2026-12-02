@@ -146,7 +146,7 @@ class SmoothedArms(Sandbox):
 
     def fixed_dir(self, arm):
         form = "s7" if arm == SQ_S7 else "u8"
-        return self.tmp / "Projects/ClaudeProjects/g-mesh-data/gm736/models" / f"coderankembed-int8-sq-{form}"
+        return self.tmp / "Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm736/models" / f"coderankembed-int8-sq-{form}"
 
     def export(self, arm, recorded=None):
         d = self.fixed_dir(arm)
@@ -292,7 +292,7 @@ class CostsModelDir(unittest.TestCase):
         self.M = measure_summary
 
     def test_absolute_model_dir_from_variants(self):
-        want = os.path.expanduser("~/Projects/ClaudeProjects/g-mesh-data/gm703/models/coderankembed-fp32")
+        want = os.path.expanduser("~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm703/models/coderankembed-fp32")
         self.assertEqual(self.M.model_dir("coderankembed-fp32-structured", "ref"), want)
 
     def test_relative_model_dir_is_under_eval_embedding(self):

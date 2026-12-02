@@ -55,6 +55,8 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import common as C  # noqa: E402  (eval/training/common.py)
+sys.path.append(str(HERE.parents[1]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
 CHUNK_ROWS = 4096
 TEACHER_CHUNK = 4096
@@ -63,7 +65,7 @@ TEACHER_RULE = "gm456-pos+neg+answersAlso|teacher-topK-repo"
 
 
 def gm436_root():
-    return Path(os.environ.get("GM436_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm436"))
+    return gmesh_data.subdir("gm436", "GM436_DATA")
 
 
 def sha256_text(s):

@@ -33,12 +33,13 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 HERE = Path(__file__).resolve().parent
-for p in (HERE.parent, HERE.parent / "gm436", HERE):
+for p in (HERE.parents[1], HERE.parent, HERE.parent / "gm436", HERE):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 import data as D  # noqa: E402  (gm436)
 import dev_metric as DM  # noqa: E402  (gm436)
 import snapshots as S  # noqa: E402
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 from ckpt import KILLED_EXIT, StopOnSignal, load_ckpt, rng_state, save_ckpt, set_rng_state  # noqa: E402
 
 
@@ -100,7 +101,7 @@ def teacher_root():
 
 
 def gm456_version_dir(version=VERSION):
-    return Path(os.environ.get("GM456_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm456")) / version
+    return gmesh_data.subdir("gm456", "GM456_DATA") / version
 
 
 def pairs_sha256(windows):

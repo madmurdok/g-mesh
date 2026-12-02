@@ -9,11 +9,11 @@ stack mode (--base-stack/--stack/--base-arm/--stack-arm) and its NaN-resample co
 GM-452/S12: gm461 --floors-json/--floors-arm, --beta, --tune-beta-on-fit (FIT queries
 only) and the base-arm gating of controls 1 and 2b.
 
-Synthetic fixtures only: tiny run/eval dirs in a temp dir; g-mesh-data and the
+Synthetic fixtures only: tiny run/eval dirs in a temp dir; $GMESH_DATA and the
 held-out eval data are never read. numpy must import; the regression group
 needs git and the efbdf7ff~ commit.
 
-Run: ~/Projects/ClaudeProjects/g-mesh-data/gm436/venv/bin/python -I eval/embedding/test_gm452_arms.py
+Run: ~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm436/venv/bin/python -I eval/embedding/test_gm452_arms.py
 """
 
 import contextlib

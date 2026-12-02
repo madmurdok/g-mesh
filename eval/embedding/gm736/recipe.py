@@ -29,12 +29,14 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "gm703"))
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parents[1]))
 
 import export_coderankembed as E  # noqa: E402
 import parity as P  # noqa: E402
 import smooth as S  # noqa: E402
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
-DATA = Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm736"
+DATA = gmesh_data.root() / "gm736"
 FP32_DIR = E.DEFAULT_OUT / "coderankembed-fp32"
 CALIB = HERE / "calib_sample.jsonl"
 SELECT = HERE / "select_sample.jsonl"

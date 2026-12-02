@@ -56,7 +56,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-GM703_DATA="${GM703_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm703}"
+GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+GM703_DATA="${GM703_DATA:-$GMESH_DATA/gm703}"
 EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-eval-data/v2}"
 PY="${PY:-$GM703_DATA/venv/bin/python}"
 BIN="${GMESH_BIN:-$REPO/target/release/g-mesh}"
@@ -70,7 +71,7 @@ JINA=jina-v2-base-code-int8-structured
 V2_CORPORA="excalidraw g-mesh gin py-requests ripgrep task-tracker-mcp"
 SQ_S7=coderankembed-int8sq-structured
 SQ_U8=coderankembed-int8squ8-structured
-GM736_MODELS="${GM736_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm736}/models"
+GM736_MODELS="${GM736_DATA:-$GMESH_DATA/gm736}/models"
 ARM="${ARM:-$FP32}"
 case "$ARM" in
     "$FP32") ARM_MODEL="$MODELS/coderankembed-fp32"; ARM_INT8=0 ;;
@@ -79,15 +80,15 @@ case "$ARM" in
     "$SQ_U8") ARM_MODEL="${ARM_MODEL:-$GM736_MODELS/coderankembed-int8-sq-u8}"; ARM_INT8=1 ;;
     *) echo "ARM must be $FP32, $INT8, $SQ_S7 or $SQ_U8, not $ARM" >&2; exit 2 ;;
 esac
-# variants.toml fixes the GM-736 arms' model_dir, and the Rust run loads that one; an ARM_MODEL
-# or GM736_DATA pointing elsewhere would make the check and the run read different files.
+# variants.toml fixes the GM-736 arms' model_dir, and the Rust run loads that one; an ARM_MODEL,
+# GM736_DATA or GMESH_DATA pointing elsewhere would make the check and the run read different files.
 case "$ARM" in
-    "$SQ_S7") FIXED_DIR="$HOME/Projects/ClaudeProjects/g-mesh-data/gm736/models/coderankembed-int8-sq-s7" ;;
-    "$SQ_U8") FIXED_DIR="$HOME/Projects/ClaudeProjects/g-mesh-data/gm736/models/coderankembed-int8-sq-u8" ;;
+    "$SQ_S7") FIXED_DIR="$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm736/models/coderankembed-int8-sq-s7" ;;
+    "$SQ_U8") FIXED_DIR="$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm736/models/coderankembed-int8-sq-u8" ;;
     *) FIXED_DIR="$ARM_MODEL" ;;
 esac
 if [ "$ARM_MODEL" != "$FIXED_DIR" ]; then
-    echo "ARM_MODEL $ARM_MODEL differs from variants.toml's model_dir $FIXED_DIR for $ARM; unset ARM_MODEL/GM736_DATA" >&2
+    echo "ARM_MODEL $ARM_MODEL differs from variants.toml's model_dir $FIXED_DIR for $ARM; unset ARM_MODEL/GM736_DATA/GMESH_DATA" >&2
     exit 2
 fi
 P3_RUNS="${P3_RUNS:-$RUNS}"
