@@ -42,7 +42,7 @@ usage: make_jobs.py teacher [--family F] [--out-dir DIR]
        make_jobs.py final --route rr|jina|gte|jabs|cre --final final_configs.json [--no-teacher] [--s0 s0.json]
                     [--family F] [--out-dir DIR]
        make_jobs.py qat --init-run <pulled rr-final run dir> [--family F] [--out-dir DIR]
-       make_jobs.py qat --route cre --init-run <pulled gm737-cre-final run dir> --steps N [--family F] [--out-dir DIR]
+       make_jobs.py qat --route cre --init-run <pulled gm737-cre-final run dir> [--steps N] [--family F] [--out-dir DIR]
 """
 
 import argparse
@@ -108,9 +108,15 @@ CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled", "jab
 SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small", "jabs": "jina", "cre": "cre"}
 # route cre: J's two best full configs (alpha 0); lr 1e-5 is J_FROZEN
 CRE_LRS = ("1e-5", "2e-5")
-# cre-qat (GM-737 section 5): fp32 self-distillation from the final weights; --steps is given by the caller
+# cre-qat (GM-737 section 5): fp32 self-distillation from the final weights
 CRE_QAT_SEED = "737"
-CRE_QAT = ["--lr", "1e-5", "--max-len-doc", "256", "--max-len-query", "64", "--seed", CRE_QAT_SEED]
+CRE_QAT = ["--lr", "1e-5", "--batch", "32", "--max-len-doc", "256", "--max-len-query", "64", "--seed", CRE_QAT_SEED]
+# Default --steps: two passes over the 54,056 QAT texts (33,456 train nodes + 20,600 train queries)
+# at --batch 32, 2 x 1,690 steps. At the estimated 0.44 s/step on g5 (J's probe, 1.18 s per ~256
+# bf16 texts, x3 for fp32 fake quant, per 32 texts) that is ~25 min of training; with ~9 min of
+# load, teacher pass and export the job ETA stays under cre-qat's 82-minute limit while the
+# step takes up to ~1.3 s, and the S2 probe stops the job (exit 76) beyond that.
+CRE_QAT_STEPS = 3380
 
 
 def local(name, env, *parts):
@@ -340,7 +346,7 @@ def sha256_path(path):
     return h.hexdigest()
 
 
-def cre_qat_job(init_run, steps, family=DEFAULT_FAMILY):
+def cre_qat_job(init_run, steps=CRE_QAT_STEPS, family=DEFAULT_FAMILY):
     """cre-qat: one step `qat` from <init_run>/out/final/weights/model.safetensors (a pulled
     gm737-cre-final run). The file's parameters must hash (trainlib.params_sha256) to its
     train.json bestParamsSha256; that hash is passed as --init-sha256, which the trainer checks
@@ -409,7 +415,7 @@ def main(argv=None):
     qa = sub.add_parser("qat")
     qa.add_argument("--init-run", required=True, type=Path, help="the pulled rr-final (or gm737-cre-final) run dir")
     qa.add_argument("--route", choices=("rr", "cre"), default="rr")
-    qa.add_argument("--steps", type=int, help="route cre: QAT optimizer steps (sized by the probe; required)")
+    qa.add_argument("--steps", type=int, default=CRE_QAT_STEPS, help="route cre: QAT optimizer steps")
     for p in (g, f):
         p.add_argument("--route", required=True, choices=ALL_ROUTES)
         p.add_argument("--no-teacher", action="store_true")
@@ -424,8 +430,6 @@ def main(argv=None):
     if a.cmd == "teacher":
         write(job_name("rr-teacher", True, a.family), teacher_job(a.family), a.out_dir)
     elif a.cmd == "qat" and a.route == "cre":
-        if a.steps is None:
-            raise SystemExit("qat --route cre needs --steps N")
         write(job_name("cre-qat", True, a.family), cre_qat_job(a.init_run, a.steps, a.family), a.out_dir)
     elif a.cmd == "qat":
         write(job_name("rr-qat", True, a.family), qat_job(a.init_run, a.family), a.out_dir)

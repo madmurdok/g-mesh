@@ -74,13 +74,30 @@ rows whose max cosine over all dev nodes of their own repo clears it (`cwAbsent`
 CW-absent, ties to the higher MRR, then the earlier epoch; --select mrr is J's rule.
 A final stage with --select absent needs --mrr-ref (the epoch is then chosen online).
 
+--stage qat (--model cre only; GM-737 section 5, Q3): quantization-aware self-distillation of
+a fine-tuned CRE. The trainable parameters of --init-weights (a final run's
+weights/model.safetensors; $VARs expanded) are loaded after their trainlib.params_sha256 is
+checked against --init-sha256. The texts are every GM-456 train node's structured text (at
+--max-len-doc) and every train query with the prefix (at --max-len-query); their fp32 CLS
+vectors under the loaded weights (the teacher) are computed once per process, before the
+fake quantisers are installed. The student is the same model wrapped by qat_cre (s7
+emulation, STE) and trained in eval mode (no dropout, so at step 0 with the quantisers
+bypassed it is the teacher), fp32, for --steps steps of --batch texts (length-bucketed
+passes, generator (seed, pass)), AdamW, linear warmup and decay:
+    loss = mean(1 - cos(student CLS, teacher CLS)) + QAT_MSE_WEIGHT * MSE(student CLS, teacher CLS)
+The last parameters are exported as a final's Q0 without the int8: weights/, onnx-fp32/ with
+EXPORT.json, C-P; export.json and train.json, no result.json. The S2 probe adds the process's
+elapsed time and --export-minutes to the job ETA.
+
 usage: train_encoder.py --model jina|gte-small|cre --stage grid|final --lr X --tau X --alpha X --out DIR
                         [--mode full|lora --rank R --lora-targets a,b] [--control shuffled]
                         [--grad-checkpoint] [--absent-dir DIR --absent-weight L --select absent] [options]
+       train_encoder.py --model cre --stage qat --init-weights F --init-sha256 H --steps N --lr X --out DIR [options]
 """
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
@@ -100,6 +117,10 @@ CP2_MARGIN = 0.01
 # cre's Q0 int8: GM-736's R1 recipe as shipped for the base model
 Q0_ALPHA = 0.7
 Q0_WEIGHTS = "s7"
+# --stage qat: weight of the MSE term next to 1 - cos
+QAT_MSE_WEIGHT = 0.1
+# argparse dests of --stage qat, dropped from other stages' args so their config is unchanged
+QAT_ARGS = ("init_weights", "init_sha256", "steps", "export_minutes")
 
 
 def pooling_of(model_name):
@@ -607,7 +628,180 @@ def export_final(model, base_mrr, best_mrr, toks, data, a, out):
     return res, ok
 
 
+def expand_path(arg, flag):
+    """A path argument with `~` and `$VAR` expanded (a job passes `$GM737_INIT/...`; the config
+    keeps the unexpanded text, so it is the same on the laptop and the instance)."""
+    p = os.path.expandvars(os.path.expanduser(arg))
+    if "$" in p:
+        raise SystemExit(f"{flag} {arg}: an environment variable is not set")
+    return Path(p)
+
+
+def qat_encodings(a, toks):
+    """The --stage qat inputs: the train nodes' structured texts (toks[1]) then the train
+    queries with the model's prefix (toks[0]), restricted by --train-repos and
+    --max-train-queries; (encodings, counts)."""
+    repos = set(a.train_repos) if a.train_repos else None
+    queries = L.subset_by_repo(D.load_queries(L.gm456_version_dir(), "train"), repos, a.max_train_queries)
+    nodes = [t for t in L.texts_in_order("train") if repos is None or t["repo"] in repos]
+    if not nodes and not queries:
+        raise SystemExit("--stage qat: no train texts")
+    prefix = query_prefix(a.model)
+    encs = (toks[1].encode_batch([t["structured"] for t in nodes])
+            + toks[0].encode_batch([prefix + q["text"] for q in queries]))
+    return encs, {"nodes": len(nodes), "queries": len(queries)}
+
+
+def cls_fn(model):
+    """feed -> the fp32 last hidden state at the [CLS] position, not normalised."""
+    def f(feed):
+        return model(input_ids=feed["input_ids"], attention_mask=feed["attention_mask"]).last_hidden_state[:, 0].float()
+    return f
+
+
+def distill_loss(student, teacher):
+    """mean(1 - cos) + QAT_MSE_WEIGHT * MSE over a batch of CLS vectors."""
+    import torch.nn.functional as F
+    cos = F.cosine_similarity(student, teacher, dim=-1)
+    return (1.0 - cos).mean() + QAT_MSE_WEIGHT * F.mse_loss(student, teacher)
+
+
+def qat_loss(model, encs, teacher, idx, pad, device, a):
+    """distill_loss of the texts `idx` (forwarded in length-sorted --fwd-batch chunks)."""
+    import torch
+    s = L.forward_sorted(cls_fn(model), [encs[i] for i in idx], a.fwd_batch, pad, device)
+    return distill_loss(s, teacher[torch.as_tensor(idx, device=teacher.device)])
+
+
+def export_qat(model, a, out, dev_texts, init_sha):
+    """Export of a qat run, a final's Q0 without the int8: weights/model.safetensors, onnx-fp32/
+    (gm703's export, EXPORT.json for gm736/recipe.py --fp32-dir) and C-P on dev_texts."""
+    X = L.export_module()
+    _, snap_name, key = MODELS[a.model]
+    snap = L.S.path_of(snap_name)
+    weights = save_weights(model, out)
+    fp32_dir = out / "onnx-fp32"
+    shutil.rmtree(fp32_dir, ignore_errors=True)
+    res = {"fp32": {"dir": fp32_dir.name, "files": X.export_dir(model, key, fp32_dir, snap)}, "weights": weights}
+    res["fp32"]["files"]["EXPORT.json"] = write_cre_export_json(
+        fp32_dir, snap, weights["sha256"],
+        {"qat": {"run": out.name, "paramsSha256": weights["paramsSha256"], "initParamsSha256": init_sha,
+                 "steps": a.steps}})
+    res["cp"] = X.parity_embed(model, key, fp32_dir / "model.onnx", X.tokenizer(snap, X.PARITY_TOKENS[key]), dev_texts)
+    res["bytes"] = {"fp32": (fp32_dir / "model.onnx").stat().st_size}
+    L.write_json(out / "export.json", res)
+    L.progress(f"{out}: export C-P {res['cp']['maxCosDist']:.3g} -> {'pass' if res['cp']['pass'] else 'FAIL'} "
+               "(no int8: Q3 quantises on the laptop)")
+    return res, res["cp"]["pass"]
+
+
+def run_qat(a, argv):
+    import torch
+    from safetensors.torch import load_file
+    import qat_cre as QC
+    t_proc = time.monotonic()
+    cfg, cfg_sha = L.config_of(a)
+    out = Path(a.out)
+    device = L.setup_torch(a)
+    _, snap, _ = MODELS[a.model]
+    toks = (L.tokenizer(L.S.path_of(snap), a.max_len_query), L.tokenizer(L.S.path_of(snap), a.max_len_doc))
+    pad = L.pad_id(toks[0])
+    encs, counts = qat_encodings(a, toks)
+    dev_repos = set(a.dev_repos) if a.dev_repos else None
+    dev_texts = [t["structured"] for t in L.texts_in_order("dev") if dev_repos is None or t["repo"] in dev_repos][:PARITY_N]
+    init = expand_path(a.init_weights, "--init-weights")
+    sd = load_file(str(init))
+    init_sha = L.params_sha256(sd)
+    if init_sha != a.init_sha256:
+        raise SystemExit(f"{init}: parameters sha256 {init_sha} != --init-sha256 {a.init_sha256}")
+    model = load_model(a.model, a, device)
+    L.load_trainable(model, sd)
+    del sd
+    # eval mode throughout: no dropout, so the bypassed student at step 0 is the teacher
+    model.eval()
+    t = time.monotonic()
+    with torch.no_grad():
+        teacher = L.forward_sorted(cls_fn(model), encs, a.eval_batch, pad, device)
+    teacher_s = time.monotonic() - t
+    teacher_sha = L.sha256_bytes(teacher.cpu().numpy().tobytes())
+    QC.wrap(model)
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.weight_decay)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, L.linear_warmup(a.steps, a.warmup))
+    lengths = [len(e.ids) for e in encs]
+    per_epoch = -(-len(encs) // a.batch)
+    orders = {}
+
+    def batch_at(g):
+        """The g-th (0-based) batch: pass 1 + g // per_epoch of the (seed, pass) order."""
+        epoch = 1 + g // per_epoch
+        if epoch not in orders:
+            orders[epoch] = L.bucketed_batches(lengths, a.batch, a.seed, epoch)
+        return [int(i) for i in orders[epoch][g % per_epoch]]
+
+    L.progress(f"{out}: qat from {a.init_weights} (params {init_sha[:12]}), {counts['nodes']} node texts + "
+               f"{counts['queries']} queries, {a.steps} steps of {a.batch} ({per_epoch} per pass); teacher "
+               f"{teacher_s:.0f} s")
+    with L.Checkpointer(a, cfg_sha) as ck:
+        t_run = time.monotonic()
+        st = ck.load()
+
+        def state():
+            return dict(st, params=L.trainable_state(model), opt=opt.state_dict(), sched=sched.state_dict(),
+                        trainSeconds=st["trainSeconds"] + time.monotonic() - t_run)
+
+        if st is not None:
+            L.load_trainable(model, st["params"])
+            opt.load_state_dict(st["opt"])
+            sched.load_state_dict(st["sched"])
+            st["teacherSha256"].append(teacher_sha)
+            L.progress(f"{out}: resumed at step {st['step']}")
+        else:
+            idx = batch_at(0)
+            with torch.no_grad():
+                fq = float(qat_loss(model, encs, teacher, idx, pad, device, a))
+                with QC.bypass(model):
+                    plain = float(qat_loss(model, encs, teacher, idx, pad, device, a))
+            st = {"step": 0, "losses": [], "trainSeconds": 0.0, "teacherSha256": [teacher_sha],
+                  "startLoss": {"fakeQuant": fq, "plain": plain}}
+            L.progress(f"{out}: step-0 loss fake quant {fq:.6f}, bypassed {plain:.3g}")
+        probe = L.Probe.of(f"cre qat {out.name}", a.steps, a,
+                           extra=lambda done: time.monotonic() - t_proc + a.export_minutes * 60)
+        report = max(1, a.steps // 10)
+        while st["step"] < a.steps:
+            g = st["step"]
+            loss = qat_loss(model, encs, teacher, batch_at(g), pad, device, a)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            sched.step()
+            st["losses"].append(float(loss))
+            st["step"] = g + 1
+            probe.tick(st["step"])
+            if st["step"] % report == 0 or st["step"] == a.steps:
+                L.progress(f"{out}: step {st['step']}/{a.steps} loss {np.mean(st['losses'][-report:]):.6f}")
+            ck.at_step(st["step"], state)
+        st["trainSeconds"] += time.monotonic() - t_run
+        ck.save(state())
+
+    QC.unwrap(model)
+    model.eval()
+    losses = st["losses"]
+    info = {"config": cfg, "configSha256": cfg_sha, "stage": a.stage, "initWeights": a.init_weights,
+            "initParamsSha256": init_sha, "teacherSha256": st["teacherSha256"], "teacherSeconds": teacher_s,
+            "texts": counts, "steps": a.steps, "stepsPerPass": per_epoch, "startLoss": st["startLoss"],
+            "lossByTenth": [float(np.mean(losses[i:i + report])) for i in range(0, len(losses), report)],
+            "lastParamsSha256": L.params_sha256(L.trainable_state(model)), "params": L.count_params(model),
+            "trainSeconds": st["trainSeconds"], "determinism": L.determinism_note(a),
+            "checkpointBytes": (out / "checkpoint.pt").stat().st_size}
+    info["export"], ok = export_qat(model, a, out, dev_texts, init_sha)
+    L.write_json(out / "train.json", info)
+    L.progress(f"{out}: done; {a.steps} qat steps, last loss {losses[-1] if losses else None}")
+    return 0 if ok else 1
+
+
 def run(a, argv):
+    if a.stage == "qat":
+        return run_qat(a, argv)
     import torch
     route, snap, _ = MODELS[a.model]
     cfg, cfg_sha = L.config_of(a)
@@ -773,7 +967,7 @@ def absent_block(st, a, sel_info):
 def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--model", choices=sorted(MODELS), required=True)
-    ap.add_argument("--stage", choices=["grid", "final"], required=True)
+    ap.add_argument("--stage", choices=["grid", "final", "qat"], required=True)
     ap.add_argument("--control", choices=["none", "shuffled"], default="none")
     ap.add_argument("--mode", choices=["full", "lora"], default="full")
     ap.add_argument("--rank", type=int, default=16)
@@ -807,8 +1001,27 @@ def parse(argv):
     ap.add_argument("--select", choices=["mrr", "absent"], default="mrr", help="epoch selection rule")
     ap.add_argument("--mrr-band", type=float, default=0.010, help="--select absent: MRR band below the reference")
     ap.add_argument("--mrr-ref", type=float, help="--select absent: the band's reference MRR (default: the run's best)")
+    q = ap.add_argument_group("--stage qat")
+    q.add_argument("--init-weights", help="safetensors of the trainable parameters the qat run starts from; $VARs expanded")
+    q.add_argument("--init-sha256", help="refuse --init-weights unless trainlib.params_sha256 of it is this")
+    q.add_argument("--steps", type=int, help="qat optimiser steps")
+    q.add_argument("--export-minutes", type=float, default=5.0,
+                   help="export + C-P time the S2 probe adds to the job ETA; not part of the config")
     L.add_common_args(ap)
     a = ap.parse_args(argv)
+    if a.stage == "qat":
+        if a.model != "cre":
+            ap.error("--stage qat is route cre's only")
+        if not a.init_weights or not a.init_sha256 or a.steps is None or a.steps < 1:
+            ap.error("--stage qat needs --init-weights, --init-sha256 and --steps >= 1")
+        if a.bf16:
+            ap.error("--stage qat trains in fp32 (bf16 would blur the quantisation grid); drop --bf16")
+        if a.control != "none" or a.mode != "full" or a.absent_dir:
+            ap.error("--stage qat has no control, LoRA or absent term")
+    else:
+        # a grid / final config (and its sha) does not depend on the qat options
+        for k in QAT_ARGS:
+            delattr(a, k)
     if a.mode == "lora" and a.model != "jina":
         ap.error("--mode lora is route J's (jina) only")
     if (a.absent_weight > 0 or a.select == "absent") and not a.absent_dir:

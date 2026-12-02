@@ -28,7 +28,7 @@
 #   best alpha, gate on the frozen parity sample, laptop C-P2; only if Q1 missed: Q1b (best
 #   alpha 0.7: sweep 0.8, 0.9; export and gate again only on a new best alpha), then Q2 (R2
 #   sensitivity + greedy at the best alpha, export, gate, C-P2); only if Q2 missed: the
-#   cre-qat TOMLs (make_jobs.py qat --route cre --steps $QAT_STEPS) staged, budget-checked,
+#   cre-qat TOMLs (make_jobs.py qat --route cre, --steps $QAT_STEPS when set) staged, budget-checked,
 #   installed (D4 a: launched by rule). With --qat-run: Q3 on the QAT'd fp32 (R1 sweep, export,
 #   gate, C-P2; the plain s7 selection median is reported beside it), Q4 STOP on a miss. On a
 #   pass the shuffled control is quantised with the same alpha and exclusions (no selection).
@@ -420,17 +420,15 @@ if [ "$CMD" = quant ]; then
         fi
         if [ "$rc" = 3 ]; then
             stage "QAT jobs"
-            if [ -z "$QAT_STEPS" ]; then
-                summary "Q1-Q2 missed: the cre-qat job is next (D4 a); rerun quant with --qat-steps N to write it"
-                exit 0
-            fi
             STG="$Q/qat-staged"; rm -rf "$STG"
+            STEPS_ARG=()
+            [ -z "$QAT_STEPS" ] || STEPS_ARG=(--steps "$QAT_STEPS")
             for fam in $FAMILIES; do
-                "$PY" "$G730/make_jobs.py" qat --route cre --init-run "$RUN" --steps "$QAT_STEPS" --family "$fam" \
+                "$PY" "$G730/make_jobs.py" qat --route cre --init-run "$RUN" ${STEPS_ARG[@]+"${STEPS_ARG[@]}"} --family "$fam" \
                     --out-dir "$STG" >> "$Q/quant.log" 2>&1
             done
             install_jobs "$STG" gm737-cre-qat.toml "$Q/quant.log"
-            summary "Q1-Q2 missed: cre-qat TOMLs ($FAMILIES, $QAT_STEPS steps) installed; launch by rule, then quant --qat-run"
+            summary "Q1-Q2 missed: cre-qat TOMLs ($FAMILIES, ${QAT_STEPS:-make_jobs default} steps) installed; launch by rule, then quant --qat-run"
             exit 0
         fi
     else
