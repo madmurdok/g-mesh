@@ -6,6 +6,12 @@ and 9.1 M7/M9).
 Vectors: mean pooling over the last hidden state, L2-normalised; queries
 truncated to --max-len-query, node structured texts to --max-len-doc.
 
+--model cre (GM-737, docs/design/GM-737-cre-finetune.md, sections 3 and 5): CodeRankEmbed
+(NomicBert, its pinned remote code run after gm703's sha256 check). Vectors are the [CLS]
+position's hidden state, L2-normalised, in training, dev, the ORT dev eval and C-P; every
+query text (train, dev, absent rows) starts with gm703's QUERY_PREFIX, added once when the
+data is loaded, docs never do. --grad-checkpoint wraps NomicBert's encoder.layers.
+
 Loss per batch of --batch train queries:
     InfoNCE(query; its gold positive, --docs-per-query - 1 GM-456 hard negatives,
             every other in-batch query's docs) at temperature --tau
@@ -42,7 +48,12 @@ Outputs in --out: result.json (freeze.py's format), train.json, checkpoint.pt
 merged) exported to onnx-fp32/; for jina onnx-int8/ (export.quantize "jina");
 export.json with C-P (torch vs fp32 ONNX, 1,000 dev node texts) and, for jina,
 C-P2 (dev MRR of the int8 ONNX on the CPU vs the fp32 torch dev MRR, against the
-base's own fp32-vs-int8 gap + 0.01).
+base's own fp32-vs-int8 gap + 0.01). For cre (Q0): onnx-fp32/ is gm703's export
+(rotary tables pre-built) with an EXPORT.json that gm736/recipe.py --fp32-dir accepts;
+onnx-int8/ is gm736's R1 (smoothing alpha Q0_ALPHA, weights Q0_WEIGHTS, calibrated on
+gm736/calib_sample.jsonl) through recipe.py --export; C-P2 is computed the same way (the
+base through the same export and R1) but is a signal only: the exit status follows C-P
+alone. weights/model.safetensors holds the exported (best) parameters for a QAT start.
 
 GM-738 absent term (docs/design/GM-738-absent-negatives.md, sections 2 and 2.4; every
 flag off by default, and then the step, the config sha256 and result.json are J's):
@@ -63,7 +74,7 @@ rows whose max cosine over all dev nodes of their own repo clears it (`cwAbsent`
 CW-absent, ties to the higher MRR, then the earlier epoch; --select mrr is J's rule.
 A final stage with --select absent needs --mrr-ref (the epoch is then chosen online).
 
-usage: train_encoder.py --model jina|gte-small --stage grid|final --lr X --tau X --alpha X --out DIR
+usage: train_encoder.py --model jina|gte-small|cre --stage grid|final --lr X --tau X --alpha X --out DIR
                         [--mode full|lora --rank R --lora-targets a,b] [--control shuffled]
                         [--grad-checkpoint] [--absent-dir DIR --absent-weight L --select absent] [options]
 """
@@ -83,9 +94,24 @@ import trainlib as L  # noqa: E402
 
 D, DM = L.D, L.DM
 # --model -> (route, snapshot, export.py model key)
-MODELS = {"jina": ("jina", "jina", "jina"), "gte-small": ("gte", "gte-small", "gte")}
+MODELS = {"jina": ("jina", "jina", "jina"), "gte-small": ("gte", "gte-small", "gte"), "cre": ("cre", "cre", "cre")}
 PARITY_N = 1000
 CP2_MARGIN = 0.01
+# cre's Q0 int8: GM-736's R1 recipe as shipped for the base model
+Q0_ALPHA = 0.7
+Q0_WEIGHTS = "s7"
+
+
+def pooling_of(model_name):
+    """"cls" or "mean": how the vectors of --model `model_name` are pooled."""
+    return L.export_module().pooling(MODELS[model_name][2])
+
+
+def query_prefix(model_name):
+    """The text every query of --model `model_name` starts with; "" for all but cre."""
+    if MODELS[model_name][2] != "cre":
+        return ""
+    return L.export_module().cre_module().QUERY_PREFIX
 
 
 def load_model(model_name, a, device):
@@ -101,9 +127,11 @@ def load_model(model_name, a, device):
 
 
 def encoder_layers(model):
-    """The transformer blocks (encoder.layer) of a BertModel / JinaBertModel, LoRA-wrapped or not."""
+    """The transformer blocks of a BertModel / JinaBertModel (encoder.layer) or a NomicBertModel
+    (encoder.layers), LoRA-wrapped or not."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
-    return list(base.encoder.layer)
+    enc = base.encoder
+    return list(enc.layer if hasattr(enc, "layer") else enc.layers)
 
 
 def grad_checkpoint(model, on=True):
@@ -130,7 +158,9 @@ def grad_checkpoint(model, on=True):
         layer.forward = forward
 
 
-def embed_fn(model, autocast):
+def embed_fn(model, autocast, pooling="mean"):
+    """feed -> L2-normalised vectors: the masked mean of the last hidden state, or with
+    pooling "cls" its first ([CLS]) position."""
     import torch
     import torch.nn.functional as F
 
@@ -138,6 +168,8 @@ def embed_fn(model, autocast):
         with autocast:
             h = model(input_ids=feed["input_ids"], attention_mask=feed["attention_mask"]).last_hidden_state
         h = h.float()
+        if pooling == "cls":
+            return F.normalize(h[:, 0], dim=-1)
         m = feed["attention_mask"].unsqueeze(-1).to(h.dtype)
         return F.normalize((h * m).sum(1) / m.sum(1).clamp_min(1.0), dim=-1)
     return f
@@ -174,6 +206,10 @@ class Data:
         self.train_q = keep
         if not self.train_q or not self.dev_q:
             raise SystemExit("no train or dev queries left")
+        self.query_prefix = query_prefix(a.model)
+        if self.query_prefix:
+            self.train_q = [dict(q, text=self.query_prefix + q["text"]) for q in self.train_q]
+            self.dev_q = [dict(q, text=self.query_prefix + q["text"]) for q in self.dev_q]
         self.absent_train, self.absent_dev, self.absent_info = [], [], None
         if a.absent_dir:
             self.load_absent(a)
@@ -200,15 +236,15 @@ class Data:
             if not cands:
                 dropped["trainRowsWithoutCandidates"] += 1
                 continue
-            self.absent_train.append({"id": r["id"], "repo": r["repo"], "language": r["language"], "text": r["text"],
-                                      "candidates": cands})
+            self.absent_train.append({"id": r["id"], "repo": r["repo"], "language": r["language"],
+                                      "text": self.query_prefix + r["text"], "candidates": cands})
         dev_repos = {t["repo"] for t in self.dev_nodes}
         for r in rows["dev"]:
             if r["repo"] not in dev_repos:
                 dropped["devRowsWithoutNodes"] += 1
                 continue
-            self.absent_dev.append({"id": r["id"], "repo": r["repo"], "language": r["language"], "text": r["text"],
-                                    "cluster": r["target"]})
+            self.absent_dev.append({"id": r["id"], "repo": r["repo"], "language": r["language"],
+                                    "text": self.query_prefix + r["text"], "cluster": r["target"]})
         if a.absent_weight > 0 and not self.absent_train:
             raise SystemExit(f"{root}: no train absent rows left")
         self.absent_info = {"manifestSha256": L.S.sha256_file(root / "manifest.json"),
@@ -288,7 +324,7 @@ def train_step(model, opt, sched, toks, data, idx, epoch, device, a, autocast, s
                     seen.add(k)
                     keys.append(k)
     at = {k: j for j, k in enumerate(keys)}
-    f = embed_fn(model, autocast)
+    f = embed_fn(model, autocast, pooling_of(a.model))
     qv = L.forward_sorted(f, qtok.encode_batch([q["text"] for q in batch]), a.fwd_batch, L.pad_id(qtok), device)
     dv = L.forward_sorted(f, dtok.encode_batch([data.texts[k] for k in keys]), a.fwd_batch, L.pad_id(dtok), device)
     logits = qv @ dv[:len(cols)].T / a.tau
@@ -377,7 +413,7 @@ def dev_eval(model, toks, data, device, a, absent=False):
     """Dev ranks; with `absent`, (ranks, dev_absent's CW-absent) and the absent rows embedded too."""
     import contextlib
     model.eval()
-    f = embed_fn(model, contextlib.nullcontext())
+    f = embed_fn(model, contextlib.nullcontext(), pooling_of(a.model))
     qmat = embed_all(f, toks[0], [q["text"] for q in data.dev_q], a.eval_batch, device)
     nmat = embed_all(f, toks[1], [t["structured"] for t in data.dev_nodes], a.eval_batch, device)
     amat = embed_all(f, toks[0], [r["text"] for r in data.absent_dev], a.eval_batch, device) if absent else None
@@ -404,7 +440,7 @@ def dev_absent(qmat, nmat, amat, ev, data):
 
 
 def ort_dev_eval(onnx_path, toks, data, a):
-    """Dev evals of an exported ONNX on the CPU (ORT), mean-pooled as the torch path."""
+    """Dev evals of an exported ONNX on the CPU (ORT), pooled as the torch path."""
     import torch
     X = L.export_module()
     sess = X.ort_session(onnx_path)
@@ -415,7 +451,7 @@ def ort_dev_eval(onnx_path, toks, data, a):
         if "token_type_ids" in names:
             np_feed["token_type_ids"] = np.zeros_like(np_feed["input_ids"])
         h = sess.run(None, {k: np_feed[k] for k in names})[0]
-        v = X.mean_pool(h, np_feed["attention_mask"])
+        v = X.pool(h, np_feed["attention_mask"], pooling_of(a.model))
         return torch.from_numpy(v / np.linalg.norm(v, axis=1, keepdims=True))
     cpu = torch.device("cpu")
     qmat = embed_all(f, toks[0], [q["text"] for q in data.dev_q], a.eval_batch, cpu)
@@ -423,8 +459,100 @@ def ort_dev_eval(onnx_path, toks, data, a):
     return dev_rank(qmat, nmat, data)
 
 
+def recipe_module():
+    """eval/embedding/gm736/recipe.py (GM-736's CRE int8 recipe), loaded by path. Importing it
+    puts gm703/ and gm736/ first on sys.path."""
+    import importlib.util
+    name = "gm736_recipe"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, HERE.parents[1] / "embedding" / "gm736" / "recipe.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def save_weights(model, out):
+    """out/weights/model.safetensors: the model's trainable parameters (all of them for a full
+    fine-tune). paramsSha256 is trainlib.params_sha256 of the same tensors, so it equals
+    train.json's bestParamsSha256 when the best params are loaded."""
+    from safetensors.torch import save_file
+    sd = L.trainable_state(model)
+    d = out / "weights"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    f = d / "model.safetensors"
+    save_file({k: v.contiguous() for k, v in sd.items()}, str(f))
+    return {"file": f"{d.name}/{f.name}", "sha256": L.S.sha256_file(f), "bytes": f.stat().st_size,
+            "paramsSha256": L.params_sha256(sd)}
+
+
+def write_cre_export_json(fp32_dir, snap, weights_sha, extra=None):
+    """fp32_dir/EXPORT.json in gm703's layout (the record gm736/recipe.py --export merges);
+    model_safetensors_sha256 is the safetensors the ONNX was exported from."""
+    X = L.export_module()
+    E = X.cre_module()
+    onnx = fp32_dir / "model.onnx"
+    rec = {"repo": E.REPO, "revision": E.REVISION, "code_sha256": E.CODE_SHA256,
+           "base_model_safetensors_sha256": L.S.sha256_file(snap / "model.safetensors"),
+           "model_safetensors_sha256": weights_sha, "tokenizer_sha256": L.S.sha256_file(fp32_dir / "tokenizer.json"),
+           "versions": E.versions(), "opset": E.OPSET, "rotary_positions": E.ROTARY_POSITIONS,
+           "inputs": E.INPUT_NAMES, "output": E.OUTPUT_NAME, "pooling": "cls", "query_prefix": E.QUERY_PREFIX,
+           "precision": "fp32", "model_onnx_sha256": X.sha256_file(onnx), "model_onnx_bytes": onnx.stat().st_size,
+           **(extra or {})}
+    E.write_export_json(fp32_dir, rec)
+    return X.sha256_file(fp32_dir / "EXPORT.json")
+
+
+def r1_int8(fp32_dir, dst, work):
+    """GM-736's R1 int8 of fp32_dir (model.onnx, tokenizer.json, EXPORT.json) into dst through
+    recipe.py --export at Q0_ALPHA / Q0_WEIGHTS, the absmax calibrated on its default
+    calib_sample.jsonl. Returns dst's EXPORT.json record."""
+    R = recipe_module()
+    models = work / "models"
+    rc = R.main(["--export", "--alpha", str(Q0_ALPHA), "--weights", Q0_WEIGHTS, "--fp32-dir", str(fp32_dir),
+                 "--models", str(models), "--work", str(work)])
+    if rc != 0:
+        raise SystemExit(f"gm736 recipe.py --export on {fp32_dir}: exit {rc}")
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.move(str(R.model_dir(models, Q0_WEIGHTS)), str(dst))
+    return json.loads((dst / "EXPORT.json").read_text())
+
+
+def q0_cre(model_sha, base_mrr, best_mrr, toks, data, a, out, snap, fp32_dir):
+    """Q0 of a cre final: R1 int8 of the export (onnx-int8/) and C-P2 against the base's own
+    fp32 -> R1 int8 gap (the base exported and quantised through the same path)."""
+    X = L.export_module()
+    q_dir = out / "onnx-int8"
+    tmp = out / "_q0_tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        rec = r1_int8(fp32_dir, q_dir, tmp / "work")
+        base_fp32 = tmp / "base-fp32"
+        X.export_dir(X.load_torch("cre", snap), "cre", base_fp32, snap)
+        write_cre_export_json(base_fp32, snap, L.S.sha256_file(snap / "model.safetensors"))
+        r1_int8(base_fp32, tmp / "base-int8", tmp / "base-work")
+        t = time.monotonic()
+        base_int8 = L.summarize(ort_dev_eval(tmp / "base-int8" / "model.onnx", toks, data, a))["mrr"]
+        int8 = L.summarize(ort_dev_eval(q_dir / "model.onnx", toks, data, a))["mrr"]
+        secs = time.monotonic() - t
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    keep = ("alpha", "weights", "smoothing_sha256", "mul_nodes", "excluded", "calib_sample_sha256",
+            "fp32_model_onnx_sha256", "model_onnx_sha256", "model_onnx_bytes")
+    files = {f.name: X.sha256_file(f) for f in sorted(q_dir.iterdir()) if f.is_file()}
+    gap = base_mrr - base_int8
+    floor = best_mrr - (gap + CP2_MARGIN)
+    return {"int8": {"dir": q_dir.name, "files": files, "recipe": {k: rec.get(k) for k in keep},
+                     "fromModelSha256": model_sha},
+            "cp2": {"check": "C-P2", "int8DevMrr": int8, "fp32DevMrr": best_mrr, "baseFp32DevMrr": base_mrr,
+                    "baseInt8DevMrr": base_int8, "baseGap": gap, "margin": CP2_MARGIN, "floor": floor,
+                    "pass": int8 >= floor, "cpuSeconds": secs, "signalOnly": True}}
+
+
 def export_final(model, base_mrr, best_mrr, toks, data, a, out):
-    """Export the loaded best model; C-P, and for jina int8 + C-P2."""
+    """Export the loaded best model; C-P, and for jina int8 + C-P2; for cre the weights, the
+    EXPORT.json and Q0 (R1 int8 + C-P2, not gating)."""
     X = L.export_module()
     _, snap_name, key = MODELS[a.model]
     snap = L.S.path_of(snap_name)
@@ -432,9 +560,14 @@ def export_final(model, base_mrr, best_mrr, toks, data, a, out):
         model = model.merge_and_unload()
     grad_checkpoint(model, on=False)
     model.eval()
+    weights = save_weights(model, out) if key == "cre" else None
     fp32_dir = out / "onnx-fp32"
     shutil.rmtree(fp32_dir, ignore_errors=True)
     res = {"fp32": {"dir": fp32_dir.name, "files": X.export_dir(model, key, fp32_dir, snap)}}
+    if key == "cre":
+        res["weights"] = weights
+        res["fp32"]["files"]["EXPORT.json"] = write_cre_export_json(
+            fp32_dir, snap, weights["sha256"], {"finetune": {"run": out.name, "paramsSha256": weights["paramsSha256"]}})
     texts = [t["structured"] for t in data.dev_nodes][:PARITY_N]
     res["cp"] = X.parity_embed(model, key, fp32_dir / "model.onnx", X.tokenizer(snap, X.PARITY_TOKENS[key]), texts)
     res["bytes"] = {"fp32": (fp32_dir / "model.onnx").stat().st_size}
@@ -463,10 +596,14 @@ def export_final(model, base_mrr, best_mrr, toks, data, a, out):
                       "baseInt8DevMrr": base_int8, "baseGap": gap, "margin": CP2_MARGIN, "floor": floor,
                       "pass": int8 >= floor, "cpuSeconds": secs}
         ok = ok and res["cp2"]["pass"]
+    elif key == "cre":
+        res.update(q0_cre(weights["sha256"], base_mrr, best_mrr, toks, data, a, out, snap, fp32_dir))
+        res["bytes"]["int8"] = (out / res["int8"]["dir"] / "model.onnx").stat().st_size
     L.write_json(out / "export.json", res)
     L.progress(f"{out}: export C-P {res['cp']['maxCosDist']:.3g} -> {'pass' if res['cp']['pass'] else 'FAIL'}"
                + (f"; C-P2 int8 {res['cp2']['int8DevMrr']:.4f} >= {res['cp2']['floor']:.4f} -> "
-                  f"{'pass' if res['cp2']['pass'] else 'FAIL'}" if "cp2" in res else ""))
+                  f"{'pass' if res['cp2']['pass'] else 'FAIL'}" if "cp2" in res else "")
+               + (" (signal only)" if res.get("cp2", {}).get("signalOnly") else ""))
     return res, ok
 
 

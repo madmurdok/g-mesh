@@ -20,7 +20,10 @@ revision and sha256, into the snapshot and rewrites `auto_map` to the local
 modules; snapshot.json records the code files' sha256 and the published
 config.json's sha256.
 
-usage: snapshots.py fetch <name>... [--with-onnx]   (names: jina, jina-code, gte-mb, gte-small, l6)
+cre (CodeRankEmbed) runs its own remote code too; every file of it, the two code files
+included, is pinned by sha256, so `verify("cre")` refuses a changed modeling file.
+
+usage: snapshots.py fetch <name>... [--with-onnx]   (names: jina, jina-code, gte-mb, gte-small, l6, cre)
        snapshots.py verify <name>...                 (offline: files vs MANIFEST and pins)
        snapshots.py path <name>
 """
@@ -64,6 +67,17 @@ PINS = {
             "model.safetensors": "821d1aa69520101d6e0737f78a042ae25b19e5cb9160701909d10434f4aeb0ae"},
            {"onnx/model.onnx": "5d3e70fd0c9ff14b9b5169a51e957b7a9c74897afd0a35ce4bd318150c1d4d4a",
             "onnx/model_quint8_avx2.onnx": "c80a8b34256ea453093d612e3ac48d3d965a0c0a48c7906709af8b8e28461bf9"}),
+    # config.json's auto_map already names the two local code files, so no CODE entry
+    "cre": ("nomic-ai/CodeRankEmbed", "3c4b60807d71f79b43f3c4363786d9493691f8b1",
+            {"config.json": "5ff856a41d0f53ef2d74520627d464bd75c2efd8f26f381bd528654895c29b6c",
+             "tokenizer.json": "91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854",
+             "tokenizer_config.json": "7809f768ee3614618b3f1b91dcbfab4f6a9d4b79fb1ad5d17feb65a7c1bb5b7a",
+             "special_tokens_map.json": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a",
+             "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+             "modeling_hf_nomic_bert.py": "502ccfb9c2d5dac976109ac2f04dc3125d8540329e5d4af92bc587d6dc65edcd",
+             "configuration_hf_nomic_bert.py": "8632792e922e62ab1a6feaab15baf406e223c0547a21de23ab4f520b2b36d674",
+             "model.safetensors": "827529bcd58aef0d9082e66eeff7e7d53a02f62bd005f841a26b3d3e2fb17ebe"},
+            {}),
 }
 # snapshot name -> the code snapshot whose files are copied into it
 CODE = {"jina": "jina-code"}
