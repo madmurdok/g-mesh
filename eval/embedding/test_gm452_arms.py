@@ -830,7 +830,7 @@ class BetaFeatures(unittest.TestCase):
         self.assertFalse(r["right"])
         self.assertEqual((r["cos_t"], r["logit_t"]), (0.9, 0.0))
 
-    def test_default_beta_is_shipped_40(self):
+    def test_default_beta_is_the_gm699_setup_40(self):
         self.assertEqual(V.S.BETA, 40.0)
         self.assertEqual(self.rows(), self.rows(beta=40.0))
 
@@ -1065,29 +1065,40 @@ class ShippedCe(unittest.TestCase):
     variant's (core/src/embedding/rerank.rs), so the default reproduces the outputs before the choice."""
 
     RUST = (REPO / "core/src/embedding/rerank.rs").read_text()
+    VARIANT = (REPO / "core/src/embedding/variant.rs").read_text()
+
+    def rust_beta(self, expr):
+        import re
+        expr = expr.strip()
+        if expr == "UNFITTED_BETA":
+            return None
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", expr):
+            expr = re.search(rf"pub\(crate\) const {expr}: f64 = ([^;]+);", self.VARIANT).group(1)
+        return float(expr)
 
     def rust_spec(self, const):
         import re
         block = self.RUST.split(f"pub(crate) const {const}: VariantSpec = VariantSpec {{", 1)[1].split("\n};", 1)[0]
         sha = re.search(r'onnx_sha256: "([0-9a-f]{64})"', block).group(1)
-        beta = re.search(r"beta: ([^,]+),", block).group(1).strip()
-        return sha, (None if beta == "UNFITTED_BETA" else float(beta))
+        jina, cre = re.search(r"betas: Betas \{ jina: ([^,]+), cre: ([^ }]+) \}", block).groups()
+        return sha, {"jina": self.rust_beta(jina), "cre": self.rust_beta(cre)}
 
     def test_the_default_is_l6_at_its_rust_pins(self):
         import rerank_eval as R
         self.assertEqual(R.DEFAULT_CE, "l6")
         self.assertEqual(sorted(R.SHIPPED_CE), ["l6", "qat"])
         self.assertEqual(R.SHIPPED_CE["l6"]["py"], "ce-minilm-quint8")
-        self.assertEqual(R.SHIPPED_CE["l6"]["beta"], 40.0)
+        self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 40.0})
         for name, const in (("l6", "L6"), ("qat", "QAT")):
-            sha, beta = self.rust_spec(const)
-            self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["beta"]), (sha, beta), name)
+            sha, betas = self.rust_spec(const)
+            self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["betas"]), (sha, betas), name)
 
     def test_every_ce_flag_defaults_to_the_default_choice(self):
         flags = []
         for script in sorted(HERE.glob("gm*.py")):
             for line in script.read_text().splitlines():
-                if 'add_argument("--ce"' in line:
+                # gm462's --ce has its own choices (fp32 l6 scored in Python first), not SHIPPED_CE's.
+                if 'add_argument("--ce", choices=sorted(R.SHIPPED_CE)' in line:
                     flags.append(script.name)
                     self.assertIn("default=R.DEFAULT_CE", line, script.name)
         self.assertGreaterEqual(len(set(flags)), 4, flags)

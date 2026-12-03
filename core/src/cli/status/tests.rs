@@ -296,6 +296,7 @@ fn a_report_renders_every_field_it_was_asked_for() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -347,6 +348,7 @@ fn an_interrupted_workspace_reindex_is_named() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -392,6 +394,7 @@ fn a_walked_index_with_no_completed_semantic_pass_is_called_out() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -443,6 +446,7 @@ fn a_recorded_semantic_pass_failure_is_shown_with_its_reason_instead_of_the_gene
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -654,6 +658,7 @@ fn a_daemon_mid_cold_start_walk_reports_the_walk_in_progress_not_a_cold_start_ow
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -706,6 +711,7 @@ fn phase_fixture(bulk_indexed: bool, phase: Option<&str>) -> Report {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -927,6 +933,7 @@ fn a_dead_project_renders_as_such_without_pretending_to_know_pids() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1027,6 +1034,7 @@ fn a_report_with_no_plugin_pid_files_renders_a_summary_line() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1248,6 +1256,7 @@ fn a_project_with_no_suspension_marker_reports_none() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1285,6 +1294,7 @@ fn report_with(index: IndexStatus) -> Report {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1821,6 +1831,7 @@ fn daemon_said(outcome: RerankOutcome, dir: Option<&str>) -> RerankStatus {
         variant: None,
         fallback: false,
         unpublished: None,
+        unfitted: false,
     })
 }
 
@@ -1859,6 +1870,7 @@ fn the_live_daemons_own_outcome_is_reported() {
         variant: None,
         fallback: false,
         unpublished: None,
+        unfitted: false,
     };
     for core in [
         CoreState::Running { pid: 4242 },
@@ -2005,6 +2017,7 @@ fn daemon_record(
         variant: Some(variant),
         fallback: false,
         unpublished,
+        unfitted: false,
     })
 }
 

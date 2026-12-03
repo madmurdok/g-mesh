@@ -378,15 +378,25 @@ impl ResolvedModel {
     }
 
     /// `G_MESH_EMBED_MODEL` over this project-level resolution, as
-    /// `config::embedding::select_embed_model` applies it for the daemon.
+    /// `config::embedding::select_embed_model` applies it for the daemon: a
+    /// value naming a variant wins; one naming none logs a line and leaves
+    /// this resolution, source included, as it is.
     fn with_env(self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
-        if lookup(crate::knobs::EMBED_MODEL.name).is_none_or(|value| value.is_empty()) {
-            return self;
-        }
-        let config = EmbeddingConfig { model: self.name };
-        match select_embed_model(&lookup, &config, |line| crate::log_line!("{line}")) {
-            (name, true) => Self { name, source: ModelSource::Environment },
-            (name, false) => Self { name, source: ModelSource::BuiltInDefault },
+        let names_variant = lookup(crate::knobs::EMBED_MODEL.name)
+            .filter(|value| !value.is_empty())
+            .map(|value| EmbedVariant::parse(&value.to_string_lossy()).is_some());
+        match names_variant {
+            None => self,
+            Some(true) => {
+                let config = EmbeddingConfig { model: self.name };
+                let (name, _) = select_embed_model(&lookup, &config, |_| {});
+                Self { name, source: ModelSource::Environment }
+            }
+            Some(false) => {
+                let config = EmbeddingConfig { model: self.name.clone() };
+                select_embed_model(&lookup, &config, |line| crate::log_line!("{line}"));
+                self
+            }
         }
     }
 

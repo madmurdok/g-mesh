@@ -46,10 +46,11 @@ def held_out(qid: str, mechanical: bool) -> bool:
 
 
 def structured_floors():
-    """core/src/mcp/similarity.rs::floor as checked out (the structured-text floors, ADR 0012), parsed."""
+    """core/src/mcp/similarity.rs::JINA_FLOORS as checked out (jina's structured-text floors, ADR 0012), parsed."""
     src = (Path(__file__).resolve().parents[2] / "core/src/mcp/similarity.rs").read_text()
-    body = src[src.index("pub(crate) fn floor("):]
-    return {m[0]: float(m[1]) for m in re.findall(r'"(go|python|rust|typescript)" => ([0-9.]+),', body[:body.index("\n}\n")])}
+    body = src[src.index("const JINA_FLOORS: Floors ="):]
+    body = body[body.index("{") + 1:body.index("}")]
+    return {m[0]: float(m[1]) for m in re.findall(r"\b(go|python|rust|typescript): ([0-9.]+)", body)}
 
 
 def load_queries(corpus: str):

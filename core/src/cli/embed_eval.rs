@@ -1519,13 +1519,34 @@ fn summary(arm: &ArmRun, settings: &config::Settings) -> serde_json::Value {
 /// TypeScript is reported but exempt from the gate.
 const GATED_FLOOR_LANGUAGES: [&str; 3] = ["go", "python", "rust"];
 
-/// The shipped embedding variant `variant` runs as: the same encoder spec
-/// and query prefix. `None` for a variant g-mesh does not ship.
-fn shipped_variant_of(variant: &Variant) -> Option<crate::embedding::EmbedVariant> {
+/// The shipped embedding variant `variant` runs as, given the sha256 of
+/// the `model.onnx` it ran with: the same encoder spec and query prefix,
+/// and, for any variant but jina, its pinned `model.onnx`. Jina matches on
+/// the encoder alone, since its eval references are other exports (fp32,
+/// int8) of the shipped weights; a model sharing another variant's
+/// architecture, such as the base model it was fine-tuned from, is not that
+/// variant. `None` for a variant g-mesh does not ship.
+fn shipped_variant_of(
+    variant: &Variant,
+    onnx_sha256: Option<&str>,
+) -> Option<crate::embedding::EmbedVariant> {
+    use crate::embedding::EmbedVariant;
     let spec = variant.encoder_spec().ok()?;
-    crate::embedding::EmbedVariant::ALL
-        .into_iter()
-        .find(|shipped| shipped.encoder_spec() == spec && shipped.query_prefix() == variant.query_prefix)
+    EmbedVariant::ALL.into_iter().find(|shipped| {
+        shipped.encoder_spec() == spec
+            && shipped.query_prefix() == variant.query_prefix
+            && (*shipped == EmbedVariant::Jina || onnx_sha256 == Some(shipped.spec().onnx_sha256))
+    })
+}
+
+/// The sha256 of `model.onnx` that `arm`'s runs recorded in their manifest.
+fn recorded_onnx_sha256(arm: &ArmRun) -> Option<&str> {
+    arm.manifests
+        .first()?
+        .model_files
+        .iter()
+        .find(|(name, _, _)| name == ONNX_FILE_NAME)
+        .map(|(_, sha, _)| sha.as_str())
 }
 
 /// The reference's floors re-derived on mechanical name queries, compared with
@@ -1663,7 +1684,8 @@ fn report(args: &ReportArgs) -> Result<()> {
     }
     // Harness parity #2: the reference's floors re-derived on name queries
     // against the shipped ones, which are fitted on that query shape.
-    let shipped = shipped_variant_of(&reference.variant).unwrap_or(crate::embedding::EmbedVariant::Jina);
+    let shipped = shipped_variant_of(&reference.variant, recorded_onnx_sha256(reference))
+        .unwrap_or(crate::embedding::EmbedVariant::Jina);
     let (floor_parity, parity_errors) = floor_parity(&reference.outcomes, shipped);
     validity_errors.extend(parity_errors);
     let reference_valid: Result<(), String> =
@@ -1846,7 +1868,8 @@ fn parity(args: &ParityArgs) -> Result<()> {
 
     // Production's own loader and query embedding, for the query-vector half,
     // as the shipped variant the reference runs as.
-    let shipped = shipped_variant_of(reference)
+    let onnx_sha256 = sha256_file(&reference.model_dir(eval_dir)?.join(ONNX_FILE_NAME)).ok();
+    let shipped = shipped_variant_of(reference, onnx_sha256.as_deref())
         .with_context(|| format!("{} runs as no shipped embedding variant", reference.name))?;
     let production_model = if shipped == crate::embedding::EmbedVariant::Jina {
         EmbeddingModel::load(&reference.model_dir(eval_dir)?)?

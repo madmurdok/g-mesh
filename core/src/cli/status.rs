@@ -50,6 +50,7 @@ use anyhow::{Context, Result};
 use crate::control::lock::{self, DaemonLock};
 use crate::daemon;
 use crate::daemon::build_stamp::{self, Vintage};
+use crate::embedding::pipeline::{resolve_model, ResolvedModel, StandIn};
 use crate::embedding::rerank::{
     OutcomeRecord, RerankModelState, RerankOutcome, RerankVariant, RERANK_MODEL_DIR_ENV,
 };
@@ -236,6 +237,10 @@ pub struct Report {
     /// the live daemon's (see [`live_progress`]).
     pub progress: Option<ProgressSnapshot>,
     pub languages: LanguagesReport,
+    /// The embedding model this shell's settings resolve for the project, as
+    /// the daemon resolves it at its start; `None` when the project's config
+    /// cannot be read.
+    pub embedding_model: Option<ResolvedModel>,
     pub rerank_model: RerankStatus,
 }
 
@@ -255,6 +260,33 @@ pub enum RerankStatus {
         unpublished: Option<RerankVariant>,
         state: RerankModelState,
     },
+}
+
+/// The embedding model for `project_root` under this shell's environment:
+/// the selection ([`crate::config::embedding::embed_model_settings`]) and
+/// its stand-in ([`resolve_model`]), without the resolution's log lines.
+fn embedding_status(project_root: &Path) -> Option<ResolvedModel> {
+    let config = crate::config::read_project_config(project_root).ok()?;
+    let settings = crate::config::embedding::embed_model_settings(&config.embedding);
+    Some(resolve_model(&settings, |_| {}))
+}
+
+/// `model`'s name, and the variant it stands in for and why.
+fn describe_embedding(model: Option<&ResolvedModel>) -> String {
+    let Some(model) = model else {
+        return "unknown (the project's config.toml cannot be read)".to_string();
+    };
+    match model.stand_in {
+        None => model.name.clone(),
+        Some(StandIn::Unpublished(selected)) => {
+            format!("{} (stand-in for {selected}: not published)", model.name)
+        }
+        Some(StandIn::NotFetched(selected)) => format!(
+            "{} (stand-in for {selected}: not fetched - run `g-mesh model fetch`, then restart the \
+             daemon (`g-mesh stop`))",
+            model.name
+        ),
+    }
 }
 
 /// The live daemon's [`OutcomeRecord`] in `state_dir`, else the on-disk check.
@@ -384,6 +416,7 @@ pub fn collect(project_root: &Path, mode: Mode) -> Result<Report> {
         front,
         progress: crate::indexing_status::read_progress(&sd),
         languages: LanguagesReport { section, installed, retries },
+        embedding_model: embedding_status(project_root),
         rerank_model: rerank_status(core, &state_dir),
         project_root: project_root.to_path_buf(),
         state_dir,
@@ -495,6 +528,7 @@ pub fn render(report: &Report) -> String {
         }
     }
     let _ = writeln!(out, "  last used:       {}", describe_last_used(report.last_used.as_ref()));
+    let _ = writeln!(out, "  embedding model: {}", describe_embedding(report.embedding_model.as_ref()));
     let _ = writeln!(out, "  rerank model:    {}", describe_rerank(&report.rerank_model));
 
     let index = &report.index;
@@ -843,7 +877,11 @@ fn describe_rerank(status: &RerankStatus) -> String {
                 }
                 _ => said,
             };
-            with_unpublished_note(line, record.unpublished, record.variant)
+            if record.unfitted {
+                with_unfitted_note(line, record.unpublished, record.variant)
+            } else {
+                with_unpublished_note(line, record.unpublished, record.variant)
+            }
         }
         RerankStatus::OnDisk { daemon_alive, variant, unpublished, state } => {
             let lead = if *daemon_alive { "not loaded yet" } else { "no daemon running" };
@@ -896,6 +934,19 @@ fn with_unpublished_note(
         (Some(asked), Some(stand_in)) => format!(
             "{line} ({asked} is not published yet, so {stand_in} stands in at its own beta; {} applies \
              to {asked} only)",
+            crate::knobs::RERANK_BETA.name
+        ),
+        _ => line,
+    }
+}
+
+/// `line`, followed by why `stand_in` is used when the asked-for variant
+/// has no beta fitted over the loaded embedding's cosines.
+fn with_unfitted_note(line: String, asked: Option<RerankVariant>, stand_in: Option<RerankVariant>) -> String {
+    match (asked, stand_in) {
+        (Some(asked), Some(stand_in)) => format!(
+            "{line} ({asked} has no blend weight fitted over the loaded embedding's cosines, so {stand_in} \
+             stands in at its own beta; set {} to measure {asked})",
             crate::knobs::RERANK_BETA.name
         ),
         _ => line,

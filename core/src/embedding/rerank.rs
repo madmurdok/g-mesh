@@ -152,16 +152,25 @@ impl RerankVariant {
     }
 
     /// Whether the variant's pins are real: its repo and commit are not
-    /// [`UNPUBLISHED`] and its beta over the default embedding variant's
-    /// cosines is not [`UNFITTED_BETA`]. An unpublished
+    /// [`UNPUBLISHED`], so `g-mesh model fetch` can add it. An unpublished
     /// variant is loaded only from [`RERANK_MODEL_DIR_ENV`] with
     /// `G_MESH_RERANK_BETA` set; otherwise its [`Self::fallback`] stands in.
+    /// Whether its beta is fitted depends on the embedding variant loaded:
+    /// [`Self::fitted_for`].
     pub fn published(self) -> bool {
         #[cfg(test)]
         if PRETEND_PUBLISHED.with(std::cell::Cell::get) {
             return true;
         }
-        self.spec().check_published().is_ok() && self.spec().betas.of(EmbedVariant::DEFAULT).is_finite()
+        self.spec().check_published().is_ok()
+    }
+
+    /// Whether the variant's beta over `embed`'s cosines is fitted (not
+    /// [`UNFITTED_BETA`]). A variant with a fallback and no fitted beta for
+    /// the loaded embedding stands in with the fallback unless
+    /// `G_MESH_RERANK_BETA` gives one.
+    pub fn fitted_for(self, embed: EmbedVariant) -> bool {
+        self.spec().betas.of(embed).is_finite()
     }
 
     /// The blend weight over `embed`'s cosines, refused while it is
@@ -637,10 +646,15 @@ pub struct OutcomeRecord {
     /// True when `variant` is the fallback for a missing default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fallback: bool,
-    /// The unpublished variant a setting asked for; `variant` is its
-    /// stand-in.
+    /// The variant a setting asked for that `variant` stands in for: one
+    /// not published, or (with `unfitted`) one with no beta fitted over the
+    /// loaded embedding's cosines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<RerankVariant>,
+    /// True when `variant` stands in because the asked-for variant's beta
+    /// over the loaded embedding's cosines is not fitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfitted: bool,
 }
 
 impl OutcomeRecord {
@@ -814,11 +828,28 @@ impl Reranker {
             let settings = (self.settings)();
             let selected = settings.variant;
             let unpublished = settings.unpublished;
-            let (outcome, variant, dir, fallback) = if settings.enabled {
+            let (outcome, variant, dir, fallback, unpublished, unfitted) = if settings.enabled {
                 let (variant, model_dir, fallback, beta_override) = settings.resolve_fallback();
+                // A beta set for `variant` keeps it; otherwise a variant with
+                // no beta fitted over the loaded embedding's cosines stands
+                // in with its fallback, from the fallback's own directory.
+                let (variant, model_dir, unpublished, unfitted) = match variant.fallback() {
+                    Some(stand_in) if beta_override.is_none() && !variant.fitted_for(self.embed) => {
+                        (stand_in, rerank_model_dir_from(None, stand_in), Some(variant), true)
+                    }
+                    _ => (variant, model_dir, unpublished, false),
+                };
                 let dir = model_dir.as_ref().ok().cloned();
                 let shown_dir = dir.as_deref().unwrap_or(Path::new("?")).display();
-                if let Some(asked) = unpublished {
+                if let (true, Some(asked)) = (unfitted, unpublished) {
+                    (self.log)(&format!(
+                        "{prefix}rerank model {asked} has no blend weight fitted over {embed} cosines -                          search_code ranks with {variant} from {shown_dir} at {variant}'s own beta; set {} \
+                         to measure {asked}",
+                        crate::knobs::RERANK_BETA.name,
+                        embed = self.embed,
+                        prefix = crate::log::role_prefix()
+                    ));
+                } else if let Some(asked) = unpublished {
                     (self.log)(&format!(
                         "{prefix}rerank model {asked} is not published yet - search_code ranks with \
                          {variant} from {shown_dir} at {variant}'s own beta",
@@ -837,10 +868,16 @@ impl Reranker {
                 let outcome = match loaded {
                     Ok((scorer, beta)) => Outcome::Loaded { scorer, beta },
                     Err(err) => {
-                        let advice = if variant.published() {
-                            "Run g-mesh model fetch to enable it."
+                        let advice = if beta_override.is_none() && !variant.fitted_for(self.embed) {
+                            format!(
+                                "Its blend weight over {} cosines is not fitted; set {} to measure it.",
+                                self.embed,
+                                crate::knobs::RERANK_BETA.name
+                            )
+                        } else if variant.published() {
+                            "Run g-mesh model fetch to enable it.".to_string()
                         } else {
-                            "It is not published yet, so g-mesh model fetch cannot add it."
+                            "It is not published yet, so g-mesh model fetch cannot add it.".to_string()
                         };
                         (self.log)(&format!(
                             "{prefix}rerank model {variant} is not available ({err:#}) - \
@@ -854,9 +891,9 @@ impl Reranker {
                         }
                     }
                 };
-                (outcome, Some(variant), dir, fallback)
+                (outcome, Some(variant), dir, fallback, unpublished, unfitted)
             } else {
-                (Outcome::Off, None, settings.model_dir.ok(), false)
+                (Outcome::Off, None, settings.model_dir.ok(), false, unpublished, false)
             };
             if let Some(path) = self.outcome_file.get() {
                 let record = OutcomeRecord {
@@ -866,6 +903,7 @@ impl Reranker {
                     variant,
                     fallback,
                     unpublished: variant.and(unpublished),
+                    unfitted,
                 };
                 let written = serde_json::to_string(&record)
                     .map_err(anyhow::Error::from)
@@ -1282,6 +1320,7 @@ mod tests {
                 variant: Some(RerankVariant::L6),
                 fallback: false,
                 unpublished: None,
+                unfitted: false,
             })
         );
         std::fs::remove_file(&path).unwrap();
@@ -1314,6 +1353,7 @@ mod tests {
                 variant: None,
                 fallback: false,
                 unpublished: None,
+                unfitted: false,
             })
         );
         std::fs::write(&path, "not json").unwrap();

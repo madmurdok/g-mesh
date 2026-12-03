@@ -26,6 +26,25 @@ sit on a different scale. The similarity floors and the rerank blend
 - **Rerank beta per (embed, rerank) pair.** The blend weight is a field of
   each rerank variant per embed variant (`RerankVariant::beta(embed)`), and
   the floors and the verdict read the loaded embed variant.
+- **Stand-in per loaded embedding.** `RerankVariant::published` checks the
+  pins only (can `model fetch` add it). Whether a rerank variant has a beta
+  is decided when the rerank loads, against the embedding variant the
+  pipeline actually loaded (a stand-in included): a variant with no fitted
+  beta there and no `G_MESH_RERANK_BETA` stands in with its fallback at the
+  fallback's beta, and the daemon's log and `g-mesh status` name the
+  unfitted beta rather than advising a fetch.
+- **A config that never chose a model follows the default.** `g-mesh init`
+  and `g-mesh config` do not write `[embedding] model` when it is the
+  default. Configs written before carry `model =
+  "jina-embeddings-v2-base-code"`, which would read as an explicit jina
+  choice once the default changes; a one-shot migration in
+  `read_project_config` removes that exact line (nothing else in the file
+  changes, written by temp file and rename) and records
+  `embedding-model-default` in `config-migrations` beside it, so a jina
+  line written later is kept. It runs in the reader because every consumer
+  (daemon start, `status`, `model`, `reindex`, `config`, `init`) reads
+  through it, and per project because each config lives in its own state
+  directory; a failure logs one line and the read goes on.
 - **Beta fit method.** Cross-encoder logits are scored by the Rust
   `CrossEncoder` the daemon runs (quint8 `l6`, `qat`) over the K=30 windows
   of the embedding run, and cached (`gm700_rust_pairs.py dump` / `import`).
@@ -58,5 +77,8 @@ sit on a different scale. The similarity floors and the rerank blend
 - A user on `jina` sees one change: the rerank blend weight 20 instead of 40.
 - Switching the model re-embeds the project in the background; search keeps
   using the vectors of the loaded variant meanwhile.
-- The eval scripts take the embedding run and `--ce l6|qat`; the
-  `rerank_eval.SHIPPED_CE` beta stays the Python reference's.
+- The eval scripts take the embedding run and `--ce l6|qat`;
+  `rerank_eval.SHIPPED_CE` mirrors the Rust betas per embed variant, and
+  `gm464_rerank_fixture.py` defaults to the jina one. The beta 40 constants
+  of the GM-463, GM-699 and GM-461 experiment scripts are their historical
+  setups and stay.

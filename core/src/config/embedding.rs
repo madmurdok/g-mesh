@@ -12,7 +12,7 @@
 //! naming no variant gives the default and one line. The embedding model is
 //! `G_MESH_EMBED_MODEL` (a variant's name or alias), else the project's
 //! `[embedding] model` (any name), else the default; an environment value
-//! naming no variant gives the default and one line.
+//! naming no variant is ignored with one line.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -37,17 +37,18 @@ pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
             None
         }
     });
-    let (name, explicit) = select_embed_model(env_lookup, config, |line| crate::log_line!("{line}"));
     EmbeddingSettings {
-        model: ModelSettings {
-            name,
-            explicit,
-            dir_override: model_dir_override(),
-            inference: inference_options(),
-        },
+        model: embed_model_settings(config),
         cache,
         rerank: rerank_settings_for(switches.rerank, file.as_ref()),
     }
+}
+
+/// The [`ModelSettings`] the daemon loads for a project configured with
+/// `config`, from the process environment.
+pub fn embed_model_settings(config: &EmbeddingConfig) -> ModelSettings {
+    let (name, explicit) = select_embed_model(env_lookup, config, |line| crate::log_line!("{line}"));
+    ModelSettings { name, explicit, dir_override: model_dir_override(), inference: inference_options() }
 }
 
 /// The embedding model name for a project configured with `config`:
@@ -55,7 +56,7 @@ pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
 /// name; else `config`'s `[embedding] model`. The flag is true when a
 /// setting chose the name: the environment, or a project naming another
 /// model than the default. An environment value naming no variant logs one
-/// line and gives the default, not explicit.
+/// line and is ignored: the project's own setting decides.
 pub(crate) fn select_embed_model(
     lookup: impl Fn(&str) -> Option<OsString>,
     config: &EmbeddingConfig,
@@ -64,21 +65,19 @@ pub(crate) fn select_embed_model(
     let env_name = crate::knobs::EMBED_MODEL.name;
     if let Some(value) = lookup(env_name).filter(|value| !value.is_empty()) {
         let value = value.to_string_lossy();
-        return match EmbedVariant::parse(&value) {
-            Some(variant) => (variant.name().to_string(), true),
-            None => {
-                let accepted: Vec<String> = EmbedVariant::ALL
-                    .iter()
-                    .map(|variant| format!("{} ({})", variant.spec().alias, variant.name()))
-                    .collect();
-                log(&format!(
-                    "g-mesh: {env_name} = {value:?} names no embedding model (accepted: {}) - using {}",
-                    accepted.join(", "),
-                    DEFAULT_MODEL_NAME
-                ));
-                (DEFAULT_MODEL_NAME.to_string(), false)
-            }
-        };
+        if let Some(variant) = EmbedVariant::parse(&value) {
+            return (variant.name().to_string(), true);
+        }
+        let accepted: Vec<String> = EmbedVariant::ALL
+            .iter()
+            .map(|variant| format!("{} ({})", variant.spec().alias, variant.name()))
+            .collect();
+        log(&format!(
+            "g-mesh: {env_name} = {value:?} names no embedding model (accepted: {}) - using the \
+             project's [embedding] model ({})",
+            accepted.join(", "),
+            config.model
+        ));
     }
     let explicit = config.model != DEFAULT_MODEL_NAME;
     (config.model.clone(), explicit)

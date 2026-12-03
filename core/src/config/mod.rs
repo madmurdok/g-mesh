@@ -44,6 +44,7 @@
 //! [`crate::embedding::EmbeddingSettings`], once per daemon or CLI run.
 
 pub mod embedding;
+mod migrate;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,7 +126,15 @@ impl Default for DaemonConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EmbeddingConfig {
+    /// Written only when it is not the default, so a config that never
+    /// chose a model follows the default when it changes; a file without
+    /// it reads as the default.
+    #[serde(skip_serializing_if = "is_default_model")]
     pub model: String,
+}
+
+fn is_default_model(model: &String) -> bool {
+    model == crate::embedding::DEFAULT_MODEL_NAME
 }
 
 impl Default for EmbeddingConfig {
@@ -236,9 +245,13 @@ pub fn global_config_path() -> Result<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Reads the project's `config.toml`, or the documented defaults if it does
-/// not exist.
+/// not exist. The file's pending one-shot migrations
+/// ([`migrate::migrate_project_config`]) run first; one that fails logs a
+/// line and the read goes on.
 pub fn read_project_config(root: &Path) -> Result<ProjectConfig> {
-    read_toml_or_default(&project_config_path(root)?)
+    let path = project_config_path(root)?;
+    migrate::migrate_project_config(&path);
+    read_toml_or_default(&path)
 }
 
 /// Writes the project's `config.toml`, creating its state directory
