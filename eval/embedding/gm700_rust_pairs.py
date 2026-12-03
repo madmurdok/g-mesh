@@ -10,6 +10,10 @@ gm463_bakeoff.py quality scores for ce-minilm-quint8.
 
 --ce picks the shipped cross-encoder (rerank_eval.SHIPPED_CE; default l6, the arms above; qat writes
 the cache of ce-l6-qat-quint8-rust). The agreement stats cover the pairs whose Python logit is cached.
+
+--st-runs picks the embedding run whose windows are scored (default: the jina run). The cache is keyed
+by (corpus, query, text hash) in one file per corpus, so another embedder's pairs are added to the same
+cache-dir and gm461/gm463 find them for that --st-runs; import with the same --st-runs as the dump.
 """
 import argparse
 import json
@@ -39,7 +43,7 @@ def arms(a):
 
 def setup(a):
     py, _ = arms(a)
-    ns = argparse.Namespace(work=a.work, eval_dir=HERE / "v2", st_runs=f"runs/{B.ST}", corpora=None)
+    ns = argparse.Namespace(work=a.work, eval_dir=HERE / "v2", st_runs=a.st_runs or f"runs/{B.ST}", corpora=None)
     st_dir, corpora_dir = B.load_setup(ns)
     cs = B.load_corpora(a.work, ns.eval_dir, st_dir, corpora_dir, K)
     B.build_model_texts(cs, a.work, py, ["ship"])
@@ -109,11 +113,13 @@ def main():
     d.add_argument("--work", type=Path, required=True)
     d.add_argument("--out", type=Path, required=True)
     d.add_argument("--ce", choices=sorted(R.SHIPPED_CE), default=R.DEFAULT_CE)
+    d.add_argument("--st-runs", default=None, help="embedding run whose K=30 windows are scored (default: the jina run)")
     i = sub.add_parser("import")
     i.add_argument("--work", type=Path, required=True)
     i.add_argument("--dir", type=Path, required=True)
     i.add_argument("--cache-dir", type=Path, required=True)
     i.add_argument("--ce", choices=sorted(R.SHIPPED_CE), default=R.DEFAULT_CE)
+    i.add_argument("--st-runs", default=None, help="the --st-runs the dump was made with")
     a = ap.parse_args()
     {"dump": dump, "import": import_}[a.mode](a)
 
