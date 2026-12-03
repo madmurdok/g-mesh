@@ -28,23 +28,31 @@ sit on a different scale. The similarity floors and the rerank blend
   the floors and the verdict read the loaded embed variant.
 - **Stand-in per loaded embedding.** `RerankVariant::published` checks the
   pins only (can `model fetch` add it). Whether a rerank variant has a beta
-  is decided when the rerank loads, against the embedding variant the
-  pipeline actually loaded (a stand-in included): a variant with no fitted
-  beta there and no `G_MESH_RERANK_BETA` stands in with its fallback at the
-  fallback's beta, and the daemon's log and `g-mesh status` name the
-  unfitted beta rather than advising a fetch.
-- **A config that never chose a model follows the default.** `g-mesh init`
-  and `g-mesh config` do not write `[embedding] model` when it is the
-  default. Configs written before carry `model =
-  "jina-embeddings-v2-base-code"`, which would read as an explicit jina
-  choice once the default changes; a one-shot migration in
+  is decided against the embedding variant the pipeline loads (a stand-in
+  included), by the settings, `g-mesh model fetch`/`status` and the rerank
+  when it loads alike, so `model fetch` fetches the variant that will
+  load: a variant with no fitted beta there and no `G_MESH_RERANK_BETA`
+  stands in with its fallback at the fallback's beta, and the daemon's log
+  and `g-mesh status` name the unfitted beta rather than advising a fetch.
+- **A config that never chose a model follows the default.**
+  `EmbeddingConfig::model` is optional: absent, the built-in default
+  applies and follows it when it changes; present, it is a choice, kept and
+  written as it is on every save, the default's own name included, and it
+  counts as explicit (`G_MESH_EMBED_MODEL` still wins over it). `g-mesh
+  init` writes no `[embedding] model`, and `g-mesh config` writes one only
+  when the user answers the prompt. Configs written before carry `model =
+  "jina-embeddings-v2-base-code"` from `init`, which would read as an
+  explicit jina choice once the default changes; a one-shot migration in
   `read_project_config` removes that exact line (nothing else in the file
-  changes, written by temp file and rename) and records
-  `embedding-model-default` in `config-migrations` beside it, so a jina
-  line written later is kept. It runs in the reader because every consumer
-  (daemon start, `status`, `model`, `reindex`, `config`, `init`) reads
-  through it, and per project because each config lives in its own state
-  directory; a failure logs one line and the read goes on.
+  changes, written by temp file and rename with the file's permissions,
+  abandoned if the file changes meanwhile; a symlinked config is left
+  alone) and records `embedding-model-default` in `config-migrations`
+  beside it, so a jina line written later is a choice and is kept; a
+  config written by `g-mesh` itself is marked as it is written. It runs
+  in the reader because every consumer (daemon start, `status`, `model`,
+  `reindex`, `config`, `init`) reads through it, and per project because
+  each config lives in its own state directory; a failure logs one line,
+  is marked so it is not retried, and the read goes on.
 - **Beta fit method.** Cross-encoder logits are scored by the Rust
   `CrossEncoder` the daemon runs (quint8 `l6`, `qat`) over the K=30 windows
   of the embedding run, and cached (`gm700_rust_pairs.py dump` / `import`).

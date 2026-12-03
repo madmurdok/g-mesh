@@ -68,6 +68,7 @@ fn settings(variant: RerankVariant, dir: &Path) -> RerankSettings {
         fallback_dir: None,
         beta_override: None,
         unpublished: None,
+        unfitted: false,
     }
 }
 

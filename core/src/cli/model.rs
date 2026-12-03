@@ -68,7 +68,8 @@ use crate::cli::ModelCommand;
 use crate::config::embedding::{rerank_model_settings, resolve_model_dir, select_embed_model};
 use crate::config::EmbeddingConfig;
 use crate::embedding::model::{
-    DEFAULT_ONNX_REMOTE_PATH, DEFAULT_ONNX_SHA256, DEFAULT_ONNX_SIZE, ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
+    DEFAULT_MODEL_NAME, DEFAULT_ONNX_REMOTE_PATH, DEFAULT_ONNX_SHA256, DEFAULT_ONNX_SIZE, ONNX_FILE_NAME,
+    TOKENIZER_FILE_NAME,
 };
 use crate::embedding::rerank::{RerankVariant, VariantSpec, L6, QAT, RERANK_MODEL_DIR_ENV};
 use crate::embedding::variant::{EmbedVariantSpec, CRE, JINA};
@@ -292,33 +293,44 @@ fn rerank_files(variant: RerankVariant) -> &'static [RemoteFile; 2] {
 
 /// The rerank variant `model` works on, its directory, the fallback
 /// variant's directory when a missing default falls back to it, and the
-/// unpublished variant asked for when `variant` stands in for it.
+/// variant asked for when `variant` stands in for it: not published, or,
+/// with `unfitted`, with no beta fitted over the embedding's cosines.
 struct RerankTarget {
     variant: RerankVariant,
     dir: PathBuf,
     fallback_dir: Option<PathBuf>,
     unpublished: Option<RerankVariant>,
+    unfitted: bool,
 }
 
 impl RerankTarget {
-    fn from_settings() -> Result<Self> {
-        let settings = rerank_model_settings();
+    /// The rerank the daemon loads over `embed`'s cosines.
+    fn from_settings(embed: EmbedVariant) -> Result<Self> {
+        let settings = rerank_model_settings(embed);
         Ok(Self {
             variant: settings.variant,
             dir: settings.model_dir?,
             fallback_dir: settings.fallback_dir,
             unpublished: settings.unpublished,
+            unfitted: settings.unfitted,
         })
     }
 
-    /// One line when `variant` stands in for an unpublished variant.
+    /// One line when `variant` stands in for another variant.
     fn note_unpublished(&self, out: &mut impl Write) -> Result<()> {
-        if let Some(asked) = self.unpublished {
-            writeln!(
+        match self.unpublished {
+            Some(asked) if self.unfitted => writeln!(
+                out,
+                "rerank model {asked} has no blend weight fitted over the embedding's cosines - using {}, \
+                 at its own beta",
+                self.variant
+            )?,
+            Some(asked) => writeln!(
                 out,
                 "rerank model {asked} is not published yet - using {}, at its own beta",
                 self.variant
-            )?;
+            )?,
+            None => {}
         }
         Ok(())
     }
@@ -329,11 +341,16 @@ pub fn run(command: &ModelCommand) -> Result<()> {
     let stdout = std::io::stdout();
     match command {
         ModelCommand::Fetch { dir, no_rerank } => {
-            let rerank = if *no_rerank { None } else { Some(RerankTarget::from_settings()?) };
+            let rerank = if *no_rerank {
+                None
+            } else {
+                Some(RerankTarget::from_settings(target_embed(dir.as_deref()))?)
+            };
             fetch(dir.as_deref(), rerank.as_ref(), &mut stdout.lock())
         }
         ModelCommand::Status { dir } => {
-            status(dir.as_deref(), Some(&RerankTarget::from_settings()?), &mut stdout.lock())
+            let rerank = RerankTarget::from_settings(target_embed(dir.as_deref()))?;
+            status(dir.as_deref(), Some(&rerank), &mut stdout.lock())
         }
     }
 }
@@ -381,20 +398,20 @@ impl ResolvedModel {
     /// `config::embedding::select_embed_model` applies it for the daemon: a
     /// value naming a variant wins; one naming none logs a line and leaves
     /// this resolution, source included, as it is.
-    fn with_env(self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+    fn with_env(self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>, log: impl FnMut(&str)) -> Self {
         let names_variant = lookup(crate::knobs::EMBED_MODEL.name)
             .filter(|value| !value.is_empty())
             .map(|value| EmbedVariant::parse(&value.to_string_lossy()).is_some());
         match names_variant {
             None => self,
             Some(true) => {
-                let config = EmbeddingConfig { model: self.name };
+                let config = EmbeddingConfig { model: Some(self.name) };
                 let (name, _) = select_embed_model(&lookup, &config, |_| {});
                 Self { name, source: ModelSource::Environment }
             }
             Some(false) => {
-                let config = EmbeddingConfig { model: self.name.clone() };
-                select_embed_model(&lookup, &config, |line| crate::log_line!("{line}"));
+                let config = EmbeddingConfig { model: Some(self.name.clone()) };
+                select_embed_model(&lookup, &config, log);
                 self
             }
         }
@@ -434,30 +451,41 @@ fn dir_named(explicit: Option<&Path>) -> bool {
 /// is process-global, and a test that changed it would race the other tests
 /// cargo runs beside it in the same process.
 fn resolved_model() -> ResolvedModel {
+    resolved_model_logging(|line| crate::log_line!("{line}"))
+}
+
+/// [`resolved_model`], its lines sent to `log`.
+fn resolved_model_logging(log: impl FnMut(&str)) -> ResolvedModel {
     let from_project = match std::env::current_dir() {
         Ok(cwd) => resolved_model_in(&cwd),
         // This command has to work from anywhere; an unreadable cwd is not a
         // reason to fail it.
-        Err(_) => {
-            ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault }
-        }
+        Err(_) => ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault },
     };
-    from_project.with_env(crate::knobs::lookup_os)
+    from_project.with_env(crate::knobs::lookup_os, log)
+}
+
+/// The embedding variant `fetch` and `status` work on for `explicit`
+/// ([`ResolvedModel::target`]), whose cosines the rerank blends once it is
+/// loaded; the default for a custom model. Resolved without log lines:
+/// [`resolved_model`] logs them.
+fn target_embed(explicit: Option<&Path>) -> EmbedVariant {
+    resolved_model_logging(|_| {})
+        .target(dir_named(explicit))
+        .map_or(EmbedVariant::DEFAULT, |(variant, _)| variant)
 }
 
 /// Reads `root`'s `[embedding] model`, falling back to the built-in default.
 ///
-/// A project with no config of its own reads as [`ModelSource::BuiltInDefault`]
-/// rather than as a configured default, because the two are the same fact and
-/// distinguishing them would put a difference in the output that means nothing
-/// to whoever reads it. An unreadable config resolves the same way for the same
-/// reason a missing one does: this command is run outside any project as a
+/// A project whose config has no `[embedding] model` line, or no config of its
+/// own, reads as [`ModelSource::BuiltInDefault`]; a line, whatever it names,
+/// reads as [`ModelSource::ProjectConfig`]. An unreadable config resolves the
+/// same way a missing one does: this command is run outside any project as a
 /// matter of course.
 fn resolved_model_in(root: &Path) -> ResolvedModel {
-    let default = EmbeddingConfig::default().model;
     match crate::config::read_project_config(root).map(|c| c.embedding.model) {
-        Ok(name) if name != default => ResolvedModel { name, source: ModelSource::ProjectConfig },
-        _ => ResolvedModel { name: default, source: ModelSource::BuiltInDefault },
+        Ok(Some(name)) => ResolvedModel { name, source: ModelSource::ProjectConfig },
+        _ => ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault },
     }
 }
 
@@ -488,7 +516,7 @@ fn fetch_refusal(explicit: Option<&Path>, model: &ResolvedModel, daemon_dir: &Pa
          reads.",
         model.name,
         model.source.describe(),
-        EmbeddingConfig::default().model,
+        DEFAULT_MODEL_NAME,
         pinned.join(", "),
         daemon_dir.display(),
     ))
@@ -716,7 +744,7 @@ fn status(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl
             out,
             "  note: `model fetch` downloads only g-mesh's default ('{}'), so it cannot fill this \
              directory - supply these weights yourself.",
-            EmbeddingConfig::default().model
+            DEFAULT_MODEL_NAME
         )?;
     }
 
@@ -1221,6 +1249,7 @@ mod tests {
             dir: dir.to_path_buf(),
             fallback_dir: None,
             unpublished: None,
+            unfitted: false,
         }
     }
 
@@ -1395,7 +1424,7 @@ mod tests {
     /// writes into has to be the one the loader reads for that same default.
     #[test]
     fn the_pinned_repo_is_the_model_the_config_defaults_to() {
-        let configured = EmbeddingConfig::default().model;
+        let configured = DEFAULT_MODEL_NAME.to_string();
         assert_eq!(MODEL_REPO, format!("jinaai/{configured}"));
     }
 
@@ -1598,7 +1627,7 @@ mod tests {
         // over the name either way - so it names the default rather than
         // implying the choice matters here.
         let default =
-            ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault };
+            ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault };
 
         let prepared = prepare_dir(Some(&dir), &default).unwrap();
 
@@ -1667,7 +1696,7 @@ mod tests {
     fn project_configured_with(name: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("failed to create a temp project");
         let mut config = crate::config::ProjectConfig::default();
-        config.embedding.model = name.to_string();
+        config.embedding.model = Some(name.to_string());
         crate::config::write_project_config(dir.path(), &config).expect("failed to write the project config");
         dir
     }
@@ -1678,18 +1707,17 @@ mod tests {
 
         let model = resolved_model_in(dir.path());
 
-        assert_eq!(model.name, EmbeddingConfig::default().model);
+        assert_eq!(model.name, DEFAULT_MODEL_NAME);
         assert_eq!(model.source, ModelSource::BuiltInDefault);
     }
 
-    /// A project that configures the default *by name* is the same fact as one
-    /// that configures nothing, and reports as such - the alternative would put
-    /// a distinction in the output that means nothing to whoever reads it.
+    /// A project that configures the default *by name* chose it: the line is
+    /// kept when the default changes, so it is reported as the config's.
     #[test]
-    fn configuring_the_default_by_name_is_not_reported_as_a_choice() {
-        let dir = project_configured_with(&EmbeddingConfig::default().model);
+    fn configuring_the_default_by_name_is_reported_as_a_choice() {
+        let dir = project_configured_with(DEFAULT_MODEL_NAME);
 
-        assert_eq!(resolved_model_in(dir.path()).source, ModelSource::BuiltInDefault);
+        assert_eq!(resolved_model_in(dir.path()).source, ModelSource::ProjectConfig);
     }
 
     #[test]
@@ -1715,7 +1743,7 @@ mod tests {
         assert_eq!(reported, crate::config::embedding::model_dir("some-other-model").unwrap());
         assert_ne!(
             reported,
-            crate::config::embedding::model_dir(&EmbeddingConfig::default().model).unwrap(),
+            crate::config::embedding::model_dir(DEFAULT_MODEL_NAME).unwrap(),
             "reporting the default's directory is exactly the bug: status inspects one directory \
              while the daemon reads another, and neither mentions the other"
         );
@@ -1726,7 +1754,7 @@ mod tests {
     #[test]
     fn fetching_the_default_is_never_refused() {
         let model =
-            ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault };
+            ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault };
 
         assert_eq!(fetch_refusal(None, &model, Path::new("/tmp/whatever")), None);
     }
@@ -1756,10 +1784,7 @@ mod tests {
         assert!(refusal.contains("some-other-model"), "{refusal}");
         assert!(refusal.contains("config.toml"), "{refusal}");
         assert!(refusal.contains(&daemon_dir.display().to_string()), "{refusal}");
-        assert!(
-            refusal.contains(&EmbeddingConfig::default().model),
-            "must say what it *can* fetch: {refusal}"
-        );
+        assert!(refusal.contains(DEFAULT_MODEL_NAME), "must say what it *can* fetch: {refusal}");
     }
 
     /// `status` and `fetch` must agree about whether this invocation can be
@@ -1774,7 +1799,7 @@ mod tests {
                 Some(Path::new("/tmp/d")),
             ),
             (
-                ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault },
+                ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault },
                 None,
             ),
         ] {

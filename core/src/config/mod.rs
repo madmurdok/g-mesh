@@ -123,24 +123,14 @@ impl Default for DaemonConfig {
 }
 
 /// `[embedding]`: which embedding model this project's semantic search uses.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EmbeddingConfig {
-    /// Written only when it is not the default, so a config that never
-    /// chose a model follows the default when it changes; a file without
-    /// it reads as the default.
-    #[serde(skip_serializing_if = "is_default_model")]
-    pub model: String,
-}
-
-fn is_default_model(model: &String) -> bool {
-    model == crate::embedding::DEFAULT_MODEL_NAME
-}
-
-impl Default for EmbeddingConfig {
-    fn default() -> Self {
-        Self { model: crate::embedding::DEFAULT_MODEL_NAME.to_string() }
-    }
+    /// `None`: no model chosen, so the built-in default applies and follows
+    /// it when it changes. `Some`: a choice, written as it is on every save,
+    /// the default's own name included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +253,10 @@ pub fn read_project_config(root: &Path) -> Result<ProjectConfig> {
 /// be the one kind of state directory `clean orphaned` could never judge.
 pub fn write_project_config(root: &Path, config: &ProjectConfig) -> Result<()> {
     StateDir::ensure(root)?;
-    write_toml(&project_config_path(root)?, config)
+    let path = project_config_path(root)?;
+    write_toml(&path, config)?;
+    migrate::mark_written(&path);
+    Ok(())
 }
 
 /// Reads the global `config.toml`, or the documented defaults if it does
@@ -316,7 +309,7 @@ mod tests {
         assert_eq!(config, ProjectConfig::default());
         assert_eq!(config.plugin.idle_timeout_minutes, 60);
         assert_eq!(config.daemon.core_idle_timeout_hours, 24);
-        assert_eq!(config.embedding.model, "jina-embeddings-v2-base-code");
+        assert_eq!(config.embedding.model, None);
     }
 
     #[test]
@@ -362,7 +355,7 @@ mod tests {
         let config = ProjectConfig {
             plugin: PluginConfig { idle_timeout_minutes: 15, memory_limit_mb: Some(4096) },
             daemon: DaemonConfig { core_idle_timeout_hours: 8 },
-            embedding: EmbeddingConfig { model: "custom-model".to_string() },
+            embedding: EmbeddingConfig { model: Some("custom-model".to_string()) },
         };
         write_toml(&path, &config).unwrap();
 
@@ -423,7 +416,7 @@ mod tests {
         // Omitted [daemon] and [embedding] tables still fall back to their
         // documented defaults.
         assert_eq!(config.daemon.core_idle_timeout_hours, 24);
-        assert_eq!(config.embedding.model, "jina-embeddings-v2-base-code");
+        assert_eq!(config.embedding.model, None);
     }
 
     #[test]

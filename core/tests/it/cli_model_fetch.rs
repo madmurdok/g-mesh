@@ -43,7 +43,7 @@ impl ConfiguredProject {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project");
         let mut project_config = ProjectConfig::default();
-        project_config.embedding.model = "some-other-model".to_string();
+        project_config.embedding.model = Some("some-other-model".to_string());
         config::write_project_config(dir.path(), &project_config)
             .expect("failed to write the project config");
         Self { dir }

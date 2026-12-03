@@ -1877,7 +1877,11 @@ fn the_live_daemons_own_outcome_is_reported() {
         CoreState::NotAccepting { pid: 4242 },
         CoreState::Wedged { pid: 4242 },
     ] {
-        assert_eq!(rerank_status(core, state.path()), RerankStatus::Daemon(expected.clone()), "{core:?}");
+        assert_eq!(
+            rerank_status(core, state.path(), EmbedVariant::DEFAULT),
+            RerankStatus::Daemon(expected.clone()),
+            "{core:?}"
+        );
     }
 }
 
@@ -1891,12 +1895,21 @@ fn a_leftover_record_falls_back_to_the_on_disk_check() {
         RerankStatus::OnDisk { daemon_alive, .. } => daemon_alive,
         other => panic!("expected the on-disk fallback, got {other:?}"),
     };
-    assert!(alive(rerank_status(CoreState::Running { pid: 7 }, state.path())), "no record yet");
+    assert!(
+        alive(rerank_status(CoreState::Running { pid: 7 }, state.path(), EmbedVariant::DEFAULT)),
+        "no record yet"
+    );
     write_outcome(state.path(), 4242, "loaded");
-    assert!(alive(rerank_status(CoreState::Running { pid: 7 }, state.path())), "another pid's record");
-    assert!(!alive(rerank_status(CoreState::NotRunning, state.path())), "no daemon");
+    assert!(
+        alive(rerank_status(CoreState::Running { pid: 7 }, state.path(), EmbedVariant::DEFAULT)),
+        "another pid's record"
+    );
+    assert!(!alive(rerank_status(CoreState::NotRunning, state.path(), EmbedVariant::DEFAULT)), "no daemon");
     std::fs::write(StateDir::at(state.path()).rerank_outcome_file(), "garbage").unwrap();
-    assert!(alive(rerank_status(CoreState::Running { pid: 4242 }, state.path())), "an unreadable record");
+    assert!(
+        alive(rerank_status(CoreState::Running { pid: 4242 }, state.path(), EmbedVariant::DEFAULT)),
+        "an unreadable record"
+    );
 }
 
 /// Each daemon outcome's wording: absent and failed are told apart, both

@@ -54,6 +54,7 @@ use crate::embedding::pipeline::{resolve_model, ResolvedModel, StandIn};
 use crate::embedding::rerank::{
     OutcomeRecord, RerankModelState, RerankOutcome, RerankVariant, RERANK_MODEL_DIR_ENV,
 };
+use crate::embedding::EmbedVariant;
 use crate::gc::last_used::{self, LastUsed};
 use crate::gc::warning;
 use crate::index_health::{index_status, language_retries, language_section, semantic_pass_lines};
@@ -252,8 +253,10 @@ pub enum RerankStatus {
     Daemon(OutcomeRecord),
     /// No outcome from a live daemon (none running, or no `search_code` call
     /// has resolved it yet): the selected variant's model on disk under this
-    /// shell's environment. `unpublished` is the unpublished variant a
-    /// setting asked for, `variant` its stand-in.
+    /// shell's environment, over the cosines of the embedding variant that
+    /// loads. `unpublished` is the variant a setting asked for, `variant`
+    /// its stand-in: the asked variant is not published, or, when it is,
+    /// has no beta fitted over that embedding's cosines.
     OnDisk {
         daemon_alive: bool,
         variant: RerankVariant,
@@ -267,7 +270,7 @@ pub enum RerankStatus {
 /// its stand-in ([`resolve_model`]), without the resolution's log lines.
 fn embedding_status(project_root: &Path) -> Option<ResolvedModel> {
     let config = crate::config::read_project_config(project_root).ok()?;
-    let settings = crate::config::embedding::embed_model_settings(&config.embedding);
+    let settings = crate::config::embedding::embed_model_settings_with(&config.embedding, |_| {});
     Some(resolve_model(&settings, |_| {}))
 }
 
@@ -289,9 +292,10 @@ fn describe_embedding(model: Option<&ResolvedModel>) -> String {
     }
 }
 
-/// The live daemon's [`OutcomeRecord`] in `state_dir`, else the on-disk check.
-/// A record whose `pid` is not the live daemon's is a leftover and ignored.
-fn rerank_status(core: CoreState, state_dir: &Path) -> RerankStatus {
+/// The live daemon's [`OutcomeRecord`] in `state_dir`, else the on-disk check
+/// over `embed`'s cosines. A record whose `pid` is not the live daemon's is a
+/// leftover and ignored.
+fn rerank_status(core: CoreState, state_dir: &Path, embed: EmbedVariant) -> RerankStatus {
     let live_pid = match core {
         CoreState::Running { pid } | CoreState::NotAccepting { pid } | CoreState::Wedged { pid } => Some(pid),
         CoreState::NotRunning => None,
@@ -301,7 +305,7 @@ fn rerank_status(core: CoreState, state_dir: &Path) -> RerankStatus {
     {
         Some(record) => RerankStatus::Daemon(record),
         None => {
-            let settings = crate::config::embedding::rerank_settings();
+            let settings = crate::config::embedding::rerank_settings(embed);
             RerankStatus::OnDisk {
                 daemon_alive: live_pid.is_some(),
                 variant: settings.variant,
@@ -402,6 +406,8 @@ pub fn collect(project_root: &Path, mode: Mode) -> Result<Report> {
     } else {
         BTreeMap::new()
     };
+    let embedding_model = embedding_status(project_root);
+    let embed = embedding_model.as_ref().and_then(|model| model.variant).unwrap_or(EmbedVariant::DEFAULT);
     Ok(Report {
         mode,
         project_id,
@@ -416,8 +422,8 @@ pub fn collect(project_root: &Path, mode: Mode) -> Result<Report> {
         front,
         progress: crate::indexing_status::read_progress(&sd),
         languages: LanguagesReport { section, installed, retries },
-        embedding_model: embedding_status(project_root),
-        rerank_model: rerank_status(core, &state_dir),
+        rerank_model: rerank_status(core, &state_dir, embed),
+        embedding_model,
         project_root: project_root.to_path_buf(),
         state_dir,
     })
@@ -900,7 +906,12 @@ fn describe_rerank(status: &RerankStatus) -> String {
                 RerankModelState::Disabled => RERANK_DISABLED.to_string(),
             };
             let line = format!("{lead}; on disk: {on_disk}; model {}", variant_words(*variant));
-            with_unpublished_note(line, *unpublished, Some(*variant))
+            // A published variant is stood in for only when its beta is unfitted.
+            if unpublished.is_some_and(RerankVariant::published) {
+                with_unfitted_note(line, *unpublished, Some(*variant))
+            } else {
+                with_unpublished_note(line, *unpublished, Some(*variant))
+            }
         }
     }
 }

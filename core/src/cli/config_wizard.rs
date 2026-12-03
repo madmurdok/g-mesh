@@ -83,7 +83,7 @@ pub fn wizard_project<R: BufRead, W: Write>(
         "  jina-embeddings-v2-base-code (default) - balanced speed and accuracy, good for most codebases"
     )?;
     writeln!(writer, "  a larger model trades slower, more memory-hungry embedding for better accuracy")?;
-    let model = prompt_string(reader, writer, "Embedding model", &existing.embedding.model)?;
+    let model = prompt_model(reader, writer, existing.embedding.model.as_deref())?;
 
     let idle_timeout_minutes = prompt_u64(
         reader,
@@ -152,22 +152,23 @@ pub fn wizard_global<R: BufRead, W: Write>(
     Ok(GlobalConfig { cleanup: CleanupConfig { enabled, idle_threshold_days }, ..existing.clone() })
 }
 
-/// Prompts once for a free-form string, returning `default` unchanged when
-/// the answer is empty (including EOF, which `read_line` reports as `Ok(0)`
-/// with the buffer left empty).
-fn prompt_string<R: BufRead, W: Write>(
+/// Prompts once for the embedding model's name, showing `existing` or the
+/// default. An answer is a choice (`Some`); an empty one (including EOF,
+/// which `read_line` reports as `Ok(0)` with the buffer left empty) keeps
+/// `existing`, so a project that chose none still has none.
+fn prompt_model<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
-    prompt: &str,
-    default: &str,
-) -> Result<String> {
-    write!(writer, "{prompt} [{default}]: ")?;
+    existing: Option<&str>,
+) -> Result<Option<String>> {
+    let shown = existing.unwrap_or(crate::embedding::DEFAULT_MODEL_NAME);
+    write!(writer, "Embedding model [{shown}]: ")?;
     writer.flush()?;
 
     let mut line = String::new();
     reader.read_line(&mut line).context("failed to read wizard input")?;
     let trimmed = line.trim();
-    Ok(if trimmed.is_empty() { default.to_string() } else { trimmed.to_string() })
+    Ok(if trimmed.is_empty() { existing.map(str::to_string) } else { Some(trimmed.to_string()) })
 }
 
 /// Prompts for a non-negative integer, re-prompting on anything that does
@@ -298,7 +299,7 @@ mod tests {
         let existing = ProjectConfig {
             plugin: PluginConfig { idle_timeout_minutes: 60, memory_limit_mb: Some(4096) },
             daemon: DaemonConfig { core_idle_timeout_hours: 24 },
-            embedding: EmbeddingConfig { model: "jina-embeddings-v2-base-code".to_string() },
+            embedding: EmbeddingConfig { model: Some("jina-embeddings-v2-base-code".to_string()) },
         };
 
         let (updated, _) = run_project_wizard(&existing, "\n\n\n");
@@ -312,7 +313,7 @@ mod tests {
 
         let (updated, _) = run_project_wizard(&existing, "custom-model\n15\n2048\n");
 
-        assert_eq!(updated.embedding.model, "custom-model");
+        assert_eq!(updated.embedding.model.as_deref(), Some("custom-model"));
         assert_eq!(updated.plugin.idle_timeout_minutes, 15);
         assert_eq!(updated.plugin.memory_limit_mb, Some(2048));
         // Not asked - carried through from the existing config untouched.
@@ -374,7 +375,7 @@ mod tests {
         // Only one line of input, then the "stdin" is closed.
         let (updated, _) = run_project_wizard(&existing, "custom-model\n");
 
-        assert_eq!(updated.embedding.model, "custom-model");
+        assert_eq!(updated.embedding.model.as_deref(), Some("custom-model"));
         assert_eq!(updated.plugin.idle_timeout_minutes, existing.plugin.idle_timeout_minutes);
         assert_eq!(updated.plugin.memory_limit_mb, existing.plugin.memory_limit_mb);
     }
@@ -425,7 +426,7 @@ mod tests {
 
         let read_back = config::read_project_config(project_root).unwrap();
         assert_eq!(read_back.plugin.memory_limit_mb, Some(256));
-        assert_eq!(read_back.embedding.model, "answered-model");
+        assert_eq!(read_back.embedding.model.as_deref(), Some("answered-model"));
         assert_eq!(read_back.plugin.idle_timeout_minutes, 7);
     }
 }

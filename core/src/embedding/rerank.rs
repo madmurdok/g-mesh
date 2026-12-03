@@ -537,9 +537,12 @@ pub struct RerankSettings {
     /// `variant` itself is loaded; a fallback or a stand-in for an
     /// unpublished variant ranks at its own beta.
     pub beta_override: Option<f64>,
-    /// The variant a setting asked for that is not published
-    /// ([`RerankVariant::published`]); `variant` is its stand-in.
+    /// The variant a setting asked for that `variant` stands in for: not
+    /// published ([`RerankVariant::published`]), or, with `unfitted`, with
+    /// no beta fitted over the loaded embedding's cosines.
     pub unpublished: Option<RerankVariant>,
+    /// `unpublished` is stood in for because its beta is unfitted.
+    pub unfitted: bool,
 }
 
 impl RerankSettings {
@@ -553,6 +556,7 @@ impl RerankSettings {
             fallback_dir: None,
             beta_override: None,
             unpublished: None,
+            unfitted: false,
         }
     }
 
@@ -716,6 +720,7 @@ impl Reranker {
                         fallback_dir: None,
                         beta_override: None,
                         unpublished: None,
+                        unfitted: false,
                     }
                 })
             }),
@@ -740,6 +745,7 @@ impl Reranker {
                 fallback_dir: None,
                 beta_override: None,
                 unpublished: None,
+                unfitted: false,
             }),
             loader: Box::new(|_, _| bail!("off")),
             outcome: OnceLock::from(Outcome::Off),
@@ -828,6 +834,7 @@ impl Reranker {
             let settings = (self.settings)();
             let selected = settings.variant;
             let unpublished = settings.unpublished;
+            let settled_unfitted = settings.unfitted;
             let (outcome, variant, dir, fallback, unpublished, unfitted) = if settings.enabled {
                 let (variant, model_dir, fallback, beta_override) = settings.resolve_fallback();
                 // A beta set for `variant` keeps it; otherwise a variant with
@@ -837,13 +844,14 @@ impl Reranker {
                     Some(stand_in) if beta_override.is_none() && !variant.fitted_for(self.embed) => {
                         (stand_in, rerank_model_dir_from(None, stand_in), Some(variant), true)
                     }
-                    _ => (variant, model_dir, unpublished, false),
+                    _ => (variant, model_dir, unpublished, settled_unfitted),
                 };
                 let dir = model_dir.as_ref().ok().cloned();
                 let shown_dir = dir.as_deref().unwrap_or(Path::new("?")).display();
                 if let (true, Some(asked)) = (unfitted, unpublished) {
                     (self.log)(&format!(
-                        "{prefix}rerank model {asked} has no blend weight fitted over {embed} cosines -                          search_code ranks with {variant} from {shown_dir} at {variant}'s own beta; set {} \
+                        "{prefix}rerank model {asked} has no blend weight fitted over {embed} cosines - \
+                         search_code ranks with {variant} from {shown_dir} at {variant}'s own beta; set {} \
                          to measure {asked}",
                         crate::knobs::RERANK_BETA.name,
                         embed = self.embed,
