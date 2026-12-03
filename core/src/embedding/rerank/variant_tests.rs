@@ -84,8 +84,8 @@ fn dir_with_sizes_of(variant: RerankVariant) -> tempfile::TempDir {
 /// The fixture's two orders tell beta 40 from beta 5 apart.
 #[test]
 fn the_fixed_scores_order_differently_at_the_two_betas() {
-    assert_eq!(L6.beta, 40.0);
-    assert_eq!(blended_order(&[1.0, 0.0], &COSINES, L6.beta).unwrap(), ORDER_AT_L6_BETA);
+    assert_eq!(L6.betas.jina, 40.0);
+    assert_eq!(blended_order(&[1.0, 0.0], &COSINES, L6.betas.jina).unwrap(), ORDER_AT_L6_BETA);
     assert_eq!(blended_order(&[1.0, 0.0], &COSINES, 5.0).unwrap(), ORDER_AT_BETA_5);
 }
 

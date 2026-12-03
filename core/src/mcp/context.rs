@@ -67,7 +67,12 @@ impl QueryCtx {
         let query = self.embedding.embed_query(&name);
         handler(
             self,
-            &SemanticRung::Embedded { name: &name, query: query.as_deref(), shapes: &self.shapes },
+            &SemanticRung::Embedded {
+                name: &name,
+                query: query.as_deref(),
+                embedding: &self.embedding,
+                shapes: &self.shapes,
+            },
             params,
         )
     }
@@ -98,8 +103,12 @@ impl QueryCtx {
         };
         tokio::task::spawn_blocking(move || {
             let query = self.embedding.embed_query(&name);
-            let semantic =
-                SemanticRung::Embedded { name: &name, query: query.as_deref(), shapes: &self.shapes };
+            let semantic = SemanticRung::Embedded {
+                name: &name,
+                query: query.as_deref(),
+                embedding: &self.embedding,
+                shapes: &self.shapes,
+            };
             handler(&self, &semantic, params)
         })
         .await

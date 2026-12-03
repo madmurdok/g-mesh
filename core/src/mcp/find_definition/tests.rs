@@ -912,7 +912,15 @@ fn a_declaration_past_the_cap_is_cut_visibly() {
 /// so these tests pin the *rung's* logic - threshold, guard, page shape -
 /// and not the model's opinions, which GMB-133 measured separately.
 fn insert_vector(conn: &Connection, node_id: &str, embedding: &[f32]) {
-    crate::storage::vectors::insert(conn, node_id, embedding, "test-model").unwrap();
+    crate::storage::vectors::insert(conn, node_id, embedding, rung_pipeline().embedding_version()).unwrap();
+}
+
+/// The pipeline the semantic rung's second pass reads its version and
+/// floors from: the default model's, never loaded.
+fn rung_pipeline() -> &'static crate::embedding::EmbeddingPipeline {
+    static DISABLED: std::sync::LazyLock<crate::embedding::EmbeddingPipeline> =
+        std::sync::LazyLock::new(crate::embedding::EmbeddingPipeline::disabled);
+    &DISABLED
 }
 
 /// A query vector identical to the stored one scores 1.0; an orthogonal
@@ -979,7 +987,8 @@ fn with_a_matching_vector_and(
     name: &str,
 ) -> ToolAnswer<DefinitionNode> {
     let query = [1.0_f32, 0.0];
-    by_name(conn, None, &SemanticRung::Embedded { name, query: Some(&query), shapes }, name, None).unwrap()
+    let rung = SemanticRung::Embedded { name, query: Some(&query), embedding: rung_pipeline(), shapes };
+    by_name(conn, None, &rung, name, None).unwrap()
 }
 
 /// A language's shapes only ever remove that language's candidates. The
@@ -1122,17 +1131,31 @@ fn the_threshold_decides_between_candidates_and_a_refusal() {
     insert_vector(&conn, "near", &[1.0, 0.0]);
 
     // Cosine 1.0 - comfortably above the fixture language's floor.
-    let accepted = super::super::search_code::search(&conn, &[1.0, 0.0], SEMANTIC_CANDIDATES, None).unwrap();
+    let accepted = super::super::search_code::search(
+        &conn,
+        &[1.0, 0.0],
+        rung_pipeline().embedding_version(),
+        SEMANTIC_CANDIDATES,
+        None,
+    )
+    .unwrap();
     assert!(
-        accepted.results[0].score >= similarity::floor("rust"),
+        accepted.results[0].score >= similarity::floor(crate::embedding::EmbedVariant::Jina, "rust"),
         "the fixture must place this above the threshold: {}",
         accepted.results[0].score
     );
 
     // Cosine 0.0 - below it, so the rung must stay silent.
-    let rejected = super::super::search_code::search(&conn, &[0.0, 1.0], SEMANTIC_CANDIDATES, None).unwrap();
+    let rejected = super::super::search_code::search(
+        &conn,
+        &[0.0, 1.0],
+        rung_pipeline().embedding_version(),
+        SEMANTIC_CANDIDATES,
+        None,
+    )
+    .unwrap();
     assert!(
-        rejected.results[0].score < similarity::floor("rust"),
+        rejected.results[0].score < similarity::floor(crate::embedding::EmbedVariant::Jina, "rust"),
         "the fixture must place this below the threshold: {}",
         rejected.results[0].score
     );

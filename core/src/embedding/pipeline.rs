@@ -64,11 +64,12 @@ use rusqlite::Connection;
 
 use crate::embedding::cache::{self, EmbeddingCache, Hash, OpenError};
 use crate::embedding::model::{
-    check_default_weights, default_model_dir_from, embedding_version, EmbeddingModel, EncoderSpec,
-    InferenceOptions, DEFAULT_MODEL_NAME, ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
+    default_model_dir_from, embedding_version, EmbeddingModel, EncoderSpec, InferenceOptions, Pooling,
+    DEFAULT_MODEL_NAME, ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
 };
 use crate::embedding::rerank::{RerankSettings, Reranker};
 use crate::embedding::text::{node_text, EmbedInput, TextRule};
+use crate::embedding::variant::EmbedVariant;
 use crate::model::Diff;
 use crate::storage::embed_row;
 use crate::storage::vectors::{self, VectorWrite};
@@ -95,7 +96,7 @@ impl Embedder for EmbeddingModel {
     }
 }
 
-type Loader = Box<dyn Fn(&Path) -> Result<Box<dyn Embedder>> + Send + Sync>;
+type Loader = Box<dyn Fn(&Path, EncoderSpec) -> Result<Box<dyn Embedder>> + Send + Sync>;
 
 /// Where the machine-wide embedding cache ([`crate::embedding::cache`])
 /// lives and how large it may grow.
@@ -115,18 +116,114 @@ impl CacheSettings {
 /// runs inference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSettings {
-    /// The configured model name (`[embedding] model`).
+    /// The selected model name: `G_MESH_EMBED_MODEL`, else `[embedding]
+    /// model`. A pinned variant's name or alias, or a custom model's name.
     pub name: String,
+    /// True when a setting chose `name` rather than the default: such a
+    /// choice never falls back to another variant while its files are
+    /// missing.
+    pub explicit: bool,
     /// The directory to load from instead of `~/.g-mesh/models/<name>`.
     pub dir_override: Option<PathBuf>,
     pub inference: InferenceOptions,
 }
 
 impl ModelSettings {
-    /// `name` in its default directory, with default inference options.
+    /// `name` in its default directory, not chosen by a setting, with
+    /// default inference options.
     pub fn new(name: &str) -> Self {
-        Self { name: name.to_string(), dir_override: None, inference: InferenceOptions::default() }
+        Self {
+            name: name.to_string(),
+            explicit: false,
+            dir_override: None,
+            inference: InferenceOptions::default(),
+        }
     }
+}
+
+/// Why a pipeline loads another variant than the one selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandIn {
+    /// The selected variant is not published, and no `G_MESH_MODEL_DIR`
+    /// names its directory.
+    Unpublished(EmbedVariant),
+    /// The selected variant is the default, chosen by no setting, its
+    /// directory lacks a file, and the fallback's holds both pinned files.
+    NotFetched(EmbedVariant),
+}
+
+/// The model a pipeline loads, resolved once from its [`ModelSettings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedModel {
+    /// The directory name under `~/.g-mesh/models/` and, for a custom model,
+    /// the first part of its `embeddingVersion`: a variant's own name, or the
+    /// configured name.
+    pub name: String,
+    /// The pinned variant loaded; `None` for a custom model.
+    pub variant: Option<EmbedVariant>,
+    /// `G_MESH_MODEL_DIR`, kept only for the variant selected and loaded.
+    pub dir_override: Option<PathBuf>,
+    pub stand_in: Option<StandIn>,
+}
+
+impl ResolvedModel {
+    fn plain(name: &str, dir_override: Option<PathBuf>) -> Self {
+        let variant = EmbedVariant::parse(name);
+        Self {
+            name: variant.map_or_else(|| name.to_string(), |variant| variant.name().to_string()),
+            variant,
+            dir_override,
+            stand_in: None,
+        }
+    }
+
+    fn standing_in(variant: EmbedVariant, stand_in: StandIn) -> Self {
+        Self {
+            name: variant.name().to_string(),
+            variant: Some(variant),
+            dir_override: None,
+            stand_in: Some(stand_in),
+        }
+    }
+}
+
+/// Which model `settings` loads, logging one line to `log` when a variant
+/// stands in for the selected one.
+///
+/// An unpublished variant stands in with its fallback unless
+/// `G_MESH_MODEL_DIR` is set (it may hold the unpublished model's only copy,
+/// so the stand-in neither reads nor advises about it). A default chosen by
+/// no setting, with no directory override, falls back while its directory
+/// lacks a file and the fallback's holds both at their pinned sizes: a
+/// stat, no digest. Any other selection loads as selected.
+pub fn resolve_model(settings: &ModelSettings, mut log: impl FnMut(&str)) -> ResolvedModel {
+    let Some(selected) = EmbedVariant::parse(&settings.name) else {
+        return ResolvedModel::plain(&settings.name, settings.dir_override.clone());
+    };
+    if let Some(fallback) = selected.fallback() {
+        if settings.dir_override.is_none() && !selected.published() {
+            log(&format!(
+                "embedding model {selected} is not published yet - using {fallback}, with its floors \
+                 and rerank blend weights"
+            ));
+            return ResolvedModel::standing_in(fallback, StandIn::Unpublished(selected));
+        }
+        if settings.dir_override.is_none() && !settings.explicit {
+            let dirs = default_model_dir_from(None, selected.name())
+                .and_then(|dir| Ok((dir, default_model_dir_from(None, fallback.name())?)));
+            if let Ok((dir, fallback_dir)) = dirs {
+                if !model_files_exist(&dir) && fallback.spec().sizes_match(&fallback_dir) {
+                    log(&format!(
+                        "embedding model {selected} is not fetched - using {fallback} from {} until \
+                         g-mesh model fetch adds it",
+                        fallback_dir.display()
+                    ));
+                    return ResolvedModel::standing_in(fallback, StandIn::NotFetched(selected));
+                }
+            }
+        }
+    }
+    ResolvedModel::plain(selected.name(), settings.dir_override.clone())
 }
 
 /// Everything [`EmbeddingPipeline::load`] needs, resolved by its caller.
@@ -184,9 +281,9 @@ pub struct EmbedStats {
 /// A lazily-resolved embedding model plus the version string stored rows are
 /// tagged with, held for as long as the daemon runs.
 ///
-/// `version` is [`embedding_version`] of `[embedding] model` - the
-/// project's *configured* choice, plus which pinned weights of it for the
-/// default model (ADR 0011). [`apply`](Self::apply) keeps
+/// `version` is [`embedding_version`] of the model actually loaded
+/// ([`resolve_model`]): a pinned variant's own tag, or a custom model's
+/// configured name (ADR 0011). [`apply`](Self::apply) keeps
 /// `meta.embedding_model` mirroring this same value on every call (see `storage::schema::set_embedding_model`), so a
 /// project's vector rows and its `meta` row always agree on which model
 /// produced them.
@@ -195,15 +292,23 @@ pub struct EmbedStats {
 /// or one batch insert, never across inference or the model's hashing and
 /// never while taking another lock.
 pub struct EmbeddingPipeline {
-    /// The configured model name.
+    /// The resolved model name ([`ResolvedModel::name`]).
     model_name: String,
     /// [`embedding_version`] of `model_name`, computed once.
     version: String,
-    /// Whether the directory must hold the default model's pinned weights
-    /// ([`check_default_weights`]) before it counts as available or loads:
-    /// true for the default model, false for any other and for a test's own
+    /// The pinned variant loaded; `None` for a custom model.
+    variant: Option<EmbedVariant>,
+    /// Set when `variant` stands in for the selected one.
+    stand_in: Option<StandIn>,
+    /// How the loader runs the encoder: `variant`'s spec, or
+    /// [`EncoderSpec::production`] for a custom model. Its pooling is part of
+    /// the cache fingerprint.
+    spec: EncoderSpec,
+    /// The variant whose pinned weights the directory must hold
+    /// ([`EmbedVariant::check_weights`]) before it counts as available or
+    /// loads: `variant`, or `None` for a custom model and for a test's own
     /// loader.
-    pinned_weights: bool,
+    pinned_weights: Option<EmbedVariant>,
     /// Passed to [`default_model_dir_from`] with `model_name`.
     model_dir: Option<PathBuf>,
     loader: Loader,
@@ -220,27 +325,42 @@ impl EmbeddingPipeline {
     /// The cache is opened at `settings.cache` when it is first needed, or
     /// never for `None`.
     pub fn load(settings: EmbeddingSettings) -> Self {
-        Self::build(settings.model, cache_slot(settings.cache), Reranker::new(settings.rerank))
+        let resolved = resolve_model(&settings.model, |line| crate::log_role!("{line}"));
+        Self::build(
+            resolved,
+            settings.model.inference,
+            cache_slot(settings.cache),
+            Reranker::new(settings.rerank),
+        )
     }
 
-    fn build(model: ModelSettings, cache: CacheSlot, reranker: Reranker) -> Self {
-        let pinned_weights = model.name == DEFAULT_MODEL_NAME;
-        let inference = model.inference;
+    fn build(
+        model: ResolvedModel,
+        inference: InferenceOptions,
+        cache: CacheSlot,
+        reranker: Reranker,
+    ) -> Self {
+        let pinned_weights = model.variant;
+        let spec = model.variant.map_or_else(EncoderSpec::production, EmbedVariant::encoder_spec);
+        let calibration = model.variant.unwrap_or(EmbedVariant::Jina);
         Self {
             version: embedding_version(&model.name),
             model_name: model.name,
+            variant: model.variant,
+            stand_in: model.stand_in,
+            spec,
             pinned_weights,
             model_dir: model.dir_override,
-            loader: Box::new(move |dir| {
-                if pinned_weights {
-                    check_default_weights(dir)?;
+            loader: Box::new(move |dir, spec| {
+                if let Some(variant) = pinned_weights {
+                    variant.check_weights(dir)?;
                 }
-                let model = EmbeddingModel::load_with_options(dir, EncoderSpec::production(), &inference)?;
+                let model = EmbeddingModel::load_with_options(dir, spec, &inference)?;
                 Ok(Box::new(model) as Box<dyn Embedder>)
             }),
             model: OnceLock::new(),
             cache: Mutex::new(cache),
-            reranker,
+            reranker: reranker.for_embed(calibration),
         }
     }
 
@@ -251,8 +371,12 @@ impl EmbeddingPipeline {
     /// [`apply`](Self::apply) is actually called, and this pre-fills that
     /// result with "no model" so a disabled pipeline never tries.
     pub fn disabled() -> Self {
-        let mut pipeline =
-            Self::build(ModelSettings::new(DEFAULT_MODEL_NAME), CacheSlot::Off, Reranker::off());
+        let mut pipeline = Self::build(
+            ResolvedModel::plain(DEFAULT_MODEL_NAME, None),
+            InferenceOptions::default(),
+            CacheSlot::Off,
+            Reranker::off(),
+        );
         pipeline.model = OnceLock::from(None);
         pipeline
     }
@@ -266,26 +390,58 @@ impl EmbeddingPipeline {
         loader: impl Fn(&Path) -> Result<Box<dyn Embedder>> + Send + Sync + 'static,
         cache: Option<CacheSettings>,
     ) -> Self {
-        let model = ModelSettings {
-            dir_override: Some(model_dir.to_path_buf()),
-            ..ModelSettings::new(DEFAULT_MODEL_NAME)
-        };
-        let mut pipeline = Self::build(model, cache_slot(cache), Reranker::off());
+        Self::with_spec_loader(model_dir, EmbedVariant::DEFAULT, move |dir, _| loader(dir), cache)
+    }
+
+    /// [`Self::with_loader`] for `variant`, whose loader also gets the
+    /// encoder spec the production loader would run.
+    #[cfg(test)]
+    pub(crate) fn with_spec_loader(
+        model_dir: &Path,
+        variant: EmbedVariant,
+        loader: impl Fn(&Path, EncoderSpec) -> Result<Box<dyn Embedder>> + Send + Sync + 'static,
+        cache: Option<CacheSettings>,
+    ) -> Self {
+        let model = ResolvedModel::plain(variant.name(), Some(model_dir.to_path_buf()));
+        let mut pipeline =
+            Self::build(model, InferenceOptions::default(), cache_slot(cache), Reranker::off());
         pipeline.loader = Box::new(loader);
-        pipeline.pinned_weights = false;
+        pipeline.pinned_weights = None;
         pipeline
     }
 
-    /// This pipeline with `reranker` in place of its own.
+    /// [`Self::build`] of `settings` as [`Self::load`] resolves them, with no
+    /// log.
+    #[cfg(test)]
+    fn build_from(settings: ModelSettings, cache: CacheSlot, reranker: Reranker) -> Self {
+        let resolved = resolve_model(&settings, |_| {});
+        Self::build(resolved, settings.inference, cache, reranker)
+    }
+
+    /// This pipeline with `reranker` in place of its own, blending at this
+    /// pipeline's embedding variant's betas.
     #[cfg(test)]
     pub(crate) fn with_reranker(mut self, reranker: Reranker) -> Self {
-        self.reranker = reranker;
+        self.reranker = reranker.for_embed(self.variant());
         self
     }
 
     /// `search_code`'s rerank.
     pub(crate) fn reranker(&self) -> &Reranker {
         &self.reranker
+    }
+
+    /// The variant whose calibrations (similarity floors, rerank blend
+    /// betas) apply to this pipeline's cosines: the variant loaded, or jina
+    /// for a custom model.
+    pub(crate) fn variant(&self) -> EmbedVariant {
+        self.variant.unwrap_or(EmbedVariant::Jina)
+    }
+
+    /// The pinned variant loaded, `None` for a custom model, and why it
+    /// stands in for the selected one when it does.
+    pub fn loaded_variant(&self) -> (Option<EmbedVariant>, Option<StandIn>) {
+        (self.variant, self.stand_in)
     }
 
     fn model_dir(&self) -> Result<PathBuf> {
@@ -299,7 +455,7 @@ impl EmbeddingPipeline {
     /// returns instantly from the cached result.
     fn model(&self) -> Option<&dyn Embedder> {
         self.model
-            .get_or_init(|| match self.model_dir().and_then(|dir| (self.loader)(&dir)) {
+            .get_or_init(|| match self.model_dir().and_then(|dir| (self.loader)(&dir, self.spec)) {
                 Ok(model) => Some(model),
                 Err(err) => {
                     crate::log_role!(
@@ -350,7 +506,7 @@ impl EmbeddingPipeline {
     /// would return `None` if called right now; `true` is not a promise it
     /// will *succeed* (the files could still be corrupt), only that there is
     /// something worth the load's cost. For the default model that includes
-    /// the size check the load itself makes first ([`check_default_weights`]),
+    /// the size check the load itself makes first ([`EmbedVariant::check_weights`]),
     /// so fp32 weights read as unavailable here too.
     pub fn is_available(&self) -> bool {
         if let Some(loaded) = self.model.get() {
@@ -371,11 +527,11 @@ impl EmbeddingPipeline {
 
     /// Whether `dir` holds model files the loader would accept: both files
     /// present and, for the default model, its pinned weights
-    /// ([`check_default_weights`]). The one gate for everything that uses the
+    /// ([`EmbedVariant::check_weights`]). The one gate for everything that uses the
     /// weights without loading them - availability and the cache's
     /// fingerprint - so neither trusts a file the load itself refuses.
     fn loadable_files(&self, dir: &Path) -> bool {
-        model_files_exist(dir) && (!self.pinned_weights || check_default_weights(dir).is_ok())
+        model_files_exist(dir) && self.pinned_weights.is_none_or(|variant| variant.check_weights(dir).is_ok())
     }
 
     /// Embeds a free-text query (`search_code`'s input) with the same model
@@ -388,7 +544,10 @@ impl EmbeddingPipeline {
     /// text.
     pub fn embed_query(&self, text: &str) -> Option<Vec<f32>> {
         let model = self.model()?;
-        match model.embed(text) {
+        let prefix = self.variant.map_or("", EmbedVariant::query_prefix);
+        let embedded =
+            if prefix.is_empty() { model.embed(text) } else { model.embed(&format!("{prefix}{text}")) };
+        match embedded {
             Ok(embedding) => Some(embedding),
             Err(err) => {
                 crate::log_role!("failed to embed search query ({err:#})");
@@ -624,7 +783,7 @@ impl EmbeddingPipeline {
                 return Ok(None);
             }
         };
-        let mut identity = identify(&cache, &dir);
+        let mut identity = identify(&cache, &dir, self.spec.pooling);
         if let Err(err) = &identity {
             if cache::is_corrupt(err) {
                 drop(cache);
@@ -636,7 +795,7 @@ impl EmbeddingPipeline {
                         return Ok(None);
                     }
                 };
-                identity = identify(&cache, &dir);
+                identity = identify(&cache, &dir, self.spec.pooling);
             }
         }
         match identity {
@@ -736,10 +895,10 @@ impl EmbeddingPipeline {
 }
 
 /// The model's fingerprint over the files in `dir`, and its row in `cache`.
-fn identify(cache: &EmbeddingCache, dir: &Path) -> Result<(Hash, i64)> {
+fn identify(cache: &EmbeddingCache, dir: &Path, pooling: Pooling) -> Result<(Hash, i64)> {
     let onnx = cache.file_sha256(&dir.join(ONNX_FILE_NAME))?;
     let tokenizer = cache.file_sha256(&dir.join(TOKENIZER_FILE_NAME))?;
-    let fingerprint = cache::fingerprint(&onnx, &tokenizer);
+    let fingerprint = cache::fingerprint(&onnx, &tokenizer, pooling);
     Ok((fingerprint, cache.model_id(&fingerprint, cache::today())?))
 }
 
@@ -1062,8 +1221,11 @@ mod tests {
             "untrimmed-text vectors carry this"
         );
 
-        let other =
-            EmbeddingPipeline::build(ModelSettings::new("some-other-model"), CacheSlot::Off, Reranker::off());
+        let other = EmbeddingPipeline::build_from(
+            ModelSettings::new("some-other-model"),
+            CacheSlot::Off,
+            Reranker::off(),
+        );
         assert_eq!(other.embedding_version(), "some-other-model+structured");
     }
 
@@ -1072,20 +1234,20 @@ mod tests {
     /// with the int8 version, and nothing would re-embed them after the
     /// weights were replaced. The pinned size is available.
     ///
-    /// *Control:* drop the `check_default_weights` call from the default
+    /// *Control:* drop the `check_weights` call from the default
     /// loader and from `is_available`: the fp32-sized directory reads as
     /// available, and its load fails on the ONNX bytes instead, without
     /// naming `g-mesh model fetch`.
     #[test]
     fn fp32_weights_are_not_loaded_for_the_default_model() {
         let fp32 = sized_model_dir(641_517_466);
-        let pipeline = EmbeddingPipeline::build(
+        let pipeline = EmbeddingPipeline::build_from(
             model_at(DEFAULT_MODEL_NAME, fp32.path()),
             CacheSlot::Off,
             Reranker::off(),
         );
         assert!(!pipeline.is_available(), "the fp32 file must not count as the default model");
-        let err = match (pipeline.loader)(fp32.path()) {
+        let err = match (pipeline.loader)(fp32.path(), pipeline.spec) {
             Ok(_) => panic!("the fp32 file must not load"),
             Err(err) => format!("{err:#}"),
         };
@@ -1093,7 +1255,7 @@ mod tests {
         assert!(err.contains("641517466 bytes"), "{err}");
 
         let int8 = sized_model_dir(crate::embedding::model::DEFAULT_ONNX_SIZE);
-        let pipeline = EmbeddingPipeline::build(
+        let pipeline = EmbeddingPipeline::build_from(
             model_at(DEFAULT_MODEL_NAME, int8.path()),
             CacheSlot::Off,
             Reranker::off(),
@@ -1101,7 +1263,7 @@ mod tests {
         assert!(pipeline.is_available(), "the pinned size is the default model");
 
         // Another model's weights are not g-mesh's to pin.
-        let pipeline = EmbeddingPipeline::build(
+        let pipeline = EmbeddingPipeline::build_from(
             model_at("some-other-model", fp32.path()),
             CacheSlot::Off,
             Reranker::off(),
@@ -1407,7 +1569,7 @@ mod tests {
     /// nothing to the default pipeline: no vector is computed, and nothing is
     /// stored under the int8 `embeddingVersion`.
     ///
-    /// Control: drop the `check_default_weights` half of `loadable_files`
+    /// Control: drop the `check_weights` half of `loadable_files`
     /// from `open_cache`'s early return (test `model_files_exist` alone) and
     /// the pinned pipeline serves all 3 cached vectors and stores them.
     #[test]
@@ -1425,7 +1587,7 @@ mod tests {
             .compute(&diff, &mut EmbedStats::default());
         assert_eq!(counters.embeds(), 3, "the cache is warm for these weights");
 
-        let pinned = EmbeddingPipeline::build(
+        let pinned = EmbeddingPipeline::build_from(
             model_at(DEFAULT_MODEL_NAME, &model_dir),
             CacheSlot::Unopened(cache_at(dir.path())),
             Reranker::off(),

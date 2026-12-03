@@ -48,7 +48,13 @@ fn fixture() -> Connection {
     read.qualified_path = Some(QualifiedPath::root("ipc").child("::", "Stream").child("::", "read"));
     upsert_node(&mut conn, read).unwrap();
     // Every test embedder answers `[1.0; DIM]`, so this scores 1.0.
-    insert(&conn, "run", &vec![1.0; EMBEDDING_DIM], "v1").unwrap();
+    insert(
+        &conn,
+        "run",
+        &vec![1.0; EMBEDDING_DIM],
+        &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+    )
+    .unwrap();
     conn
 }
 

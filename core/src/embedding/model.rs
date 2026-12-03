@@ -74,6 +74,8 @@ use serde::{Deserialize, Serialize};
 use tokenizers::tokenizer::Tokenizer;
 use tokenizers::TruncationParams;
 
+use super::variant::EmbedVariant;
+
 /// File names expected inside a model directory. Both are the names Hugging
 /// Face uses, so a directory can be populated by copying files straight out of
 /// a model repo without renaming (`onnx/model.onnx` flattened to
@@ -86,8 +88,8 @@ use tokenizers::TruncationParams;
 pub(crate) const ONNX_FILE_NAME: &str = "model.onnx";
 pub(crate) const TOKENIZER_FILE_NAME: &str = "tokenizer.json";
 
-/// The default model's weights file inside its repository at
-/// `cli::model::MODEL_REVISION`: the int8 export (ADR 0011). Written to
+/// The jina model's weights file inside its repository at its pinned
+/// revision (`variant::JINA`): the int8 export (ADR 0011). Written to
 /// [`ONNX_FILE_NAME`] in the model directory.
 pub(crate) const DEFAULT_ONNX_REMOTE_PATH: &str = "onnx/model_quantized.onnx";
 
@@ -101,14 +103,6 @@ pub(crate) const DEFAULT_ONNX_SIZE: u64 = 161_895_621;
 pub(crate) const DEFAULT_ONNX_SHA256: &str =
     "ed45870251c9f0cf656e78aab0d37a23489066df8a222bb1c8caf8a45f2cb16d";
 
-/// Which weights of the default model its vectors are tagged with, as part of
-/// [`embedding_version`]. Changed whenever the pinned weights change, so every
-/// vector the old weights made is owed a re-embed: `embedding::backfill` and
-/// `storage::language_swap` both re-embed a row whose `embeddingVersion` is
-/// not the pipeline's. Vectors from the fp32 weights carry the bare model
-/// name.
-const DEFAULT_WEIGHTS_TAG: &str = "int8";
-
 /// Which text form every model's vectors are tagged with, as part of
 /// [`embedding_version`]: `embedding::text::text_to_embed`'s. Changed
 /// whenever that function's output changes for any node, so every vector made
@@ -119,39 +113,14 @@ const DEFAULT_WEIGHTS_TAG: &str = "int8";
 pub(crate) const TEXT_FORM_TAG: &str = "structured";
 
 /// The `embeddingVersion` a pipeline configured with `model_name` stores its
-/// vectors under: the default model's name plus [`DEFAULT_WEIGHTS_TAG`], or
-/// any other model's name as configured (its weights are not g-mesh's to
-/// pin), then [`TEXT_FORM_TAG`].
+/// vectors under: a pinned variant's own tag
+/// ([`EmbedVariant::embedding_version`]), or any other model's name as
+/// configured (its weights are not g-mesh's to pin) then [`TEXT_FORM_TAG`].
 pub(crate) fn embedding_version(model_name: &str) -> String {
-    if model_name == DEFAULT_MODEL_NAME {
-        format!("{model_name}+{DEFAULT_WEIGHTS_TAG}+{TEXT_FORM_TAG}")
-    } else {
-        format!("{model_name}+{TEXT_FORM_TAG}")
+    match EmbedVariant::parse(model_name) {
+        Some(variant) => variant.embedding_version(),
+        None => format!("{model_name}+{TEXT_FORM_TAG}"),
     }
-}
-
-/// Whether `model_dir`'s weights are the default model's pinned ones, by size.
-///
-/// A stat, not a digest: the case it exists for is an fp32 `model.onnx`
-/// (641,517,466 bytes) in the default model's directory, which size alone
-/// tells apart, and the daemon asks this before every load. A missing
-/// file is not this check's business: [`EmbeddingModel::load`] reports it.
-/// Loading the old weights anyway would tag fp32 vectors with the int8
-/// [`embedding_version`], and nothing would ever re-embed them.
-pub(crate) fn check_default_weights(model_dir: &Path) -> Result<()> {
-    let path = model_dir.join(ONNX_FILE_NAME);
-    let Ok(meta) = std::fs::metadata(&path) else { return Ok(()) };
-    if meta.len() != DEFAULT_ONNX_SIZE {
-        bail!(
-            "{} is {} bytes, not the {DEFAULT_ONNX_SIZE} bytes of the pinned weights (g-mesh switched \
-             to the int8 model; this is likely the fp32 file it replaced).\n\
-             Replace it: g-mesh model fetch --dir {}",
-            path.display(),
-            meta.len(),
-            model_dir.display()
-        );
-    }
-    Ok(())
 }
 
 /// ONNX graph input/output names. BERT-style encoders exported by
@@ -212,8 +181,8 @@ pub const MAX_SEQUENCE_LENGTH: usize = 8192;
 /// is still there for a caller that deliberately wants more.
 pub const DEFAULT_MAX_SEQUENCE_LENGTH: usize = 1024;
 
-/// The embedding model a project uses unless its config names another.
-pub const DEFAULT_MODEL_NAME: &str = "jina-embeddings-v2-base-code";
+/// The embedding model a project uses unless a setting names another.
+pub const DEFAULT_MODEL_NAME: &str = EmbedVariant::DEFAULT.name();
 
 /// Overrides where [`default_model_dir_from`] looks. Exists so tests and
 /// development checkouts can point at a model directory outside the user's
@@ -709,8 +678,11 @@ impl EmbeddingModel {
             .map_err(|err| anyhow!("failed to configure tokenizer truncation: {err}"))?;
         // Some exported tokenizer.json files carry a padding config; a batch
         // of one needs none, and pooling must see only the text's own tokens.
+        let declared_pad_id = tokenizer.get_padding().map(|padding| padding.pad_id);
         tokenizer.with_padding(None);
-        let pad_id = tokenizer.token_to_id("<pad>").map_or(0, i64::from);
+        // The tokenizer's own padding token when it declares one, read before
+        // the padding is dropped above; else `<pad>`, else 0.
+        let pad_id = declared_pad_id.or_else(|| tokenizer.token_to_id("<pad>")).map_or(0, i64::from);
 
         let mut builder = Session::builder()
             .context("failed to create ONNX session builder")?

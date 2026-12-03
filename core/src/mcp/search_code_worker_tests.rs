@@ -122,7 +122,13 @@ async fn another_call_is_served_while_a_search_code_inference_is_blocked() {
         [],
     )
     .unwrap();
-    insert(&conn, "n0", &vec![1.0; EMBEDDING_DIM], "v1").unwrap();
+    insert(
+        &conn,
+        "n0",
+        &vec![1.0; EMBEDDING_DIM],
+        &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+    )
+    .unwrap();
     let store = Arc::new(IndexStore::new(conn));
 
     let indexing = IndexingStatus::structural();

@@ -65,15 +65,17 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::cli::ModelCommand;
-use crate::config::embedding::{rerank_model_settings, resolve_model_dir};
+use crate::config::embedding::{rerank_model_settings, resolve_model_dir, select_embed_model};
 use crate::config::EmbeddingConfig;
 use crate::embedding::model::{
     DEFAULT_ONNX_REMOTE_PATH, DEFAULT_ONNX_SHA256, DEFAULT_ONNX_SIZE, ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
 };
 use crate::embedding::rerank::{RerankVariant, VariantSpec, L6, QAT, RERANK_MODEL_DIR_ENV};
+use crate::embedding::variant::{EmbedVariantSpec, CRE, JINA};
+use crate::embedding::EmbedVariant;
 
-/// The Hugging Face repository the default model comes from.
-pub(crate) const MODEL_REPO: &str = "jinaai/jina-embeddings-v2-base-code";
+/// The Hugging Face repository the jina model comes from.
+pub(crate) const MODEL_REPO: &str = JINA.repo;
 
 /// Pinned, and pinned to a commit hash rather than a branch: these are the
 /// exact weights the embedding tests were verified against, and bumping this
@@ -81,7 +83,7 @@ pub(crate) const MODEL_REPO: &str = "jinaai/jina-embeddings-v2-base-code";
 /// the old one (REQUIREMENTS.md, "Инвалидация эмбеддингов при смене
 /// embedding-модели"). An immutable revision is also what makes the digests
 /// below meaningful - the bytes at this commit cannot legitimately change.
-pub(crate) const MODEL_REVISION: &str = "516f4baf13dec4ddddda8631e019b5737c8bc250";
+pub(crate) const MODEL_REVISION: &str = JINA.revision;
 
 /// Where the weights are fetched from, tried in order.
 ///
@@ -188,8 +190,8 @@ struct RemoteFile {
     sha256: &'static str,
 }
 
-/// The two files a model directory consists of, in download order: the small
-/// one last, so an interrupted run leaves the cheap file to redo.
+/// The jina model's two files, in download order: the small one last, so an
+/// interrupted run leaves the cheap file to redo.
 const FILES: [RemoteFile; 2] = [
     // The int8 export (docs/adr/0011-embedding-model-int8.md), written under
     // the loader's `model.onnx`.
@@ -212,6 +214,45 @@ const FILES: [RemoteFile; 2] = [
         sha256: "b01c78a902aa4facb2f47f95449f48e2f7bbfea5d2472ee2f6ce92323c6f86e5",
     },
 ];
+
+const _: () = assert!(
+    FILES[0].size == JINA.onnx_size && FILES[1].size == JINA.tokenizer_size,
+    "FILES must pin the jina variant's sizes"
+);
+
+/// An embedding variant's two files at its pinned revision, in the same
+/// download order as [`FILES`].
+const fn embed_files_of(spec: &'static EmbedVariantSpec) -> [RemoteFile; 2] {
+    [
+        RemoteFile {
+            repo: spec.repo,
+            revision: spec.revision,
+            flat_prefix: spec.flat_prefix,
+            remote_path: spec.onnx_remote_path,
+            local_name: ONNX_FILE_NAME,
+            size: spec.onnx_size,
+            sha256: spec.onnx_sha256,
+        },
+        RemoteFile {
+            repo: spec.repo,
+            revision: spec.revision,
+            flat_prefix: spec.flat_prefix,
+            remote_path: "tokenizer.json",
+            local_name: TOKENIZER_FILE_NAME,
+            size: spec.tokenizer_size,
+            sha256: spec.tokenizer_sha256,
+        },
+    ]
+}
+
+const CRE_FILES: [RemoteFile; 2] = embed_files_of(&CRE);
+
+fn embed_files(variant: EmbedVariant) -> &'static [RemoteFile; 2] {
+    match variant {
+        EmbedVariant::Jina => &FILES,
+        EmbedVariant::Cre => &CRE_FILES,
+    }
+}
 
 /// A rerank variant's two files (`embedding::rerank`) at its pinned
 /// revision, in the same download order as [`FILES`]. `flat_prefix` is the
@@ -316,6 +357,8 @@ enum ModelSource {
     BuiltInDefault,
     /// A project's `[embedding] model` names something else.
     ProjectConfig,
+    /// `G_MESH_EMBED_MODEL` names a pinned variant.
+    Environment,
 }
 
 impl ModelSource {
@@ -323,8 +366,47 @@ impl ModelSource {
         match self {
             Self::BuiltInDefault => "g-mesh's default",
             Self::ProjectConfig => "this project's config.toml",
+            Self::Environment => "G_MESH_EMBED_MODEL",
         }
     }
+}
+
+impl ResolvedModel {
+    /// The pinned variant the name selects; `None` for a custom model.
+    fn variant(&self) -> Option<EmbedVariant> {
+        EmbedVariant::parse(&self.name)
+    }
+
+    /// `G_MESH_EMBED_MODEL` over this project-level resolution, as
+    /// `config::embedding::select_embed_model` applies it for the daemon.
+    fn with_env(self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        if lookup(crate::knobs::EMBED_MODEL.name).is_none_or(|value| value.is_empty()) {
+            return self;
+        }
+        let config = EmbeddingConfig { model: self.name };
+        match select_embed_model(&lookup, &config, |line| crate::log_line!("{line}")) {
+            (name, true) => Self { name, source: ModelSource::Environment },
+            (name, false) => Self { name, source: ModelSource::BuiltInDefault },
+        }
+    }
+
+    /// The variant `fetch` and `status` work on, and the unpublished variant
+    /// it stands in for: an unpublished variant stands in with its fallback
+    /// unless a directory is named for it (`--dir`, `G_MESH_MODEL_DIR`),
+    /// which may hold its only copy. `None` for a custom model.
+    fn target(&self, dir_named: bool) -> Option<(EmbedVariant, Option<EmbedVariant>)> {
+        let selected = self.variant()?;
+        match selected.fallback() {
+            Some(stand_in) if !dir_named && !selected.published() => Some((stand_in, Some(selected))),
+            _ => Some((selected, None)),
+        }
+    }
+}
+
+/// Whether a directory is named for the embedding model: `--dir` or
+/// `G_MESH_MODEL_DIR`.
+fn dir_named(explicit: Option<&Path>) -> bool {
+    explicit.is_some() || crate::knobs::os_raw(&crate::knobs::MODEL_DIR).is_some()
 }
 
 /// [`resolved_model_in`] for the current directory.
@@ -342,14 +424,15 @@ impl ModelSource {
 /// is process-global, and a test that changed it would race the other tests
 /// cargo runs beside it in the same process.
 fn resolved_model() -> ResolvedModel {
-    match std::env::current_dir() {
+    let from_project = match std::env::current_dir() {
         Ok(cwd) => resolved_model_in(&cwd),
         // This command has to work from anywhere; an unreadable cwd is not a
         // reason to fail it.
         Err(_) => {
             ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault }
         }
-    }
+    };
+    from_project.with_env(crate::knobs::lookup_os)
 }
 
 /// Reads `root`'s `[embedding] model`, falling back to the built-in default.
@@ -382,12 +465,13 @@ fn resolved_model_in(root: &Path) -> ResolvedModel {
 /// honours) is a person saying where to put the default weights, not a config
 /// being ignored, so it still works.
 fn fetch_refusal(explicit: Option<&Path>, model: &ResolvedModel, daemon_dir: &Path) -> Option<String> {
-    if explicit.is_some() || model.source == ModelSource::BuiltInDefault {
+    if explicit.is_some() || model.source == ModelSource::BuiltInDefault || model.variant().is_some() {
         return None;
     }
+    let pinned: Vec<&str> = EmbedVariant::ALL.iter().map(|variant| variant.name()).collect();
     Some(format!(
         "this project is configured to use the embedding model '{}' (from {}), but `model fetch` \
-         can only download g-mesh's default, '{}'.\n\n\
+         can only download g-mesh's default, '{}', or another pinned model ({}).\n\n\
          The daemon will look for weights in:\n  {}\n\n\
          Put that model's files there yourself, or point this command somewhere explicitly with \
          `--dir`. Fetching now would download the default model into a directory the daemon never \
@@ -395,6 +479,7 @@ fn fetch_refusal(explicit: Option<&Path>, model: &ResolvedModel, daemon_dir: &Pa
         model.name,
         model.source.describe(),
         EmbeddingConfig::default().model,
+        pinned.join(", "),
         daemon_dir.display(),
     ))
 }
@@ -435,6 +520,16 @@ fn fetch(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl 
     if let Some(rerank) = rerank {
         rerank.note_unpublished(out)?;
     }
+    // A custom model fetched into a named directory gets the default's
+    // files, as it always has.
+    let (variant, unpublished) = model.target(dir_named(explicit)).unwrap_or((EmbedVariant::DEFAULT, None));
+    let model = match unpublished {
+        Some(asked) => {
+            writeln!(out, "embedding model {asked} is not published yet - using {variant}")?;
+            ResolvedModel { name: variant.name().to_string(), source: model.source }
+        }
+        None => model,
+    };
     // Before the embedding directory is created, so a refused fetch leaves
     // nothing behind there.
     if let Some(refusal) = fetch_refusal(explicit, &model, &model_dir(None, &model)?) {
@@ -445,12 +540,24 @@ fn fetch(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl 
         bail!("{refusal}");
     }
 
+    variant.spec().check_published()?;
+    let dir = model_dir(explicit, &model)?;
+    if let Some(other) = variant.other_in(&dir) {
+        bail!(
+            "{} holds embedding model {other}, not {variant}; `g-mesh model fetch` does not replace it \
+             ({other} may not be downloadable). Point --dir or {} at another directory, or select {other} \
+             with {}={other}.",
+            dir.display(),
+            crate::knobs::MODEL_DIR.name,
+            crate::knobs::EMBED_MODEL.name,
+        );
+    }
     let dir = prepare_dir(explicit, &model)?;
     writeln!(out, "model directory: {}", dir.display())?;
 
     let agent = http_agent();
     let sources = sources();
-    fetch_files(&agent, &dir, &FILES, &sources, out)?;
+    fetch_files(&agent, &dir, embed_files(variant), &sources, out)?;
     writeln!(out, "\nmodel ready in {}", dir.display())?;
 
     if let Some(rerank) = rerank {
@@ -576,9 +683,19 @@ fn prepare_dir(explicit: Option<&Path>, model: &ResolvedModel) -> Result<PathBuf
 /// variant, with the fallback the daemon uses while it is missing.
 fn status(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl Write) -> Result<()> {
     let model = resolved_model();
-    let dir = model_dir(explicit, &model)?;
+    let dir_named = dir_named(explicit);
+    let target = model.target(dir_named);
+    let shown = match target {
+        Some((variant, Some(_))) => ResolvedModel { name: variant.name().to_string(), source: model.source },
+        _ => model.clone(),
+    };
+    let dir = model_dir(explicit, &shown)?;
     writeln!(out, "model:     {} (from {})", model.name, model.source.describe())?;
-    writeln!(out, "revision:  {MODEL_REVISION}")?;
+    if let Some((variant, Some(asked))) = target {
+        writeln!(out, "  note: {asked} is not published yet - semantic search uses {variant}")?;
+    }
+    let variant = target.map(|(variant, _)| variant);
+    writeln!(out, "revision:  {}", variant.unwrap_or(EmbedVariant::DEFAULT).spec().revision)?;
     writeln!(out, "directory: {}", dir.display())?;
     // Said here, where the reader is already looking at a directory that is
     // about to be reported empty. Without it the report is accurate and
@@ -593,9 +710,21 @@ fn status(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl
         )?;
     }
 
-    let complete = report_files(&dir, &FILES, out)?;
+    let complete = report_files(&dir, embed_files(variant.unwrap_or(EmbedVariant::DEFAULT)), out)?;
+    let fallback = variant
+        .filter(|_| !dir_named && model.source == ModelSource::BuiltInDefault)
+        .and_then(EmbedVariant::fallback)
+        .and_then(|fallback| Some((fallback, resolve_model_dir(None, fallback.name()).ok()?)))
+        .filter(|(fallback, dir)| fallback.spec().sizes_match(dir));
     if complete {
         writeln!(out, "\nsemantic search can use this model.")?;
+    } else if let Some((fallback, fallback_dir)) = fallback {
+        writeln!(
+            out,
+            "\nsemantic search uses {fallback} from {} until this model is fetched; run `g-mesh model \
+             fetch` to download it.",
+            fallback_dir.display()
+        )?;
     } else {
         writeln!(out, "\nrun `g-mesh model fetch` to download it.")?;
     }

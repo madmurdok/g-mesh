@@ -9,6 +9,9 @@
 //! needed it. The file is read at most once per resolution, and not at all
 //! when both parts are switched off by the environment. The rerank variant
 //! is `G_MESH_RERANK_MODEL`, else `[rerank] model`, else the default; a value
+//! naming no variant gives the default and one line. The embedding model is
+//! `G_MESH_EMBED_MODEL` (a variant's name or alias), else the project's
+//! `[embedding] model` (any name), else the default; an environment value
 //! naming no variant gives the default and one line.
 
 use std::ffi::OsString;
@@ -18,8 +21,9 @@ use anyhow::Result;
 
 use super::{read_global_config, EmbeddingConfig, GlobalConfig};
 use crate::embedding::cache::{self, CACHE_ENV};
-use crate::embedding::model::{default_model_dir_from, InferenceOptions};
+use crate::embedding::model::{default_model_dir_from, InferenceOptions, DEFAULT_MODEL_NAME};
 use crate::embedding::rerank::{rerank_model_dir_from, RERANK_ENV, RERANK_MODEL_ENV};
+use crate::embedding::EmbedVariant;
 use crate::embedding::{CacheSettings, EmbeddingSettings, ModelSettings, RerankSettings, RerankVariant};
 
 /// Everything `EmbeddingPipeline::load` needs for a project configured with
@@ -33,15 +37,57 @@ pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
             None
         }
     });
+    let (name, explicit) = select_embed_model(env_lookup, config, |line| crate::log_line!("{line}"));
     EmbeddingSettings {
         model: ModelSettings {
-            name: config.model.clone(),
+            name,
+            explicit,
             dir_override: model_dir_override(),
             inference: inference_options(),
         },
         cache,
         rerank: rerank_settings_for(switches.rerank, file.as_ref()),
     }
+}
+
+/// The embedding model name for a project configured with `config`:
+/// `G_MESH_EMBED_MODEL` when set and not empty, as the variant's canonical
+/// name; else `config`'s `[embedding] model`. The flag is true when a
+/// setting chose the name: the environment, or a project naming another
+/// model than the default. An environment value naming no variant logs one
+/// line and gives the default, not explicit.
+pub(crate) fn select_embed_model(
+    lookup: impl Fn(&str) -> Option<OsString>,
+    config: &EmbeddingConfig,
+    mut log: impl FnMut(&str),
+) -> (String, bool) {
+    let env_name = crate::knobs::EMBED_MODEL.name;
+    if let Some(value) = lookup(env_name).filter(|value| !value.is_empty()) {
+        let value = value.to_string_lossy();
+        return match EmbedVariant::parse(&value) {
+            Some(variant) => (variant.name().to_string(), true),
+            None => {
+                let accepted: Vec<String> = EmbedVariant::ALL
+                    .iter()
+                    .map(|variant| format!("{} ({})", variant.spec().alias, variant.name()))
+                    .collect();
+                log(&format!(
+                    "g-mesh: {env_name} = {value:?} names no embedding model (accepted: {}) - using {}",
+                    accepted.join(", "),
+                    DEFAULT_MODEL_NAME
+                ));
+                (DEFAULT_MODEL_NAME.to_string(), false)
+            }
+        };
+    }
+    let explicit = config.model != DEFAULT_MODEL_NAME;
+    (config.model.clone(), explicit)
+}
+
+/// The embedding model for `g-mesh model` and `g-mesh status`, resolved as
+/// the daemon resolves it for `config`.
+pub fn embed_model_selection(config: &EmbeddingConfig) -> (String, bool) {
+    select_embed_model(env_lookup, config, |line| crate::log_line!("{line}"))
 }
 
 /// The rerank's settings alone, as `g-mesh status` reports them: the
@@ -456,7 +502,7 @@ mod tests {
         let settings = settle_rerank(true, L6, false, None, None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
         assert_eq!(settings.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-        assert_eq!(L6.beta().unwrap(), 40.0);
+        assert_eq!(L6.beta(crate::embedding::EmbedVariant::Jina).unwrap(), 40.0);
     }
 
     /// `G_MESH_RERANK_MODEL` beats `[rerank] model`, which beats the

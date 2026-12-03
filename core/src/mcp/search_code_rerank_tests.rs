@@ -72,7 +72,13 @@ pub(super) fn store_for(query: &str, rows: &[Row]) -> Arc<IndexStore> {
             ],
         )
         .unwrap();
-        insert(&conn, &row.id, &vector_at(query, row.cosine), "v1").unwrap();
+        insert(
+            &conn,
+            &row.id,
+            &vector_at(query, row.cosine),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
     }
     Arc::new(IndexStore::new(conn))
 }
@@ -653,7 +659,13 @@ fn store_for_parity(case: &ParityCase, root: &Path) -> Arc<IndexStore> {
             ],
         )
         .unwrap();
-        insert(&conn, &row.id, &vector_at(&case.query, row.cosine), "v1").unwrap();
+        insert(
+            &conn,
+            &row.id,
+            &vector_at(&case.query, row.cosine),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
         if let (Some(path), Some(span)) = (&row.file_path, &row.src_lines) {
             let lines = files.entry(path.as_str()).or_default();
             let start = usize::try_from(row.start_line).unwrap();
@@ -802,7 +814,13 @@ fn an_unreadable_file_or_span_gives_a_text_and_no_root_gives_no_body() {
             rusqlite::params![id, format!("pkg::{id}"), file_path, end_line, format!("fn {id}()")],
         )
         .unwrap();
-        insert(&conn, id, &vector_at(query, 0.9 - 0.01 * i as f64), "v1").unwrap();
+        insert(
+            &conn,
+            id,
+            &vector_at(query, 0.9 - 0.01 * i as f64),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
     }
     let store = Arc::new(IndexStore::new(conn));
 
@@ -855,7 +873,13 @@ async fn the_tool_reads_the_body_under_the_project_root() {
             rusqlite::params![id, format!("pkg::{id}"), file_path, format!("fn {id}()")],
         )
         .unwrap();
-        insert(&conn, id, &vector_at(query, 0.9 - 0.1 * i as f64), "v1").unwrap();
+        insert(
+            &conn,
+            id,
+            &vector_at(query, 0.9 - 0.1 * i as f64),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
     }
     let store = Arc::new(IndexStore::new(conn));
 
