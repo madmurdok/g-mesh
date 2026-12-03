@@ -609,3 +609,49 @@ arm = "words-shuffled"
 role = "informational"
 reference = "gm730-jina-full-int8-structured"
 text = "structured"
+
+# gm730 pins: model.onnx=184da66b82c540557127b6f2e581a7182cbaa2532ee6f4f3f6fa940c787617c1 tokenizer.json=91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854
+[[variant]]
+name = "gm737-cre-full-int8sq-structured"
+arm = "model"
+role = "quality"
+model_dir = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm730/models/gm737-cre-full-int8sq-structured@184da66b82c54055"
+pooling = "cls"
+dimension = 768
+max_tokens = 1024
+token_type_ids = false
+query_prefix = "Represent this query for searching relevant code: "
+text = "structured"
+
+[[variant]]
+name = "gm737-cre-full-int8sq-structured-words-shuffled"
+arm = "words-shuffled"
+role = "informational"
+reference = "gm737-cre-full-int8sq-structured"
+text = "structured"
+
+# gm730 pins: model.onnx=488a9eec1eb77478b2b15d409d8b34649e519e8536e8b0b013f8faa8e1a1eb99 tokenizer.json=91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854
+[[variant]]
+name = "gm737-cre-shuf-int8sq-structured"
+arm = "model"
+role = "informational"
+model_dir = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm730/models/gm737-cre-shuf-int8sq-structured@488a9eec1eb77478"
+pooling = "cls"
+dimension = 768
+max_tokens = 1024
+token_type_ids = false
+query_prefix = "Represent this query for searching relevant code: "
+text = "structured"
+
+# gm730 pins: model.onnx=35731b32fde68edc7086fe0fe68b498ba14c5a95bd432b6fb5595d7eedcd43e6 tokenizer.json=91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854
+[[variant]]
+name = "gm737-cre-full-fp32-structured"
+arm = "model"
+role = "informational"
+model_dir = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm730/models/gm737-cre-full-fp32-structured@35731b32fde68edc"
+pooling = "cls"
+dimension = 768
+max_tokens = 1024
+token_type_ids = false
+query_prefix = "Represent this query for searching relevant code: "
+text = "structured"

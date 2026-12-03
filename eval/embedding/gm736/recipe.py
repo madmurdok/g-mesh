@@ -2,6 +2,7 @@
 
     recipe.py --sweep 0.3,0.4,0.5,0.6,0.7 --weights s7   # R1: selection-sample Q-D per alpha -> sweep-s7.json
     recipe.py --export --alpha A --weights s7 [--exclude-file F]
+    recipe.py --export --plain --weights s7 [--exclude-file F]   # the int8 recipe without smoothing
                                                           # <models>/coderankembed-int8-sq-s7/{model.onnx,tokenizer.json,EXPORT.json}
     recipe.py --sensitivity --alpha A --weights s7        # R2: per-MatMul gain over R1 -> sensitivity-s7.json
     recipe.py --greedy --alpha A --weights s7             # R2: exclusion list -> exclude-s7.json
@@ -11,6 +12,8 @@
 alpha and the R2 exclusions are chosen on the selection sample only; the gate
 sample is read by --gate alone. --limit N (smoke runs) takes the first N rows of
 every sample and is recorded in each output.
+--ref-fp32-dir D: the fp32 model the int8 is compared with (selection-sample references and the
+gate's Q-D); default --fp32-dir. --fp32-dir stays the model that is calibrated and quantised.
 
 Exit status: 0 ok; 3 the gate (or R2's greedy) missed; 2 bad input.
 """
@@ -61,11 +64,13 @@ class Ctx:
     def __init__(self, a):
         self.a = a
         self.fp32 = Path(a.fp32_dir) / "model.onnx"
+        self.ref = Path(getattr(a, "ref_fp32_dir", None) or a.fp32_dir) / "model.onnx"
         self.work = Path(a.work)
         self.work.mkdir(parents=True, exist_ok=True)
         self.tok = P.tokenizer(Path(a.fp32_dir) / "tokenizer.json")
         self.suffix = f"-limit{a.limit}" if a.limit else ""
         self.fp32_sha = E.sha256(self.fp32)
+        self.ref_sha = self.fp32_sha if self.ref.resolve() == self.fp32.resolve() else E.sha256(self.ref)
         self.calib_sha = P.sha256_file(a.calib)
 
     def absmax(self):
@@ -78,17 +83,20 @@ class Ctx:
         return amax
 
     def select(self):
-        """(ids, fp32 CLS vectors) of the selection sample."""
+        """(ids, reference fp32 CLS vectors) of the selection sample."""
         _, ids = load_ids(self.a.select, self.tok, self.a.limit)
-        cache = self.work / f"fp32-select-{self.fp32_sha[:16]}-{P.sha256_file(self.a.select)[:16]}{self.suffix}.npy"
+        cache = self.work / f"fp32-select-{self.ref_sha[:16]}-{P.sha256_file(self.a.select)[:16]}{self.suffix}.npy"
         if cache.exists():
             return ids, np.load(cache)
-        ref = np.asarray(P.cls_vectors(P.session(self.fp32), ids))
+        ref = np.asarray(P.cls_vectors(P.session(self.ref), ids))
         np.save(cache, ref)
         return ids, ref
 
     def common(self):
-        return {"limit": self.a.limit, "calib_sample_sha256": self.calib_sha, "fp32_model_onnx_sha256": self.fp32_sha}
+        out = {"limit": self.a.limit, "calib_sample_sha256": self.calib_sha, "fp32_model_onnx_sha256": self.fp32_sha}
+        if self.ref_sha != self.fp32_sha:
+            out["ref_fp32_model_onnx_sha256"] = self.ref_sha
+        return out
 
 
 def qd(int8_path, ids, ref):
@@ -124,17 +132,21 @@ def cmd_sweep(c, alphas, weights):
 
 
 def cmd_export(c, alpha, weights, exclude):
-    amax = c.absmax()
+    """alpha None: the plain int8 recipe of `weights` (no smoothing, no calibration)."""
     d = model_dir(c.a.models, weights)
     d.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(c.a.fp32_dir) / "tokenizer.json", d / "tokenizer.json")
     q = d / "model.onnx"
-    rec = S.smoothed_int8(c.fp32, q, alpha, amax, weights, exclude)
+    if alpha is None:
+        S.quantize(c.fp32, q, weights, list(exclude))
+        rec = {"alpha": None, "weights": weights, "smoothing_sha256": None, "mul_nodes": 0, "excluded": list(exclude)}
+    else:
+        rec = S.smoothed_int8(c.fp32, q, alpha, c.absmax(), weights, exclude)
     record = {
         **json.loads((Path(c.a.fp32_dir) / "EXPORT.json").read_text()),
         **c.common(),
         "precision": "int8",
-        "recipe": "smooth+dynamic",
+        "recipe": "dynamic" if alpha is None else "smooth+dynamic",
         **rec,
         "quantize": {"function": "onnxruntime.quantization.quantize_dynamic", **S.WEIGHT_RECIPES[weights]},
         "versions": E.versions(),
@@ -219,7 +231,7 @@ def cmd_gate(c, weights):
         print(f"{d}/model.onnx is not the file EXPORT.json records", file=sys.stderr)
         return 2
     sample, ids = load_ids(c.a.gate_sample, c.tok, c.a.limit)
-    ref = P.cls_vectors(P.session(c.fp32), ids)
+    ref = P.cls_vectors(P.session(c.ref), ids)
     report = {
         "limit": c.a.limit,
         "n": len(sample),
@@ -246,8 +258,10 @@ def main(argv=None):
     m.add_argument("--gate", action="store_true")
     ap.add_argument("--weights", choices=sorted(S.WEIGHT_RECIPES), required=True)
     ap.add_argument("--alpha", type=float)
+    ap.add_argument("--plain", action="store_true", help="--export only: no smoothing (--alpha not taken)")
     ap.add_argument("--exclude-file", type=Path, help="JSON list of MatMul node names kept fp32 (R2)")
     ap.add_argument("--fp32-dir", type=Path, default=FP32_DIR)
+    ap.add_argument("--ref-fp32-dir", type=Path, help="the fp32 the int8 is compared with (default --fp32-dir)")
     ap.add_argument("--models", type=Path, default=DATA / "models")
     ap.add_argument("--work", type=Path, default=DATA / "work")
     ap.add_argument("--calib", type=Path, default=CALIB)
@@ -257,7 +271,9 @@ def main(argv=None):
     ap.add_argument("--jina-int8", type=Path, default=P.WORK / "models" / "jina-v2-base-code-int8")
     ap.add_argument("--limit", type=int, help="smoke runs only: the first N rows of each sample")
     a = ap.parse_args(argv)
-    if (a.export or a.sensitivity or a.greedy) and a.alpha is None:
+    if a.plain and (not a.export or a.alpha is not None):
+        ap.error("--plain goes with --export and without --alpha")
+    if (a.export and not a.plain or a.sensitivity or a.greedy) and a.alpha is None:
         ap.error("--alpha is required")
     c = Ctx(a)
     if a.sweep:

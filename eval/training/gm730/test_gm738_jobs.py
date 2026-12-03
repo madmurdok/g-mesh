@@ -76,12 +76,12 @@ class Ledger(Case):
         problems, info = B.check(self.job("gm738-jabs-final", minutes=0), self.runs, 0.0,
                                  dict(CFG, root_volume_gb=0), now=datetime.datetime(2026, 11, 20))
         self.assertEqual(info["worstUsd"], 0.0)
-        self.assertEqual([r["pass"] for r in info["rules"]], [False, False])
+        self.assertEqual([r["pass"] for r in info["rules"]][:2], [False, False])  # the ledger rules; the month rules follow
         self.assertTrue(any("$9.00" in p for p in problems))
         self.spend("gm738-jabs-grid-2", -0.01)
         problems, info = B.check(self.job("gm738-jabs-final", minutes=0), self.runs, 0.0,
                                  dict(CFG, root_volume_gb=0), now=datetime.datetime(2026, 11, 20))
-        self.assertEqual([r["pass"] for r in info["rules"]], [False, True])
+        self.assertEqual([r["pass"] for r in info["rules"]][:2], [False, True])  # the ledger rules; the month rules follow
 
     def test_main_exits_refused_at_the_cap(self):
         self.spend("gm738-jabs-grid-1", 7.00)

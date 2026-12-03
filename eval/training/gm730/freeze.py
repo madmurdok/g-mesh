@@ -16,7 +16,11 @@ result.json, as the trainers write it at the end of a grid step:
      "gain": {"mrr", "lower", "upper"}}   (best - base, paired over dev queries, clustered by target)
 
 S4 gates: rr: gain.lower > 0; jina: best.mrr - base.mrr >= 0.034 (the
-adapter's dev gain); gte: best.mrr >= 0.41.
+adapter's dev gain); gte: best.mrr >= 0.41; cre: best.mrr >= 0.5448 (J's dev
+MRR on the same dev set and batches, docs/design/GM-737-cre-finetune.md
+section 4). Route cre also records S1: every config's epoch-0 dev MRR
+(`base.mrr`) within 0.003 of the laptop C-0 value given by --base-mrr; a
+failure stops the route like S4.
 
 Route jabs (docs/design/GM-738-absent-negatives.md, sections 2.4 and 3) reads
 each config's train.json history too: among all (config, epoch >= 1) with dev
@@ -28,7 +32,8 @@ target (10,000 resamples, seed 738): upper < 0 and point <= -0.05. The frozen
 args carry --mrr-ref (abs-l0's best dev MRR) so the final run picks its epoch
 online by the same band.
 
-usage: freeze.py --route rr|jina|gte|jabs --run <pulled run dir> [--final final_configs.json] [--no-teacher]
+usage: freeze.py --route rr|jina|gte|jabs|cre --run <pulled run dir> [--final final_configs.json] [--no-teacher]
+                 [--base-mrr C0]   (route cre: required)
 """
 
 import argparse
@@ -48,6 +53,8 @@ J_EPOCH1_MRR, J_REPLICA_TOL = 0.5448, 0.003
 MRR_BAND = 0.010
 ABSENT_GATE_POINT = -0.05
 ABSENT_RESAMPLES = 10_000
+CRE_DEV_FLOOR = J_EPOCH1_MRR
+CRE_BASE_TOL = 0.003
 
 
 def sha256_file(p):
@@ -77,12 +84,28 @@ def s4(route, r):
     if route == "jina":
         v = float(r["best"]["mrr"]) - float(r["base"]["mrr"])
         return {"pass": v >= ADAPTER_DEV_GAIN, "rule": f"dev MRR gain over epoch 0 >= {ADAPTER_DEV_GAIN}", "value": v}
+    if route == "cre":
+        v = float(r["best"]["mrr"])
+        return {"pass": v >= CRE_DEV_FLOOR, "rule": f"dev MRR >= {CRE_DEV_FLOOR} (J's)", "value": v}
     v = float(r["best"]["mrr"])
     return {"pass": v >= GTE_DEV_FLOOR, "rule": f"dev MRR >= {GTE_DEV_FLOOR}", "value": v}
 
 
-def select(route, run_dir, teacher=True):
-    """The final_configs.json entry of `route` from a pulled grid run."""
+def s1_cre(runs, base_mrr):
+    """{pass, rule, value} of route cre's S1: the largest |epoch-0 dev MRR - C-0| over the grid's
+    configs within CRE_BASE_TOL."""
+    devs = {r["name"]: float(r["result"]["base"]["mrr"]) - float(base_mrr) for r in runs}
+    worst = max(devs.values(), key=abs)
+    return {"pass": abs(worst) <= CRE_BASE_TOL + 1e-12,
+            "rule": f"epoch-0 dev MRR of every config within C-0 {base_mrr} +- {CRE_BASE_TOL}", "value": worst,
+            "byConfig": devs}
+
+
+def select(route, run_dir, teacher=True, base_mrr=None):
+    """The final_configs.json entry of `route` from a pulled grid run; route cre needs
+    `base_mrr` (C-0) for its S1."""
+    if route == "cre" and base_mrr is None:
+        raise SystemExit("route cre needs --base-mrr (the laptop C-0 dev MRR) for S1")
     grid = dict(MJ.grid(route, teacher))
     runs = collect(run_dir)
     names = {r["name"] for r in runs}
@@ -94,9 +117,12 @@ def select(route, run_dir, teacher=True):
             raise SystemExit(f"{r['path']}: args {r['result']['args']} differ from the grid's {grid[r['name']]}")
     b = best(runs)
     res = b["result"]
-    return {"name": b["name"], "args": grid[b["name"]], "best": res["best"], "base": res["base"], "gain": res["gain"],
-            "run": str(run_dir), "resultSha256": b["sha256"], "teacher": teacher, "s4": s4(route, res),
-            "grid": [{"name": r["name"], "mrr": r["mrr"]} for r in sorted(runs, key=lambda r: r["name"])]}
+    entry = {"name": b["name"], "args": grid[b["name"]], "best": res["best"], "base": res["base"], "gain": res["gain"],
+             "run": str(run_dir), "resultSha256": b["sha256"], "teacher": teacher, "s4": s4(route, res),
+             "grid": [{"name": r["name"], "mrr": r["mrr"]} for r in sorted(runs, key=lambda r: r["name"])]}
+    if route == "cre":
+        entry["s1"] = s1_cre(runs, base_mrr)
+    return entry
 
 
 def jabs_candidates(hist, ref, band=MRR_BAND):
@@ -148,13 +174,13 @@ def select_jabs(run_dir, resamples=ABSENT_RESAMPLES):
                      for n in sorted(hist) for x in hist[n]["history"]]}
 
 
-def freeze(route, run_dir, final_path, teacher=True):
+def freeze(route, run_dir, final_path, teacher=True, base_mrr=None):
     """Add the route to final_configs.json; returns (entry, file sha256)."""
     final_path = Path(final_path)
     fc = json.loads(final_path.read_text()) if final_path.exists() else {}
     if route in fc:
         raise SystemExit(f"{final_path}: route {route} is already frozen ({fc[route]['name']}); it is never replaced")
-    fc[route] = select_jabs(run_dir) if route == "jabs" else select(route, run_dir, teacher)
+    fc[route] = select_jabs(run_dir) if route == "jabs" else select(route, run_dir, teacher, base_mrr)
     tmp = final_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(fc, indent=1, sort_keys=True) + "\n")
     tmp.replace(final_path)
@@ -169,8 +195,9 @@ def main(argv=None):
     ap.add_argument("--run", required=True, type=Path, help="pulled grid run dir (holds out/<config>/result.json)")
     ap.add_argument("--final", type=Path, default=Path("final_configs.json"))
     ap.add_argument("--no-teacher", action="store_true")
+    ap.add_argument("--base-mrr", type=float, help="route cre: the laptop C-0 dev MRR of the unmodified model (S1)")
     a = ap.parse_args(argv)
-    entry, sha = freeze(a.route, a.run, a.final, not a.no_teacher)
+    entry, sha = freeze(a.route, a.run, a.final, not a.no_teacher, a.base_mrr)
     print(f"{a.route}: winner {entry['name']} dev MRR {entry['best']['mrr']:.4f}; S4 {entry['s4']['rule']}: "
           f"{entry['s4']['value']:.4f} -> {'pass' if entry['s4']['pass'] else 'STOP'}")
     if "s1" in entry:
