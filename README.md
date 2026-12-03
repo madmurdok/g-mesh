@@ -266,6 +266,12 @@ model fetch` again after upgrading** (then restart the daemon with `g-mesh
 stop`): releases before it did not download the rerank model, and an upgrade
 does not fetch it for you.
 
+`G_MESH_EMBED_MODEL` (or `[embedding] model`) selects the embedding model:
+`jina` (the default) or `cre`, a code-search fine-tune of CodeRankEmbed
+([ADR 0045](docs/adr/0045-embedding-model-variant.md)). `cre` is not published
+yet, so selecting it keeps `jina`; each model has its own floors and rerank
+blend weight, and an index is re-embedded when the model changes.
+
 **If you are comparing two indexes, point `G_MESH_MODEL_DIR` at an empty
 directory in both arms.** Embedding generation, not indexing, dominates a
 re-index: measured on go-gin (GM-372), 142.9s with the weights present against

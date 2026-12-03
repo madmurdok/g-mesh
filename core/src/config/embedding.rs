@@ -490,7 +490,7 @@ mod tests {
     }
 
     /// With no setting the rerank is today's: `l6` from
-    /// `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` at beta 40, no fallback, no
+    /// `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` at beta 20, no fallback, no
     /// stand-in note.
     ///
     /// *Control:* `RerankVariant::DEFAULT = Self::Qat` -> the default
@@ -502,7 +502,7 @@ mod tests {
         let settings = settle_rerank(true, L6, false, None, None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
         assert_eq!(settings.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-        assert_eq!(L6.beta(crate::embedding::EmbedVariant::Jina).unwrap(), 40.0);
+        assert_eq!(L6.beta(crate::embedding::EmbedVariant::Jina).unwrap(), 20.0);
     }
 
     /// `G_MESH_RERANK_MODEL` beats `[rerank] model`, which beats the

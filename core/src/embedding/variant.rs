@@ -21,7 +21,6 @@ use super::model::{
     EncoderSpec, Pooling, DEFAULT_MAX_SEQUENCE_LENGTH, DEFAULT_ONNX_REMOTE_PATH, DEFAULT_ONNX_SHA256,
     DEFAULT_ONNX_SIZE, EMBEDDING_DIM, ONNX_FILE_NAME, TEXT_FORM_TAG, TOKENIZER_FILE_NAME,
 };
-use super::rerank::UNFITTED_BETA;
 
 /// One pinned embedding model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,23 +137,17 @@ impl Floors {
     }
 }
 
-// CRE calibrations: placeholders, fitted by GM-759 measure. Every value below
-// is replaced by the measured one before `cre` is published; until then `cre`
-// loads only from `G_MESH_MODEL_DIR` (measurement), so no user ranks by them.
-
-/// CRE's name-query similarity floors on the structured text (fitted by
-/// GM-759 measure). CRE's cosines run lower than jina's, so these sit below
-/// jina's table.
+/// CRE's name-query similarity floors on the structured text. CRE's cosines
+/// run lower than jina's, so these sit below jina's table.
 pub(crate) const CRE_FLOORS: Floors =
-    Floors { go: 0.38, python: 0.41, rust: 0.42, typescript: 0.39, default: 0.38 };
+    Floors { go: 0.38, python: 0.5, rust: 0.44, typescript: 0.48, default: 0.38 };
 
 /// The cosine's weight in the rerank blend `logit + beta * cosine` for `l6`
-/// over CRE's cosines (fitted by GM-759 measure).
-pub(crate) const CRE_L6_BETA: f64 = 20.0;
+/// over CRE's cosines.
+pub(crate) const CRE_L6_BETA: f64 = 40.0;
 
-/// The same weight for `qat` over CRE's cosines (fitted by GM-759 measure);
-/// [`UNFITTED_BETA`] refuses the blend until then.
-pub(crate) const CRE_QAT_BETA: f64 = UNFITTED_BETA;
+/// The same weight for `qat` over CRE's cosines.
+pub(crate) const CRE_QAT_BETA: f64 = 10.0;
 
 impl EmbedVariant {
     /// The variant a project uses when no setting names one. `jina` while

@@ -117,7 +117,7 @@ pub(crate) const L6: VariantSpec = VariantSpec {
     onnx_sha256: "c80a8b34256ea453093d612e3ac48d3d965a0c0a48c7906709af8b8e28461bf9",
     tokenizer_size: 711_396,
     tokenizer_sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
-    betas: Betas { jina: 40.0, cre: CRE_L6_BETA },
+    betas: Betas { jina: 20.0, cre: CRE_L6_BETA },
 };
 
 impl RerankVariant {
@@ -932,6 +932,9 @@ mod tests {
     const FIXTURE_VARIANT: RerankVariant = RerankVariant::L6;
     const L6_BETA: f64 = L6.betas.jina;
 
+    /// The weight the tie tests' exact arithmetic is written for.
+    const TIE_BETA: f64 = 40.0;
+
     #[derive(serde::Deserialize)]
     struct Fixture {
         k: usize,
@@ -1022,7 +1025,7 @@ mod tests {
     fn ties_keep_the_embedding_order() {
         // 0 + 40 * 0.5 == 10 + 40 * 0.25 == 20 exactly.
         let order =
-            blended_order(&[0.0, 10.0, 0.0, 10.0, -1.0], &[0.5, 0.25, 0.5, 0.25, 0.75], L6_BETA).unwrap();
+            blended_order(&[0.0, 10.0, 0.0, 10.0, -1.0], &[0.5, 0.25, 0.5, 0.25, 0.75], TIE_BETA).unwrap();
         assert_eq!(order, vec![4, 0, 1, 2, 3]);
     }
 
@@ -1040,7 +1043,7 @@ mod tests {
         // Three exact blend levels: 20, 30, 40 (logit 10k + 40 * 0.5).
         let logits: Vec<f32> = (0..WINDOW).map(|i| (i % 3) as f32 * 10.0).collect();
         let cosines = vec![0.5; WINDOW];
-        let order = blended_order(&logits, &cosines, L6_BETA).unwrap();
+        let order = blended_order(&logits, &cosines, TIE_BETA).unwrap();
         let expected: Vec<usize> =
             [2, 1, 0].iter().flat_map(|&level| (0..WINDOW).filter(move |i| i % 3 == level)).collect();
         assert_eq!(order, expected);

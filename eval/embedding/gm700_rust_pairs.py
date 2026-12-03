@@ -92,15 +92,18 @@ def import_(a):
         r, p = np.array([x[0] for x in rows]), np.array([x[1] for x in rows])
         n = min(10, len(rows))
         agree.append(set(np.argsort(-r, kind="stable")[:n]) == set(np.argsort(-p, kind="stable")[:n]))
-    d = np.array(d)
-    stats = {"pairs": len(d), "queries": len(per_q), "mean_abs_d": float(d.mean()), "max_abs_d": float(d.max()),
-             "p99_abs_d": float(np.quantile(d, 0.99)), "pairs_differing": int((d > 0).sum()),
-             "pairs_differing_gt_1e-3": int((d > 1e-3).sum()),
-             "top10_set_agreement": float(np.mean(agree)), "top10_set_differs_queries": int(len(agree) - sum(agree))}
-    (a.dir / "agreement.json").write_text(json.dumps(stats, indent=1))
-    print(json.dumps(stats))
-    if stats["pairs_differing"] == 0:
-        sys.exit("STOP: control failed, the Rust variant equals the Python quint8 on every pair")
+    if len(d):
+        d = np.array(d)
+        stats = {"pairs": len(d), "queries": len(per_q), "mean_abs_d": float(d.mean()), "max_abs_d": float(d.max()),
+                 "p99_abs_d": float(np.quantile(d, 0.99)), "pairs_differing": int((d > 0).sum()),
+                 "pairs_differing_gt_1e-3": int((d > 1e-3).sum()),
+                 "top10_set_agreement": float(np.mean(agree)), "top10_set_differs_queries": int(len(agree) - sum(agree))}
+        (a.dir / "agreement.json").write_text(json.dumps(stats, indent=1))
+        print(json.dumps(stats))
+        if stats["pairs_differing"] == 0:
+            sys.exit("STOP: control failed, the Rust variant equals the Python quint8 on every pair")
+    else:
+        print("no pair has a cached Python logit: agreement stats skipped")
     for c in cs:
         rs.save(c)
     print("cache written", [str(rs.file(c)) for c in cs][:1])

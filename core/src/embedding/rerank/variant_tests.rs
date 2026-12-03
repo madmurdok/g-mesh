@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
-/// Logits `[1, 0]` for any two texts: with cosines [`COSINES`], beta 40
+/// Logits `[1, 0]` for any two texts: with cosines [`COSINES`], beta 20
 /// orders `[1, 0]` and beta 5 orders `[0, 1]`.
 struct Fixed;
 
@@ -81,10 +81,10 @@ fn dir_with_sizes_of(variant: RerankVariant) -> tempfile::TempDir {
     dir
 }
 
-/// The fixture's two orders tell beta 40 from beta 5 apart.
+/// The fixture's two orders tell beta 20 from beta 5 apart.
 #[test]
 fn the_fixed_scores_order_differently_at_the_two_betas() {
-    assert_eq!(L6.betas.jina, 40.0);
+    assert_eq!(L6.betas.jina, 20.0);
     assert_eq!(blended_order(&[1.0, 0.0], &COSINES, L6.betas.jina).unwrap(), ORDER_AT_L6_BETA);
     assert_eq!(blended_order(&[1.0, 0.0], &COSINES, 5.0).unwrap(), ORDER_AT_BETA_5);
 }
