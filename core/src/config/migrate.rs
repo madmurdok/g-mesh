@@ -210,3 +210,206 @@ fn write_and_check(path: &Path, tmp: &Path, contents: &str, expected: Option<&st
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A config as `g-mesh init` wrote it before, with a comment and a
+    /// table after the model line.
+    const INIT_WRITTEN: &str = "# my project\n[plugin]\nidleTimeoutMinutes = 60\n\n[embedding]\nmodel = \
+                                \"jina-embeddings-v2-base-code\"\n\n[daemon]\ncoreIdleTimeoutHours = 24\n";
+
+    /// [`INIT_WRITTEN`] without its model line.
+    const MIGRATED: &str =
+        "# my project\n[plugin]\nidleTimeoutMinutes = 60\n\n[embedding]\n\n[daemon]\ncoreIdleTimeoutHours = 24\n";
+
+    /// A project state directory holding `config.toml` with `text`.
+    fn config_with(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    fn marked(config_path: &Path) -> bool {
+        fs::read_to_string(marker_path(config_path))
+            .is_ok_and(|text| text.lines().any(|line| line == EMBEDDING_MODEL_DEFAULT))
+    }
+
+    /// No temporary file of the atomic write is left beside the config.
+    fn assert_no_temp_files(dir: &Path) {
+        let left: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Exactly the line `init` wrote goes; every other byte stays, CRLF and
+    /// a missing final newline included.
+    #[test]
+    fn exactly_the_init_written_line_is_removed() {
+        assert_eq!(drop_old_default_model(INIT_WRITTEN).unwrap().as_deref(), Some(MIGRATED));
+        assert_eq!(
+            drop_old_default_model(&INIT_WRITTEN.replace('\n', "\r\n")).unwrap(),
+            Some(MIGRATED.replace('\n', "\r\n"))
+        );
+        assert_eq!(
+            drop_old_default_model("[embedding]\nmodel = \"jina-embeddings-v2-base-code\"")
+                .unwrap()
+                .as_deref(),
+            Some("[embedding]\n")
+        );
+        assert_eq!(
+            drop_old_default_model("[embedding]\n  model = \"jina-embeddings-v2-base-code\"  \n[x]\n")
+                .unwrap()
+                .as_deref(),
+            Some("[embedding]\n[x]\n")
+        );
+    }
+
+    /// The same line in another table is not the init-written one, and is
+    /// kept beside the removed one.
+    ///
+    /// *Control:* drop the `table == "[embedding]"` condition in
+    /// `drop_old_default_model` -> both lines match and nothing is removed.
+    #[test]
+    fn the_same_line_in_another_table_is_kept() {
+        let text = "[x]\nmodel = \"jina-embeddings-v2-base-code\"\n\n[embedding]\nmodel = \
+                    \"jina-embeddings-v2-base-code\"\n";
+        assert_eq!(
+            drop_old_default_model(text).unwrap().as_deref(),
+            Some("[x]\nmodel = \"jina-embeddings-v2-base-code\"\n\n[embedding]\n")
+        );
+    }
+
+    /// Every other form of a model setting is a choice, or not the line
+    /// `init` wrote, and is left alone.
+    #[test]
+    fn every_other_form_is_left_alone() {
+        for text in [
+            "[embedding]\nmodel = \"g-mesh-coderankembed-ft\"\n",
+            "[embedding]\nmodel = \"jina\"\n",
+            "[embedding]\nmodel = \"jina-embeddings-v2-base-code\" # chosen\n",
+            "[embedding]\n# model = \"jina-embeddings-v2-base-code\"\n",
+            "[embedding]\nmodel = 'jina-embeddings-v2-base-code'\n",
+            "[embedding]\nmodel=\"jina-embeddings-v2-base-code\"\n",
+            "embedding.model = \"jina-embeddings-v2-base-code\"\n",
+            "[embedding]\n",
+            "[x]\nmodel = \"jina-embeddings-v2-base-code\"\n",
+            "",
+        ] {
+            assert_eq!(drop_old_default_model(text).unwrap(), None, "{text:?}");
+        }
+        assert!(drop_old_default_model("[embedding]\nmodel = \"jina-embeddings-v2-base-code\"\nbroken =\n")
+            .is_err());
+    }
+
+    /// The migration runs once per config: a model line written after it
+    /// is the user's and survives every later read.
+    ///
+    /// *Control:* skip the marker check in `migrate` -> the second run
+    /// removes the user's line.
+    #[test]
+    fn the_migration_runs_once_and_a_later_line_is_kept() {
+        let (dir, path) = config_with(INIT_WRITTEN);
+        migrate(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), MIGRATED);
+        assert!(marked(&path));
+        assert_no_temp_files(dir.path());
+
+        fs::write(&path, INIT_WRITTEN).unwrap();
+        migrate(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), INIT_WRITTEN, "the user's line must be kept");
+    }
+
+    /// A marker listing other migrations gains this one on its own line.
+    #[test]
+    fn the_marker_keeps_the_migrations_it_lists() {
+        let (_dir, path) = config_with(INIT_WRITTEN);
+        fs::write(marker_path(&path), "some-other-migration").unwrap();
+        migrate(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(marker_path(&path)).unwrap(),
+            format!("some-other-migration\n{EMBEDDING_MODEL_DEFAULT}\n")
+        );
+    }
+
+    /// No config: nothing to migrate, nothing marked, no directory made.
+    #[test]
+    fn a_missing_config_is_not_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("config.toml");
+        migrate(&path).unwrap();
+        assert!(!dir.path().join("state").exists());
+    }
+
+    /// A rewrite that fails is still marked, so the migration logs once and
+    /// is not tried on every read; the file is left as it was.
+    ///
+    /// *Control:* `?` on the rewrite's result in `migrate` (mark only after
+    /// a success) -> no marker.
+    #[test]
+    fn a_failed_rewrite_is_marked_and_leaves_the_file() {
+        let broken = "[embedding]\nmodel = \"jina-embeddings-v2-base-code\"\nbroken =\n";
+        let (_dir, path) = config_with(broken);
+        migrate(&path).unwrap();
+        assert!(marked(&path), "a failure must be marked");
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+    }
+
+    /// A config changed between the migration's read and its rename keeps
+    /// the other writer's content, and the rewrite fails.
+    ///
+    /// *Control:* drop the `expected` re-read in `write_and_check` -> the
+    /// concurrent content is overwritten.
+    #[test]
+    fn a_config_changed_while_migrating_keeps_the_other_writers_content() {
+        let (dir, path) = config_with(INIT_WRITTEN);
+        let migrated = drop_old_default_model(INIT_WRITTEN).unwrap().unwrap();
+        let concurrent = "[embedding]\nmodel = \"my-model\"\n";
+        fs::write(&path, concurrent).unwrap();
+
+        let err = write_atomically(&path, &migrated, Some(INIT_WRITTEN)).unwrap_err();
+        assert!(format!("{err:#}").contains("changed while it was being migrated"), "{err:#}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), concurrent);
+        assert_no_temp_files(dir.path());
+    }
+
+    /// A symlinked config is not replaced by a regular file: the link and
+    /// its target stay as they were, and the migration is marked.
+    ///
+    /// *Control:* drop the symlink refusal in `rewrite` -> the link becomes
+    /// a regular file.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_is_skipped_but_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("shared.toml");
+        fs::write(&target, INIT_WRITTEN).unwrap();
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        migrate(&path).unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "the link must stay a link");
+        assert_eq!(fs::read_to_string(&target).unwrap(), INIT_WRITTEN);
+        assert!(marked(&path));
+    }
+
+    /// The rewritten config keeps the original's permissions.
+    ///
+    /// *Control:* drop the `set_permissions` call in `write_and_check` ->
+    /// the file takes the umask's mode.
+    #[cfg(unix)]
+    #[test]
+    fn the_rewrite_keeps_the_configs_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path) = config_with(INIT_WRITTEN);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        migrate(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), MIGRATED);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}

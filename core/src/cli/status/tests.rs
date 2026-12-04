@@ -2231,3 +2231,84 @@ fn the_language_overview_reads_each_part_on_its_own() {
     assert!(overview.outcomes.is_err());
     assert_eq!(overview.present.unwrap(), vec![("typescript".to_string(), false)]);
 }
+
+// --- the embedding model line and the unfitted rerank stand-in -------------
+
+/// The rendered `embedding model:` line's text for `model`.
+fn embedding_line(model: Option<ResolvedModel>) -> String {
+    let mut report = rerank_report(daemon_record(RerankOutcome::Loaded, Some("/m"), RerankVariant::L6, None));
+    report.embedding_model = model;
+    let rendered = render(&report);
+    rendered
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("embedding model:"))
+        .unwrap_or_else(|| panic!("no embedding model line:\n{rendered}"))
+        .trim()
+        .to_string()
+}
+
+fn resolved(variant: EmbedVariant, stand_in: Option<StandIn>) -> ResolvedModel {
+    ResolvedModel { name: variant.name().to_string(), variant: Some(variant), dir_override: None, stand_in }
+}
+
+/// The embedding line names the model loaded, and the variant it stands in
+/// for and why.
+///
+/// *Control:* make `describe_embedding` ignore `stand_in` -> the stand-in
+/// lines are the bare name.
+#[test]
+fn the_embedding_line_names_the_model_and_its_stand_in() {
+    assert_eq!(embedding_line(Some(resolved(EmbedVariant::Jina, None))), "jina-embeddings-v2-base-code");
+    assert_eq!(
+        embedding_line(Some(resolved(EmbedVariant::Jina, Some(StandIn::Unpublished(EmbedVariant::Cre))))),
+        "jina-embeddings-v2-base-code (stand-in for g-mesh-coderankembed-ft: not published)"
+    );
+    assert_eq!(
+        embedding_line(Some(resolved(EmbedVariant::Jina, Some(StandIn::NotFetched(EmbedVariant::Cre))))),
+        "jina-embeddings-v2-base-code (stand-in for g-mesh-coderankembed-ft: not fetched - run `g-mesh model \
+         fetch`, then restart the daemon (`g-mesh stop`))"
+    );
+    let custom =
+        ResolvedModel { name: "my-model".to_string(), variant: None, dir_override: None, stand_in: None };
+    assert_eq!(embedding_line(Some(custom)), "my-model");
+    assert_eq!(embedding_line(None), "unknown (the project's config.toml cannot be read)");
+}
+
+/// `l6` standing in for a published `qat` with no beta fitted over the
+/// loaded embedding: the daemon's line and the on-disk line name the
+/// missing blend weight, not publication.
+///
+/// *Control:* always call `with_unpublished_note` in `describe_rerank` ->
+/// the lines say "not published".
+#[test]
+fn the_rerank_line_names_an_unfitted_stand_in() {
+    let record = RerankStatus::Daemon(OutcomeRecord {
+        pid: 4242,
+        outcome: RerankOutcome::Loaded,
+        dir: Some(PathBuf::from("/m")),
+        variant: Some(RerankVariant::L6),
+        fallback: false,
+        unpublished: Some(RerankVariant::Qat),
+        unfitted: true,
+    });
+    let daemon = rerank_line(record);
+    assert!(
+        daemon.contains("qat has no blend weight fitted over the loaded embedding's cosines"),
+        "{daemon}"
+    );
+    assert!(!daemon.contains("not published"), "{daemon}");
+
+    let on_disk = crate::embedding::rerank::pretend_published(|| {
+        rerank_line(RerankStatus::OnDisk {
+            daemon_alive: false,
+            variant: RerankVariant::L6,
+            unpublished: Some(RerankVariant::Qat),
+            state: RerankModelState::Present,
+        })
+    });
+    assert!(
+        on_disk.contains("qat has no blend weight fitted over the loaded embedding's cosines"),
+        "{on_disk}"
+    );
+    assert!(!on_disk.contains("not published"), "{on_disk}");
+}

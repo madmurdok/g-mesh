@@ -787,4 +787,47 @@ mod tests {
             Some(NoMatchReason::QueryIsAPathOrPackage)
         );
     }
+
+    /// Each embedder has its own floors: CRE's come from its table, jina's
+    /// are unchanged, and a language nothing calibrated takes the variant's
+    /// own default.
+    ///
+    /// *Control:* make `floor` read `JINA_FLOORS` whatever the variant ->
+    /// the CRE rows read jina's floors.
+    #[test]
+    fn each_variant_judges_by_its_own_floors() {
+        let languages = ["go", "python", "rust", "typescript", "kotlin"];
+        let of = |variant| languages.iter().map(|l| floor(variant, l)).collect::<Vec<f64>>();
+        assert_eq!(of(EmbedVariant::Jina), vec![0.57, 0.59, 0.57, 0.53, 0.53]);
+        assert_eq!(
+            of(EmbedVariant::Cre),
+            vec![
+                CRE_FLOORS.go,
+                CRE_FLOORS.python,
+                CRE_FLOORS.rust,
+                CRE_FLOORS.typescript,
+                CRE_FLOORS.default
+            ]
+        );
+    }
+
+    /// A score between the two tables' TypeScript floors is a no under the
+    /// variant whose floor is above it and a match under the other, for the
+    /// verdict and the prose verdict alike.
+    #[test]
+    fn a_score_between_the_two_tables_is_a_no_only_under_the_higher_floor() {
+        let (jina, cre) = (floor(EmbedVariant::Jina, "typescript"), floor(EmbedVariant::Cre, "typescript"));
+        assert_ne!(jina, cre, "the tables must differ for this test to tell them apart");
+        let score = (jina + cre) / 2.0;
+        let page = [hit(score, "typescript")];
+        for (variant, own) in [(EmbedVariant::Jina, jina), (EmbedVariant::Cre, cre)] {
+            let below = score < own;
+            assert_eq!(verdict(variant, shipped(), "readFile", None, &page).is_some(), below, "{variant}");
+            assert_eq!(
+                low_similarity(variant, shipped(), "reads a file", None, &page).is_some(),
+                below,
+                "{variant}"
+            );
+        }
+    }
 }

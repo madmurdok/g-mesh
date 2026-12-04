@@ -2315,4 +2315,73 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), TEST_BODY);
         assert_eq!(names_in(dir.path()), vec!["mirrored.bin".to_string()], "one file, no partial");
     }
+
+    // --- the embedding model under G_MESH_EMBED_MODEL --------------------
+
+    /// `model` from `source`, under a `G_MESH_EMBED_MODEL` of `env`, with
+    /// the lines logged.
+    fn with_embed_env(model: &str, source: ModelSource, env: &str) -> (ResolvedModel, Vec<String>) {
+        let mut lines = Vec::new();
+        let resolved = ResolvedModel { name: model.to_string(), source }.with_env(
+            |name| (name == crate::knobs::EMBED_MODEL.name).then(|| std::ffi::OsString::from(env)),
+            |line| lines.push(line.to_string()),
+        );
+        (resolved, lines)
+    }
+
+    /// A `G_MESH_EMBED_MODEL` naming a variant wins, as its canonical name;
+    /// one naming none logs a line and keeps the project's resolution, its
+    /// source included.
+    #[test]
+    fn an_unknown_embed_model_env_keeps_the_projects_resolution() {
+        let (model, lines) = with_embed_env("foo", ModelSource::ProjectConfig, "bogus");
+        assert_eq!(model, ResolvedModel { name: "foo".to_string(), source: ModelSource::ProjectConfig });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("names no embedding model"), "{lines:?}");
+
+        let (model, _) = with_embed_env(DEFAULT_MODEL_NAME, ModelSource::BuiltInDefault, "bogus");
+        assert_eq!(
+            model,
+            ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault }
+        );
+
+        let (model, lines) = with_embed_env("foo", ModelSource::ProjectConfig, "CRE");
+        assert_eq!(
+            model,
+            ResolvedModel { name: EmbedVariant::Cre.name().to_string(), source: ModelSource::Environment }
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// An unpublished `cre` is worked on as jina, unless a directory is
+    /// named for it; a custom model has no variant to work on.
+    #[test]
+    fn an_unpublished_cre_targets_jina_unless_a_directory_is_named() {
+        let cre = ResolvedModel { name: "cre".to_string(), source: ModelSource::Environment };
+        assert_eq!(cre.target(false), Some((EmbedVariant::Jina, Some(EmbedVariant::Cre))));
+        assert_eq!(cre.target(true), Some((EmbedVariant::Cre, None)));
+        let custom = ResolvedModel { name: "my-model".to_string(), source: ModelSource::ProjectConfig };
+        assert_eq!(custom.target(false), None);
+        assert_eq!(fetch_refusal(None, &cre, Path::new("/d")), None, "a variant is fetchable");
+        assert!(fetch_refusal(None, &custom, Path::new("/d")).is_some());
+    }
+
+    /// The stand-in note `model fetch` and `model status` print: an
+    /// unfitted stand-in names the missing blend weight, never publication.
+    #[test]
+    fn an_unfitted_rerank_stand_in_is_noted_as_unfitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = |unfitted| {
+            let target =
+                RerankTarget { unpublished: Some(RerankVariant::Qat), unfitted, ..l6_target(dir.path()) };
+            let mut out = Vec::new();
+            target.note_unpublished(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            note(true),
+            "rerank model qat has no blend weight fitted over the embedding's cosines - using l6, at its own beta\n"
+        );
+        assert_eq!(note(false), "rerank model qat is not published yet - using l6, at its own beta\n");
+    }
 }

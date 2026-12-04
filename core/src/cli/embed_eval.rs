@@ -3340,4 +3340,36 @@ mod tests {
         let rand: serde_json::Value = read_json(&dir.path().join("runs/rand/c/manifest.json")).unwrap();
         assert!(rand.get("referenceManifestSha256").is_none(), "{rand}");
     }
+
+    /// An eval variant with `pooling` and `query_prefix`, otherwise CRE's
+    /// and jina's shared shape.
+    fn eval_variant(pooling: &str, query_prefix: &str) -> Variant {
+        toml::from_str(&format!(
+            "name = \"v\"\narm = \"model\"\nrole = \"reference\"\npooling = \"{pooling}\"\ndimension = 768\n\
+             max_tokens = 1024\nquery_prefix = \"{query_prefix}\"\n"
+        ))
+        .unwrap()
+    }
+
+    /// A CLS variant with CRE's prefix is CRE only with CRE's pinned
+    /// `model.onnx`: the base model it was fine-tuned from shares its
+    /// architecture and prefix and is not it. A jina-shaped variant is jina
+    /// whatever its weights (its references are other exports).
+    ///
+    /// *Control:* drop the sha256 clause from `shipped_variant_of` -> the
+    /// base model reads as CRE.
+    #[test]
+    fn a_shipped_variant_needs_its_pinned_weights_but_jina_its_encoder_alone() {
+        use crate::embedding::EmbedVariant;
+        let cre_shaped = eval_variant("cls", EmbedVariant::Cre.query_prefix());
+        let cre_sha = EmbedVariant::Cre.spec().onnx_sha256;
+        assert_eq!(shipped_variant_of(&cre_shaped, Some(cre_sha)), Some(EmbedVariant::Cre));
+        assert_eq!(shipped_variant_of(&cre_shaped, Some(&"0".repeat(64))), None);
+        assert_eq!(shipped_variant_of(&cre_shaped, None), None);
+
+        let jina_shaped = eval_variant("mean", "");
+        assert_eq!(shipped_variant_of(&jina_shaped, Some(&"0".repeat(64))), Some(EmbedVariant::Jina));
+        assert_eq!(shipped_variant_of(&jina_shaped, None), Some(EmbedVariant::Jina));
+        assert_eq!(shipped_variant_of(&eval_variant("cls", ""), Some(cre_sha)), None, "no prefix is not CRE");
+    }
 }

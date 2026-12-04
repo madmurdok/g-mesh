@@ -1013,14 +1013,44 @@ class C0D6Pinned(unittest.TestCase):
 CHANGED = ("gm697_floor_refit.py", "shipped_floor_rates.py", "gm701_floor_or_blend.py", "gm461_learned_verdict.py")
 
 
+def git_show(rev, path):
+    p = subprocess.run(["git", "-C", str(REPO), "show", f"{rev}:{path}"], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def overlay(dst, src, files):
+    """dst mirrors src by symlinks, except `files` ({path relative to src: text}), written as real files."""
+    dst.mkdir(parents=True, exist_ok=True)
+    heads = {Path(rel).parts[0] for rel in files}
+    for entry in src.iterdir():
+        if entry.name not in heads:
+            (dst / entry.name).symlink_to(entry)
+    for head in heads:
+        if head in files:
+            (dst / head).write_text(files[head])
+        else:
+            overlay(dst / head, src / head, {str(Path(*Path(rel).parts[1:])): text
+                                            for rel, text in files.items() if Path(rel).parts[0] == head})
+
+
+# The sources the old scripts parse, at BEFORE: the jina floors were one `fn floor` match there.
+OLD_SOURCES = ("core/src/mcp/similarity.rs",)
+
+
 class DefaultUnchanged(TmpCase):
     def setUp(self):
         super().setUp()
         old = self.tmp / "old"
         oe = old / "eval" / "embedding"
         oe.mkdir(parents=True)
-        for d in ("docs", "core"):
-            (old / d).symlink_to(REPO / d)
+        (old / "docs").symlink_to(REPO / "docs")
+        sources = {}
+        for path in OLD_SOURCES:
+            text = git_show(BEFORE, path)
+            if text is None:
+                self.skipTest(f"git show {BEFORE}:{path} failed")
+            sources[str(Path(path).relative_to("core"))] = text
+        overlay(old / "core", REPO / "core", sources)
         for f in HERE.glob("*.py"):
             if f.name not in CHANGED:
                 (oe / f.name).symlink_to(f)
@@ -1058,6 +1088,37 @@ class DefaultUnchanged(TmpCase):
                       ["--floors", "shipped-int8"], ["--custom", "go=0.5,python=0.6,rust=0.5,typescript=0.5"]):
             with self.subTest(extra=extra):
                 self.both("shipped_floor_rates.py", "--run", self.run_dir, "--eval-dir", self.ev, *extra)
+
+
+class StructuredFloors(unittest.TestCase):
+    def test_structured_floors_read_the_jina_table(self):
+        self.assertEqual(SFR.structured_floors(), {"go": 0.57, "python": 0.59, "rust": 0.57, "typescript": 0.53})
+
+
+class Gm464DefaultBeta(TmpCase):
+    def default_beta(self, *argv):
+        """gm464's beta for `argv`, read from main's frame when it checks the shipped CE (right after resolving it)."""
+        import gm464_rerank_fixture as G464
+        got = {}
+
+        def stop(work, ce):
+            frame = sys._getframe()
+            while frame.f_code is not G464.main.__code__:
+                frame = frame.f_back
+            got["beta"] = frame.f_locals["beta"]
+            raise Stop
+
+        with mock.patch.object(G464.R, "check_shipped_ce", side_effect=stop), \
+                mock.patch.object(sys, "argv", [G464.__file__, "--work", str(self.tmp), *argv]):
+            with self.assertRaises(Stop):
+                G464.main()
+        return got["beta"]
+
+    def test_the_default_beta_is_the_jina_one(self):
+        import rerank_eval as R
+        self.assertEqual(self.default_beta("--ce", "l6"), 20.0)
+        self.assertEqual(self.default_beta(), R.SHIPPED_CE["l6"]["betas"]["jina"])
+        self.assertEqual(self.default_beta("--ce", "l6", "--beta", "7"), 7.0)
 
 
 class ShippedCe(unittest.TestCase):

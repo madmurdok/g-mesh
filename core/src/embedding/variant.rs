@@ -311,3 +311,131 @@ pub(crate) fn pretend_published<R>(body: impl FnOnce() -> R) -> R {
     let _reset = Reset;
     body()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use super::*;
+    use crate::embedding::model;
+
+    /// A directory whose `model.onnx` is a sparse file of `size` bytes.
+    fn onnx_of_size(size: u64) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        File::create(dir.path().join(ONNX_FILE_NAME)).unwrap().set_len(size).unwrap();
+        dir
+    }
+
+    /// Each variant tags its vectors with its own name and weights: jina's
+    /// tag is the one every existing index carries, so a jina index is not
+    /// re-embedded, and CRE's differs, so a jina vector is owed a re-embed
+    /// under CRE. A name or alias in any case gives the variant's tag; any
+    /// other name keeps the custom form.
+    ///
+    /// *Control:* make `EmbedVariant::embedding_version` format `JINA`'s
+    /// fields whatever the variant -> CRE's tag equals jina's.
+    #[test]
+    fn each_variant_tags_its_vectors_with_its_own_weights() {
+        assert_eq!(EmbedVariant::Jina.embedding_version(), "jina-embeddings-v2-base-code+int8+structured");
+        assert_eq!(EmbedVariant::Cre.embedding_version(), "g-mesh-coderankembed-ft+int8sq+structured");
+        for name in ["jina", "JINA", " jina-embeddings-v2-base-code "] {
+            assert_eq!(model::embedding_version(name), EmbedVariant::Jina.embedding_version(), "{name}");
+        }
+        for name in ["cre", "Cre", "g-mesh-coderankembed-ft"] {
+            assert_eq!(model::embedding_version(name), EmbedVariant::Cre.embedding_version(), "{name}");
+        }
+        assert_eq!(model::embedding_version("some-other-model"), "some-other-model+structured");
+    }
+
+    /// A name or alias, in any case and with surrounding blanks, names the
+    /// variant; anything else names none.
+    #[test]
+    fn a_variant_is_named_by_its_name_or_alias_in_any_case() {
+        assert_eq!(EmbedVariant::parse("jina"), Some(EmbedVariant::Jina));
+        assert_eq!(EmbedVariant::parse(" CRE "), Some(EmbedVariant::Cre));
+        assert_eq!(EmbedVariant::parse("G-MESH-CODERANKEMBED-FT"), Some(EmbedVariant::Cre));
+        assert_eq!(EmbedVariant::parse("jina-embeddings-v2-base-code"), Some(EmbedVariant::Jina));
+        for other in ["", "coderankembed", "jina-v2", "some-other-model"] {
+            assert_eq!(EmbedVariant::parse(other), None, "{other:?}");
+        }
+    }
+
+    /// CRE runs as its base model does: CLS pooling, 768 wide, 1024 tokens,
+    /// no `token_type_ids`, and a query prefix documents never take; jina
+    /// keeps the production spec and no prefix.
+    #[test]
+    fn each_variant_runs_its_own_encoder_spec_and_query_prefix() {
+        assert_eq!(EmbedVariant::Jina.encoder_spec(), EncoderSpec::production());
+        assert_eq!(EncoderSpec::production().pooling, Pooling::Mean);
+        assert_eq!(
+            EmbedVariant::Cre.encoder_spec(),
+            EncoderSpec {
+                pooling: Pooling::Cls,
+                dimension: 768,
+                max_sequence_length: 1024,
+                token_type_ids: false
+            }
+        );
+        assert_eq!(EmbedVariant::Jina.query_prefix(), "");
+        assert_eq!(EmbedVariant::Cre.query_prefix(), "Represent this query for searching relevant code: ");
+    }
+
+    /// A directory holding the other variant's `model.onnx` is refused,
+    /// naming both models, so a `G_MESH_MODEL_DIR` still holding jina under
+    /// a CRE selection is not loaded and tagged as CRE. The variant's own
+    /// size, and a missing file, pass this check.
+    #[test]
+    fn a_directory_holding_the_other_variants_weights_is_refused_naming_both() {
+        let jina = onnx_of_size(JINA.onnx_size);
+        let cre = onnx_of_size(CRE.onnx_size);
+
+        let err = format!("{:#}", EmbedVariant::Cre.check_weights(jina.path()).unwrap_err());
+        assert!(
+            err.contains(
+                "holds the jina-embeddings-v2-base-code embedding model's weights, not the \
+                 g-mesh-coderankembed-ft model's"
+            ),
+            "{err}"
+        );
+        let err = format!("{:#}", EmbedVariant::Jina.check_weights(cre.path()).unwrap_err());
+        assert!(
+            err.contains(
+                "holds the g-mesh-coderankembed-ft embedding model's weights, not the \
+                 jina-embeddings-v2-base-code model's"
+            ),
+            "{err}"
+        );
+        assert_eq!(EmbedVariant::Cre.other_in(jina.path()), Some(EmbedVariant::Jina));
+        assert_eq!(EmbedVariant::Jina.other_in(jina.path()), None);
+
+        EmbedVariant::Jina.check_weights(jina.path()).unwrap();
+        EmbedVariant::Cre.check_weights(cre.path()).unwrap();
+        EmbedVariant::Cre.check_weights(tempfile::tempdir().unwrap().path()).unwrap();
+    }
+
+    /// Jina keeps its fp32 wording for a file of neither size; CRE names its
+    /// own pinned size.
+    #[test]
+    fn a_file_of_neither_size_names_the_variants_pinned_size() {
+        let fp32 = onnx_of_size(641_517_466);
+        let err = format!("{:#}", EmbedVariant::Jina.check_weights(fp32.path()).unwrap_err());
+        assert!(err.contains("likely the fp32 file it replaced"), "{err}");
+        let err = format!("{:#}", EmbedVariant::Cre.check_weights(fp32.path()).unwrap_err());
+        assert!(
+            err.contains(&format!("not the {} bytes of the g-mesh-coderankembed-ft model's", CRE.onnx_size)),
+            "{err}"
+        );
+    }
+
+    /// CRE is unpublished until its pins are real, and stands in with jina;
+    /// jina has no fallback.
+    #[test]
+    fn cre_is_unpublished_and_falls_back_to_jina() {
+        assert!(EmbedVariant::Jina.published());
+        assert!(!EmbedVariant::Cre.published());
+        assert!(pretend_published(|| EmbedVariant::Cre.published()));
+        assert!(!EmbedVariant::Cre.published(), "the pretence ends with its body");
+        assert_eq!(EmbedVariant::Cre.fallback(), Some(EmbedVariant::Jina));
+        assert_eq!(EmbedVariant::Jina.fallback(), None);
+    }
+}

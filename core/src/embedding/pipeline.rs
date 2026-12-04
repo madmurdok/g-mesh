@@ -1042,7 +1042,8 @@ pub(crate) mod test_support {
 
     use super::{CacheSettings, Embedder, EmbeddingPipeline};
     use crate::embedding::cache;
-    use crate::embedding::model::{EMBEDDING_DIM, ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
+    use crate::embedding::model::{EncoderSpec, EMBEDDING_DIM, ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
+    use crate::embedding::variant::EmbedVariant;
 
     /// How many times the fake model was loaded, and which texts it
     /// embedded, across every pipeline sharing these counters.
@@ -1052,9 +1053,15 @@ pub(crate) mod test_support {
         embeds: Arc<AtomicUsize>,
         received: Arc<Mutex<Vec<String>>>,
         batches: Arc<Mutex<Vec<usize>>>,
+        specs: Arc<Mutex<Vec<EncoderSpec>>>,
     }
 
     impl Counters {
+        /// The encoder spec of every load of [`fake_pipeline_of`]'s model.
+        pub(crate) fn specs(&self) -> Vec<EncoderSpec> {
+            self.specs.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
         /// The size of every `embed_batch` call the batching fake served.
         pub(crate) fn batches(&self) -> Vec<usize> {
             self.batches.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -1165,6 +1172,30 @@ pub(crate) mod test_support {
             model_dir,
             move |_dir| {
                 counters.loads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(FakeEmbedder {
+                    embeds: Arc::clone(&counters.embeds),
+                    received: Arc::clone(&counters.received),
+                }) as Box<dyn Embedder>)
+            },
+            cache,
+        )
+    }
+
+    /// [`fake_pipeline`] for `variant`, recording the encoder spec each load
+    /// is given.
+    pub(crate) fn fake_pipeline_of(
+        model_dir: &Path,
+        variant: EmbedVariant,
+        cache: Option<CacheSettings>,
+        counters: &Counters,
+    ) -> EmbeddingPipeline {
+        let counters = counters.clone();
+        EmbeddingPipeline::with_spec_loader(
+            model_dir,
+            variant,
+            move |_dir, spec| {
+                counters.loads.fetch_add(1, Ordering::SeqCst);
+                counters.specs.lock().unwrap_or_else(PoisonError::into_inner).push(spec);
                 Ok(Box::new(FakeEmbedder {
                     embeds: Arc::clone(&counters.embeds),
                     received: Arc::clone(&counters.received),
@@ -2306,5 +2337,305 @@ mod tests {
         tx.commit().unwrap();
         assert_eq!(vector_ids(&conn), vec!["hand"]);
         assert_eq!(pipeline.text_rule().embedding_version(), pipeline.embedding_version());
+    }
+
+    // -----------------------------------------------------------------
+    // Embedding variants: encoder spec, query prefix, selection.
+    // -----------------------------------------------------------------
+
+    use super::test_support::fake_pipeline_of;
+    use crate::embedding::variant::pretend_published;
+
+    const CRE_PREFIX: &str = "Represent this query for searching relevant code: ";
+
+    /// A `cre` pipeline loads its model with CRE's encoder spec (CLS
+    /// pooling); a jina one with the production spec (mean pooling).
+    ///
+    /// *Control:* `let spec = EncoderSpec::production();` in `build` -> the
+    /// `cre` load gets mean pooling.
+    #[test]
+    fn each_variant_loads_with_its_own_encoder_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = fake_model_dir(&dir.path().join("model"), "weights");
+        for variant in EmbedVariant::ALL {
+            let counters = Counters::default();
+            fake_pipeline_of(&model, variant, None, &counters).embed_query("q").expect("a query vector");
+            assert_eq!(counters.specs(), vec![variant.encoder_spec()], "{variant}");
+        }
+        assert_eq!(EmbedVariant::Cre.encoder_spec().pooling, Pooling::Cls);
+        assert_eq!(EmbedVariant::Jina.encoder_spec(), EncoderSpec::production());
+    }
+
+    /// A `cre` query is embedded behind CRE's query prefix and a jina one
+    /// as typed; documents take no prefix under either, so both variants
+    /// embed the same document texts.
+    ///
+    /// *Control:* embed `text` unprefixed in `embed_query` -> the `cre`
+    /// query arrives bare.
+    #[test]
+    fn a_cre_query_takes_its_prefix_and_documents_take_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = fake_model_dir(&dir.path().join("model"), "weights");
+        let diff = diff_of(3);
+        let mut documents = Vec::new();
+        for (variant, query) in [
+            (EmbedVariant::Cre, format!("{CRE_PREFIX}parse the config")),
+            (EmbedVariant::Jina, "parse the config".to_string()),
+        ] {
+            let counters = Counters::default();
+            let pipeline = fake_pipeline_of(&model, variant, None, &counters);
+            pipeline.embed_query("parse the config").expect("a query vector");
+            assert_eq!(counters.received(), vec![query], "{variant}");
+            pipeline.compute(&diff, &mut EmbedStats::default());
+            let mut texts = counters.received()[1..].to_vec();
+            texts.sort();
+            assert_eq!(texts.len(), 3, "{variant}: {texts:?}");
+            assert!(texts.iter().all(|text| !text.starts_with(CRE_PREFIX)), "{variant}: {texts:?}");
+            documents.push(texts);
+        }
+        assert_eq!(documents[0], documents[1]);
+    }
+
+    /// CLS and mean pooling over the same model files make different
+    /// vectors: a `cre` pipeline sharing a jina pipeline's cache embeds
+    /// every text again, while a second jina pipeline is served from it.
+    ///
+    /// *Control:* pass `Pooling::Mean` to `identify` in `open_cache` -> the
+    /// `cre` pipeline is served the jina vectors.
+    #[test]
+    fn a_cls_pipeline_never_reuses_a_mean_pipelines_cached_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = fake_model_dir(&dir.path().join("model"), "weights");
+        let diff = diff_of(3);
+        let counters = Counters::default();
+        let pipeline = |variant| fake_pipeline_of(&model, variant, Some(cache_at(dir.path())), &counters);
+
+        pipeline(EmbedVariant::Jina).compute(&diff, &mut EmbedStats::default());
+        assert_eq!(counters.embeds(), 3);
+        let mut stats = EmbedStats::default();
+        pipeline(EmbedVariant::Jina).compute(&diff, &mut stats);
+        assert_eq!((counters.embeds(), stats.hits), (3, 3), "the same pooling is served from the cache");
+
+        let mut stats = EmbedStats::default();
+        pipeline(EmbedVariant::Cre).compute(&diff, &mut stats);
+        assert_eq!((counters.embeds(), stats.hits), (6, 0), "CLS pooling must not reuse mean-pooled vectors");
+    }
+
+    /// [`resolve_model`] of `settings`, with the lines it logged.
+    fn resolved(settings: &ModelSettings) -> (ResolvedModel, Vec<String>) {
+        let mut lines = Vec::new();
+        let model = resolve_model(settings, |line| lines.push(line.to_string()));
+        (model, lines)
+    }
+
+    /// `cre` is not published: selected by a setting or not, and with no
+    /// model directory set, jina stands in, with jina's `embeddingVersion`
+    /// and calibrations, and one line saying so.
+    ///
+    /// *Control:* drop the `!selected.published()` branch of
+    /// `resolve_model` -> `cre` loads as selected.
+    #[test]
+    fn an_unpublished_cre_stands_in_with_jina_and_logs_one_line() {
+        for explicit in [false, true] {
+            let (model, lines) = resolved(&ModelSettings { explicit, ..ModelSettings::new("cre") });
+            assert_eq!(
+                model,
+                ResolvedModel {
+                    name: EmbedVariant::Jina.name().to_string(),
+                    variant: Some(EmbedVariant::Jina),
+                    dir_override: None,
+                    stand_in: Some(StandIn::Unpublished(EmbedVariant::Cre)),
+                },
+                "explicit {explicit}"
+            );
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].contains(
+                    "embedding model g-mesh-coderankembed-ft is not published yet - using \
+                     jina-embeddings-v2-base-code"
+                ),
+                "{lines:?}"
+            );
+        }
+
+        let pipeline =
+            EmbeddingPipeline::build_from(ModelSettings::new("cre"), CacheSlot::Off, Reranker::off());
+        assert_eq!(
+            pipeline.loaded_variant(),
+            (Some(EmbedVariant::Jina), Some(StandIn::Unpublished(EmbedVariant::Cre)))
+        );
+        assert_eq!(pipeline.variant(), EmbedVariant::Jina);
+        assert_eq!(pipeline.embedding_version(), EmbedVariant::Jina.embedding_version());
+    }
+
+    /// The measurement path: `G_MESH_MODEL_DIR` set for an unpublished
+    /// `cre` loads `cre` from it, with no line.
+    #[test]
+    fn a_model_directory_set_for_an_unpublished_cre_loads_cre_from_it() {
+        let dir = PathBuf::from("/models/cre");
+        let (model, lines) =
+            resolved(&ModelSettings { dir_override: Some(dir.clone()), ..ModelSettings::new("CRE") });
+        assert_eq!(
+            model,
+            ResolvedModel {
+                name: EmbedVariant::Cre.name().to_string(),
+                variant: Some(EmbedVariant::Cre),
+                dir_override: Some(dir),
+                stand_in: None,
+            }
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// A name that is no variant is a custom model: its name and directory
+    /// kept, no pins, jina's calibrations.
+    #[test]
+    fn a_custom_model_keeps_its_name_and_directory() {
+        let dir = PathBuf::from("/models/mine");
+        let settings = ModelSettings {
+            dir_override: Some(dir.clone()),
+            explicit: true,
+            ..ModelSettings::new("my-model")
+        };
+        let (model, lines) = resolved(&settings);
+        assert_eq!(
+            model,
+            ResolvedModel {
+                name: "my-model".to_string(),
+                variant: None,
+                dir_override: Some(dir),
+                stand_in: None
+            }
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+        let pipeline = EmbeddingPipeline::build_from(settings, CacheSlot::Off, Reranker::off());
+        assert_eq!(pipeline.loaded_variant(), (None, None));
+        assert_eq!(pipeline.variant(), EmbedVariant::Jina);
+        assert_eq!(pipeline.embedding_version(), "my-model+structured");
+    }
+
+    /// A published `cre` chosen by a setting loads as chosen, whatever its
+    /// directory holds: an explicit choice never falls back.
+    #[test]
+    fn an_explicit_published_cre_never_falls_back() {
+        pretend_published(|| {
+            let (model, lines) = resolved(&ModelSettings { explicit: true, ..ModelSettings::new("cre") });
+            assert_eq!((model.variant, model.stand_in), (Some(EmbedVariant::Cre), None));
+            assert!(lines.is_empty(), "{lines:?}");
+        });
+    }
+
+    /// M9: a directory holding jina's `model.onnx` under a `cre` pipeline is
+    /// not available, and its load is refused naming both models, so jina
+    /// vectors are never stored under CRE's `embeddingVersion`.
+    #[test]
+    fn a_cre_pipeline_refuses_a_directory_holding_jina() {
+        let jina = sized_model_dir(crate::embedding::model::DEFAULT_ONNX_SIZE);
+        let pipeline =
+            EmbeddingPipeline::build_from(model_at("cre", jina.path()), CacheSlot::Off, Reranker::off());
+        assert_eq!(pipeline.loaded_variant(), (Some(EmbedVariant::Cre), None));
+        assert!(!pipeline.is_available(), "jina's weights must not count as cre's");
+        let err = match (pipeline.loader)(jina.path(), pipeline.spec) {
+            Ok(_) => panic!("jina's weights must not load as cre"),
+            Err(err) => format!("{err:#}"),
+        };
+        assert!(
+            err.contains(
+                "holds the jina-embeddings-v2-base-code embedding model's weights, not the \
+                 g-mesh-coderankembed-ft model's"
+            ),
+            "{err}"
+        );
+    }
+
+    /// Names the home directory [`not_fetched_child`] runs in; unset, the
+    /// child does nothing.
+    const NOT_FETCHED_HOME_ENV: &str = "G_MESH_TEST_NOT_FETCHED_HOME";
+
+    /// A default `cre` chosen by no setting, with no file in its directory,
+    /// falls back to jina while jina's directory holds both files at their
+    /// pinned sizes, and only then. Run in a child process whose `HOME` is a
+    /// temp directory: the default directories are under the real home, and
+    /// no test sets an environment variable in this process.
+    ///
+    /// *Control:* drop the not-fetched branch of `resolve_model` -> `cre`
+    /// loads with jina's files present.
+    #[test]
+    fn a_default_cre_not_fetched_falls_back_to_a_fetched_jina() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "embedding::pipeline::tests::not_fetched_child", "--nocapture"])
+            .env(NOT_FETCHED_HOME_ENV, home.path())
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "the child failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("running 1 test"), "the child ran no test:\n{stdout}\n{stderr}");
+    }
+
+    /// The child half of [`a_default_cre_not_fetched_falls_back_to_a_fetched_jina`].
+    #[test]
+    fn not_fetched_child() {
+        let Some(home) = std::env::var_os(NOT_FETCHED_HOME_ENV).map(PathBuf::from) else { return };
+        assert_eq!(dirs::home_dir(), Some(home.clone()), "HOME must name the home directory");
+        let models = home.join(".g-mesh").join("models");
+        let (jina_dir, cre_dir) =
+            (models.join(EmbedVariant::Jina.name()), models.join(EmbedVariant::Cre.name()));
+        let place = |dir: &Path, variant: EmbedVariant, onnx_size: u64| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::File::create(dir.join(ONNX_FILE_NAME)).unwrap().set_len(onnx_size).unwrap();
+            std::fs::File::create(dir.join(TOKENIZER_FILE_NAME))
+                .unwrap()
+                .set_len(variant.spec().tokenizer_size)
+                .unwrap();
+        };
+        let default_cre = ModelSettings::new("cre");
+        let plain_cre =
+            |model: &ResolvedModel| (model.variant, model.stand_in) == (Some(EmbedVariant::Cre), None);
+        pretend_published(|| {
+            let (model, lines) = resolved(&default_cre);
+            assert!(plain_cre(&model), "no jina to fall back to: {model:?}");
+            assert!(lines.is_empty(), "{lines:?}");
+
+            place(&jina_dir, EmbedVariant::Jina, 1);
+            assert!(plain_cre(&resolved(&default_cre).0), "jina at another size is not a fallback");
+
+            place(&jina_dir, EmbedVariant::Jina, EmbedVariant::Jina.spec().onnx_size);
+            let (model, lines) = resolved(&default_cre);
+            assert_eq!(
+                model,
+                ResolvedModel {
+                    name: EmbedVariant::Jina.name().to_string(),
+                    variant: Some(EmbedVariant::Jina),
+                    dir_override: None,
+                    stand_in: Some(StandIn::NotFetched(EmbedVariant::Cre)),
+                }
+            );
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].contains(&format!(
+                    "embedding model g-mesh-coderankembed-ft is not fetched - using \
+                     jina-embeddings-v2-base-code from {}",
+                    jina_dir.display()
+                )),
+                "{lines:?}"
+            );
+            let pipeline =
+                EmbeddingPipeline::build_from(default_cre.clone(), CacheSlot::Off, Reranker::off());
+            assert_eq!(
+                pipeline.loaded_variant(),
+                (Some(EmbedVariant::Jina), Some(StandIn::NotFetched(EmbedVariant::Cre)))
+            );
+            assert_eq!(pipeline.embedding_version(), EmbedVariant::Jina.embedding_version());
+
+            assert!(plain_cre(&resolved(&ModelSettings { explicit: true, ..default_cre.clone() }).0));
+            let in_dir = ModelSettings { dir_override: Some(cre_dir.clone()), ..default_cre.clone() };
+            assert!(plain_cre(&resolved(&in_dir).0), "a set directory never falls back");
+
+            place(&cre_dir, EmbedVariant::Cre, EmbedVariant::Cre.spec().onnx_size);
+            assert!(plain_cre(&resolved(&default_cre).0), "a fetched cre loads itself");
+        });
     }
 }

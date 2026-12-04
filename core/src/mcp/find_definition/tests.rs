@@ -2310,3 +2310,82 @@ fn a_generated_declaration_still_resolves_by_name() {
 
     assert_eq!(body["id"], "stub", "{body}");
 }
+
+// --- the semantic rung under the loaded embedding variant ----------------
+
+/// A `cre` pipeline that is never loaded: the rung's second pass is handed
+/// the query vector.
+fn cre_pipeline() -> EmbeddingPipeline {
+    EmbeddingPipeline::with_spec_loader(
+        Path::new("/nonexistent-model-dir"),
+        crate::embedding::EmbedVariant::Cre,
+        |_: &Path, _: crate::embedding::model::EncoderSpec| -> anyhow::Result<_> {
+            panic!("the second pass never loads the model")
+        },
+        None,
+    )
+}
+
+/// The ladder's answer for a name nothing declares, its second pass
+/// through `embedding` with `query` as the query vector; a refusal reads as
+/// `{"refused": <its text>}`.
+fn semantic_answer(conn: &Connection, embedding: &EmbeddingPipeline, query: &[f32]) -> serde_json::Value {
+    let rung = SemanticRung::Embedded {
+        name: "frobnicate",
+        query: Some(query),
+        embedding,
+        shapes: QueryShapes::shipped(),
+    };
+    let answer = by_name(conn, None, &rung, "frobnicate", None).unwrap();
+    let rendered = answer.rendered();
+    if rendered.is_error == Some(true) {
+        let text = format!("{:?}", rendered.content);
+        assert!(text.contains("no symbol named 'frobnicate' found"), "{text}");
+        return serde_json::json!({ "refused": text });
+    }
+    json_body(&answer)
+}
+
+/// The rung under `cre` never offers a vector jina made, however near,
+/// and offers it once it is stored under CRE's version.
+///
+/// *Control:* drop `WHERE v.embeddingVersion = ?2` from
+/// `graph::search::by_vector` -> the jina vector is offered under `cre`.
+#[test]
+fn the_rung_offers_only_the_loaded_variants_vectors() {
+    let conn = setup_with_vectors();
+    let cre = cre_pipeline();
+    insert_vector(&conn, "near", &[1.0, 0.0]);
+    assert_eq!(semantic_answer(&conn, rung_pipeline(), &[1.0, 0.0])["results"][0]["id"], "near");
+    let body = semantic_answer(&conn, &cre, &[1.0, 0.0]);
+    assert_ne!(body["resolvedBy"], "semanticNeighbours", "{body}");
+
+    crate::storage::vectors::insert(&conn, "near", &[1.0, 0.0], cre.embedding_version()).unwrap();
+    let body = semantic_answer(&conn, &cre, &[1.0, 0.0]);
+    assert_eq!(body["resolvedBy"], "semanticNeighbours", "{body}");
+    assert_eq!(body["results"][0]["id"], "near", "{body}");
+}
+
+/// The rung judges a hit against the loaded variant's floors: a Rust hit
+/// between the two tables' floors is offered only under the variant whose
+/// floor is below it.
+///
+/// *Control:* make `similarity::floor` read jina's table whatever the
+/// variant -> both variants answer as jina does.
+#[test]
+fn the_rung_uses_the_loaded_variants_floors() {
+    use crate::embedding::EmbedVariant;
+    let conn = setup_with_vectors();
+    let cre = cre_pipeline();
+    let (jina_floor, cre_floor) =
+        (similarity::floor(EmbedVariant::Jina, "rust"), similarity::floor(EmbedVariant::Cre, "rust"));
+    assert!((jina_floor - cre_floor).abs() > 0.01, "the tables must differ for this test to tell them apart");
+    let cosine = (jina_floor + cre_floor) / 2.0;
+    let query = [cosine as f32, (1.0 - cosine * cosine).sqrt() as f32];
+
+    for (embedding, floor) in [(rung_pipeline(), jina_floor), (&cre, cre_floor)] {
+        crate::storage::vectors::insert(&conn, "near", &[1.0, 0.0], embedding.embedding_version()).unwrap();
+        let body = semantic_answer(&conn, embedding, &query);
+        assert_eq!(body["resolvedBy"] == "semanticNeighbours", cosine >= floor, "floor {floor}: {body}");
+    }
+}

@@ -468,4 +468,110 @@ mod tests {
         let home = crate::paths::g_mesh_home().unwrap();
         assert_eq!(global_config_path().unwrap(), home.join("config.toml"));
     }
+
+    /// A project's state directory, removed on drop.
+    struct Project {
+        root: tempfile::TempDir,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            Self { root: tempfile::tempdir().unwrap() }
+        }
+
+        fn root(&self) -> &Path {
+            self.root.path()
+        }
+
+        fn config_text(&self) -> String {
+            fs::read_to_string(project_config_path(self.root()).unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            if let Ok(dir) = project_dir(self.root.path()) {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    const OLD_DEFAULT_LINE: &str = "model = \"jina-embeddings-v2-base-code\"";
+
+    /// A project that chose no model is written with no model line, so it
+    /// follows the default; a chosen model, the default's own name
+    /// included, is written.
+    ///
+    /// *Control:* `skip_serializing_if` that also skips the default's name
+    /// on `EmbeddingConfig::model` -> the chosen default is not written.
+    #[test]
+    fn only_a_chosen_model_is_written() {
+        let unchosen = toml::to_string_pretty(&ProjectConfig::default()).unwrap();
+        assert!(!unchosen.lines().any(|line| line.trim_start().starts_with("model")), "{unchosen}");
+        let chosen = ProjectConfig {
+            embedding: EmbeddingConfig { model: Some(crate::embedding::DEFAULT_MODEL_NAME.to_string()) },
+            ..ProjectConfig::default()
+        };
+        let text = toml::to_string_pretty(&chosen).unwrap();
+        assert!(text.lines().any(|line| line == OLD_DEFAULT_LINE), "{text}");
+    }
+
+    /// Reading a config `init` wrote before drops its default model line
+    /// once; the same line written afterwards is the user's and is read.
+    #[test]
+    fn reading_an_old_init_config_drops_its_default_model_line_once() {
+        let project = Project::new();
+        let state = StateDir::ensure(project.root()).unwrap();
+        let path = project_config_path(project.root()).unwrap();
+        assert_eq!(path.parent(), Some(state.path()));
+        let old = format!("[embedding]\n{OLD_DEFAULT_LINE}\n");
+        fs::write(&path, &old).unwrap();
+
+        assert_eq!(read_project_config(project.root()).unwrap().embedding.model, None);
+        assert_eq!(project.config_text(), "[embedding]\n");
+
+        fs::write(&path, &old).unwrap();
+        assert_eq!(
+            read_project_config(project.root()).unwrap().embedding.model.as_deref(),
+            Some(crate::embedding::DEFAULT_MODEL_NAME)
+        );
+        assert_eq!(project.config_text(), old);
+    }
+
+    /// A config this version writes is never migrated: its model line is a
+    /// choice, kept by the next read, the default's own name included.
+    ///
+    /// *Control:* drop the `migrate::mark_written` call from
+    /// `write_project_config` -> the read removes the line.
+    #[test]
+    fn a_model_line_this_version_writes_survives_the_next_read() {
+        let project = Project::new();
+        let chosen = ProjectConfig {
+            embedding: EmbeddingConfig { model: Some(crate::embedding::DEFAULT_MODEL_NAME.to_string()) },
+            ..ProjectConfig::default()
+        };
+        write_project_config(project.root(), &chosen).unwrap();
+        assert_eq!(read_project_config(project.root()).unwrap(), chosen);
+        assert!(project.config_text().lines().any(|line| line == OLD_DEFAULT_LINE));
+    }
+
+    /// An unparseable config still fails the read as before, the migration
+    /// notwithstanding, and is left as it was.
+    #[test]
+    fn an_unparseable_config_still_fails_the_read_unchanged() {
+        let project = Project::new();
+        StateDir::ensure(project.root()).unwrap();
+        let broken = format!("[embedding]\n{OLD_DEFAULT_LINE}\nbroken =\n");
+        fs::write(project_config_path(project.root()).unwrap(), &broken).unwrap();
+        assert!(read_project_config(project.root()).is_err());
+        assert_eq!(project.config_text(), broken);
+    }
+
+    /// No config: the defaults, and no state directory made by the read.
+    #[test]
+    fn reading_a_missing_config_makes_no_state_directory() {
+        let project = Project::new();
+        assert_eq!(read_project_config(project.root()).unwrap(), ProjectConfig::default());
+        assert!(!project_dir(project.root()).unwrap().exists());
+    }
 }

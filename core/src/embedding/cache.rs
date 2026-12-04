@@ -603,6 +603,32 @@ mod tests {
         assert_eq!(cache.file_sha256(&file).unwrap(), <Hash>::from(Sha256::digest(b"weights, version two")));
     }
 
+    /// A mean-pooled model's fingerprint is the one every cached jina vector
+    /// was stored under before pooling was recorded, so no jina cache goes
+    /// cold. The golden is `fingerprint(&[1; 32], &[2; 32])` computed from
+    /// release-4.36.0's `fingerprint_record`.
+    #[test]
+    fn a_mean_pooled_fingerprint_is_the_one_before_pooling_was_recorded() {
+        let hex: String =
+            fingerprint(&[1; 32], &[2; 32], Pooling::Mean).iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, "2b4082df91b3b7c22791cb222460df87089ae615e014627c1ddad415da60055d");
+    }
+
+    /// The same files under CLS pooling are another model: its vectors
+    /// differ, so they never share cached vectors with the mean-pooled run.
+    ///
+    /// *Control:* drop the `pooling=cls` line from `fingerprint_record` ->
+    /// the two fingerprints collide.
+    #[test]
+    fn cls_pooling_over_the_same_files_is_another_fingerprint() {
+        let record = fingerprint_record(&[1; 32], &[2; 32], Pooling::Cls);
+        assert!(record.ends_with(&format!("tokenizers={TOKENIZERS_VERSION}\npooling=cls\n")), "{record}");
+        assert_ne!(
+            fingerprint(&[1; 32], &[2; 32], Pooling::Cls),
+            fingerprint(&[1; 32], &[2; 32], Pooling::Mean)
+        );
+    }
+
     #[test]
     fn the_fingerprint_depends_on_both_files() {
         let a = fingerprint(&[1; 32], &[2; 32], Pooling::Mean);

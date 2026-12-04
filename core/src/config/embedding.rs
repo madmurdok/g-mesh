@@ -659,4 +659,101 @@ mod tests {
             assert_eq!(parts(&in_dir), (true, QAT, None, None, None));
         });
     }
+
+    /// `qat` published but with no beta fitted over jina's cosines, and no
+    /// beta set: `l6` stands in from its own directory, marked unfitted.
+    /// Over CRE's cosines, or with a beta set, `qat` is kept.
+    ///
+    /// *Control:* drop the `Some(stand_in) if unfitted` arm of
+    /// `settle_rerank` -> `qat` is kept over jina's cosines.
+    #[test]
+    fn a_published_qat_unfitted_for_jina_gets_l6_marked_unfitted() {
+        pretend_published(|| {
+            for explicit in [true, false] {
+                let jina = settle_rerank(true, QAT, explicit, EmbedVariant::Jina, None, None);
+                assert_eq!((parts(&jina), jina.unfitted), ((true, L6, None, None, Some(QAT)), true));
+                assert_eq!(jina.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+
+                let set_dir =
+                    settle_rerank(true, QAT, explicit, EmbedVariant::Jina, Some(Path::new("/q")), None);
+                assert_eq!((set_dir.variant, set_dir.unfitted), (L6, true));
+                assert_eq!(set_dir.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+
+                let cre = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, None);
+                assert_eq!((cre.variant, cre.unpublished, cre.unfitted), (QAT, None, false));
+
+                let beta = settle_rerank(true, QAT, explicit, EmbedVariant::Jina, None, Some(3.0));
+                assert_eq!((beta.variant, beta.beta_override, beta.unfitted), (QAT, Some(3.0), false));
+            }
+        });
+    }
+
+    /// An unpublished `qat` is stood in for as unpublished, not unfitted,
+    /// over either embedding's cosines.
+    #[test]
+    fn an_unpublished_qat_is_not_marked_unfitted() {
+        for embed in EmbedVariant::ALL {
+            let settings = settle_rerank(true, QAT, true, embed, None, None);
+            assert_eq!((settings.variant, settings.unpublished, settings.unfitted), (L6, Some(QAT), false));
+        }
+    }
+
+    // --- the embedding model ----------------------------------------------
+
+    /// `select_embed_model` over `env` and a project whose `[embedding]
+    /// model` is `model`, with the lines logged.
+    fn embed_selected(env: Option<&str>, model: Option<&str>) -> ((String, bool), Vec<String>) {
+        let lookup =
+            |name: &str| (name == crate::knobs::EMBED_MODEL.name).then(|| env.map(OsString::from)).flatten();
+        let config = EmbeddingConfig { model: model.map(str::to_string) };
+        let mut lines = Vec::new();
+        let picked = select_embed_model(lookup, &config, |line| lines.push(line.to_string()));
+        (picked, lines)
+    }
+
+    /// A project with no model line has none chosen: the default, not
+    /// explicit. A model line is a choice whatever it names, the default's
+    /// own name included, so it survives a change of the default.
+    ///
+    /// *Control:* `explicit = model != DEFAULT_MODEL_NAME` in
+    /// `select_embed_model` -> the default's name reads as not chosen.
+    #[test]
+    fn a_model_line_is_an_explicit_choice_even_naming_the_default() {
+        let default = DEFAULT_MODEL_NAME.to_string();
+        assert_eq!(embed_selected(None, None), ((default.clone(), false), vec![]));
+        assert_eq!(embed_selected(None, Some(DEFAULT_MODEL_NAME)), ((default, true), vec![]));
+        assert_eq!(embed_selected(None, Some("my-model")), (("my-model".to_string(), true), vec![]));
+        assert_eq!(embed_selected(Some(""), None).0, (DEFAULT_MODEL_NAME.to_string(), false));
+    }
+
+    /// `G_MESH_EMBED_MODEL` naming a variant, by name or alias in any case,
+    /// beats the project and is canonicalised and explicit.
+    #[test]
+    fn the_environment_names_a_variant_canonically_and_explicitly() {
+        let cre = EmbedVariant::Cre.name().to_string();
+        assert_eq!(embed_selected(Some("CRE"), Some("my-model")), ((cre.clone(), true), vec![]));
+        assert_eq!(embed_selected(Some(" g-mesh-coderankembed-ft "), None), ((cre, true), vec![]));
+        assert_eq!(embed_selected(Some("jina"), None), ((DEFAULT_MODEL_NAME.to_string(), true), vec![]));
+    }
+
+    /// An environment value naming no variant logs one line naming the
+    /// accepted values, and the project's own setting decides.
+    ///
+    /// *Control:* return `(DEFAULT_MODEL_NAME, false)` for an unknown value
+    /// in `select_embed_model` -> the project's model is lost.
+    #[test]
+    fn an_unknown_environment_value_logs_one_line_and_falls_through_to_the_project() {
+        let (picked, lines) = embed_selected(Some("bogus"), Some("foo"));
+        assert_eq!(picked, ("foo".to_string(), true));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("G_MESH_EMBED_MODEL = \"bogus\" names no embedding model"), "{lines:?}");
+        assert!(
+            lines[0].contains("accepted: jina (jina-embeddings-v2-base-code), cre (g-mesh-coderankembed-ft)"),
+            "{lines:?}"
+        );
+
+        let (picked, lines) = embed_selected(Some("bogus"), None);
+        assert_eq!(picked, (DEFAULT_MODEL_NAME.to_string(), false));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
 }

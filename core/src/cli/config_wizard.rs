@@ -429,4 +429,61 @@ mod tests {
         assert_eq!(read_back.embedding.model.as_deref(), Some("answered-model"));
         assert_eq!(read_back.plugin.idle_timeout_minutes, 7);
     }
+
+    /// The project's state directory, removed on drop.
+    struct StateGuard<'a>(&'a std::path::Path);
+
+    impl Drop for StateGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(dir) = crate::paths::state_dir::project_dir(self.0) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// A model line naming the default is a choice: accepting it at the
+    /// prompt keeps it through a write and a read, and it still selects
+    /// explicitly.
+    ///
+    /// *Control:* `explicit = model != DEFAULT_MODEL_NAME` in
+    /// `select_embed_model` -> the kept line reads as not chosen.
+    #[test]
+    fn an_explicit_default_model_line_survives_the_wizard_and_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let _state = StateGuard(dir.path());
+        let jina = crate::embedding::DEFAULT_MODEL_NAME;
+        let chosen = ProjectConfig {
+            embedding: EmbeddingConfig { model: Some(jina.to_string()) },
+            ..ProjectConfig::default()
+        };
+        config::write_project_config(dir.path(), &chosen).unwrap();
+
+        let existing = config::read_project_config(dir.path()).unwrap();
+        let (updated, transcript) = run_project_wizard(&existing, "\n\n\n");
+        assert!(transcript.contains(&format!("Embedding model [{jina}]: ")), "{transcript}");
+        config::write_project_config(dir.path(), &updated).unwrap();
+
+        let read_back = config::read_project_config(dir.path()).unwrap();
+        assert_eq!(read_back.embedding.model.as_deref(), Some(jina));
+        assert_eq!(
+            crate::config::embedding::select_embed_model(|_| None, &read_back.embedding, |_| {}),
+            (jina.to_string(), true)
+        );
+    }
+
+    /// A project with no model chosen keeps none when the prompt is
+    /// accepted, so it follows the default; a typed name is a choice.
+    #[test]
+    fn accepting_the_model_prompt_with_none_chosen_keeps_none() {
+        let existing = ProjectConfig::default();
+        assert_eq!(existing.embedding.model, None);
+        let (updated, transcript) = run_project_wizard(&existing, "\n\n\n");
+        assert_eq!(updated.embedding.model, None);
+        assert!(
+            transcript.contains(&format!("Embedding model [{}]: ", crate::embedding::DEFAULT_MODEL_NAME)),
+            "{transcript}"
+        );
+        let (typed, _) = run_project_wizard(&existing, "jina-embeddings-v2-base-code\n\n\n");
+        assert_eq!(typed.embedding.model.as_deref(), Some("jina-embeddings-v2-base-code"));
+    }
 }

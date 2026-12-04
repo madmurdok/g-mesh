@@ -1131,4 +1131,56 @@ mod tests {
             assert_eq!(found.len(), 1, "find_definition's lookup still finds it");
         });
     }
+
+    /// Two nodes, `near` stored under `other` and nearer the query `[1, 0,
+    /// 0]` than `far`, stored under `mine`.
+    fn two_versions() -> Connection {
+        let conn = setup();
+        insert_node(&conn, "near", "pkg::near", "a.rs");
+        insert_node(&conn, "far", "pkg::far", "b.rs");
+        insert(&conn, "near", &[1.0, 0.0, 0.0], "other").unwrap();
+        insert(&conn, "far", &[0.6, 0.8, 0.0], "mine").unwrap();
+        conn
+    }
+
+    fn ids_of(results: &[SearchResult]) -> Vec<&str> {
+        results.iter().map(|r| r.symbol_id.as_str()).collect()
+    }
+
+    /// A vector another model made is never ranked against this model's
+    /// query, however near it scores: two models' cosines do not compare.
+    ///
+    /// *Control:* drop `WHERE v.embeddingVersion = ?2` from
+    /// `graph::search::by_vector` -> `near` leads the `mine` page.
+    #[test]
+    fn a_vector_from_another_embedding_version_is_never_ranked() {
+        let conn = two_versions();
+        assert_eq!(ids_of(&search(&conn, &[1.0, 0.0, 0.0], "mine", 10, None).unwrap().results), ["far"]);
+        assert_eq!(ids_of(&search(&conn, &[1.0, 0.0, 0.0], "other", 10, None).unwrap().results), ["near"]);
+    }
+
+    /// A rerank continuation re-reads its window by id under the same
+    /// version: an id whose vector another model made is skipped.
+    ///
+    /// *Control:* drop `AND v.embeddingVersion = ?3` from
+    /// `graph::search::hits_by_id` -> `near` comes back.
+    #[test]
+    fn rows_by_id_skip_a_vector_from_another_embedding_version() {
+        let conn = two_versions();
+        let ids = ["near".to_string(), "far".to_string()];
+        assert_eq!(ids_of(&rows_by_id(&conn, &[1.0, 0.0, 0.0], "mine", &ids).unwrap()), ["far"]);
+        assert_eq!(ids_of(&rows_by_id(&conn, &[1.0, 0.0, 0.0], "other", &ids).unwrap()), ["near"]);
+    }
+
+    /// The stored-vector count a partial page's cursor carries counts only
+    /// the vectors the search ranks from.
+    ///
+    /// *Control:* drop the `WHERE` from `vectors::count_embedded_nodes` ->
+    /// both rows count.
+    #[test]
+    fn the_embedded_count_is_of_this_embedding_version_only() {
+        let conn = two_versions();
+        assert_eq!(vectors::count_embedded_nodes(&conn, "mine").unwrap(), 1);
+        assert_eq!(vectors::count_embedded_nodes(&conn, "absent").unwrap(), 0);
+    }
 }
