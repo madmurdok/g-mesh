@@ -676,13 +676,11 @@ impl EmbeddingModel {
         tokenizer
             .with_truncation(Some(TruncationParams { max_length: max_sequence_length, ..Default::default() }))
             .map_err(|err| anyhow!("failed to configure tokenizer truncation: {err}"))?;
+        // Read before the padding is dropped below.
+        let pad_id = pad_id_of(&tokenizer);
         // Some exported tokenizer.json files carry a padding config; a batch
         // of one needs none, and pooling must see only the text's own tokens.
-        let declared_pad_id = tokenizer.get_padding().map(|padding| padding.pad_id);
         tokenizer.with_padding(None);
-        // The tokenizer's own padding token when it declares one, read before
-        // the padding is dropped above; else `<pad>`, else 0.
-        let pad_id = declared_pad_id.or_else(|| tokenizer.token_to_id("<pad>")).map_or(0, i64::from);
 
         let mut builder = Session::builder()
             .context("failed to create ONNX session builder")?
@@ -1027,6 +1025,13 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     dot / (norm_a.sqrt() * norm_b.sqrt())
 }
 
+/// The id a batch pads its shorter rows with: the tokenizer's own padding
+/// token when it declares one, else `<pad>`, else 0.
+fn pad_id_of(tokenizer: &Tokenizer) -> i64 {
+    let declared = tokenizer.get_padding().map(|padding| padding.pad_id);
+    declared.or_else(|| tokenizer.token_to_id("<pad>")).map_or(0, i64::from)
+}
+
 /// Where the weights for `model_name` are expected to live:
 /// `~/.g-mesh/models/<model_name>/`, or `dir_override` (`$G_MESH_MODEL_DIR`,
 /// read by `config::embedding::model_dir`) if set.
@@ -1195,6 +1200,37 @@ mod tests {
         assert_eq!(cosine_similarity(&zero, &a), 0.0);
     }
 
+    /// A `tokenizer.json` with a word-level vocabulary of `vocab` and the
+    /// `padding` section `padding` (JSON, `null` for none).
+    fn tokenizer_with(vocab: &str, padding: &str) -> Tokenizer {
+        let json = format!(
+            r#"{{"version":"1.0","truncation":null,"padding":{padding},"added_tokens":[],
+                "normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,
+                "model":{{"type":"WordLevel","vocab":{vocab},"unk_token":"[UNK]"}}}}"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(TOKENIZER_FILE_NAME);
+        std::fs::write(&path, json).unwrap();
+        Tokenizer::from_file(&path).unwrap()
+    }
+
+    /// The pad id is the tokenizer's declared padding token (CRE declares
+    /// `[PAD]` = 0 while its vocabulary could also hold `<pad>`); without a
+    /// padding section it is `<pad>` (jina's 1); without either it is 0.
+    #[test]
+    fn the_pad_id_is_the_declared_padding_token_else_pad_else_zero() {
+        let cre_padding = r#"{"strategy":"BatchLongest","direction":"Right","pad_to_multiple_of":null,
+            "pad_id":0,"pad_type_id":0,"pad_token":"[PAD]"}"#;
+        let with_both = r#"{"[PAD]":0,"<pad>":1,"[UNK]":2,"a":3}"#;
+        let jina_like = r#"{"<s>":0,"<pad>":1,"</s>":2,"[UNK]":3}"#;
+        let without_pad = r#"{"[UNK]":5,"a":6}"#;
+
+        assert_eq!(pad_id_of(&tokenizer_with(with_both, cre_padding)), 0);
+        assert_eq!(pad_id_of(&tokenizer_with(with_both, "null")), 1);
+        assert_eq!(pad_id_of(&tokenizer_with(jina_like, "null")), 1);
+        assert_eq!(pad_id_of(&tokenizer_with(without_pad, "null")), 0);
+    }
+
     // -----------------------------------------------------------------------
     // Tests that need the real weights
     //
@@ -1305,6 +1341,34 @@ mod tests {
         let model = load_test_model();
 
         let query = model.embed("read a file from disk and return its contents as a string").unwrap();
+        let matching = model
+            .embed("fn read_to_string(path: &Path) -> io::Result<String> { fs::read_to_string(path) }")
+            .unwrap();
+        let other =
+            model.embed("fn spawn_worker_thread(pool: &ThreadPool) { pool.execute(|| {}); }").unwrap();
+
+        let hit = cosine_similarity(&query, &matching);
+        let miss = cosine_similarity(&query, &other);
+        assert!(hit > miss, "query->matching {hit} should beat query->unrelated {miss}");
+    }
+
+    /// The test above for CodeRankEmbed, whose queries carry its prefix. The
+    /// weights are `~/.g-mesh/models/g-mesh-coderankembed-ft/`, or
+    /// `G_MESH_MODEL_DIR` when set (then run this test alone).
+    #[test]
+    #[ignore = "needs the real CRE weights; see the comment above"]
+    fn a_prefixed_query_is_closer_to_the_code_it_describes_under_cre() {
+        let variant = EmbedVariant::Cre;
+        let dir_override = std::env::var_os(MODEL_DIR_ENV).map(PathBuf::from);
+        let dir = default_model_dir_from(dir_override.as_deref(), variant.name()).unwrap();
+        let model = EmbeddingModel::load_with_spec(&dir, variant.encoder_spec())
+            .unwrap_or_else(|err| panic!("could not load the CRE model from {}: {err:#}", dir.display()));
+        let prefix = variant.query_prefix();
+        assert!(!prefix.is_empty(), "CRE's queries take a prefix");
+
+        let query = model
+            .embed(&format!("{prefix}read a file from disk and return its contents as a string"))
+            .unwrap();
         let matching = model
             .embed("fn read_to_string(path: &Path) -> io::Result<String> { fs::read_to_string(path) }")
             .unwrap();
