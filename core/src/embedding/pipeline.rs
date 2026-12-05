@@ -2560,6 +2560,8 @@ mod tests {
     ///
     /// *Control:* drop the not-fetched branch of `resolve_model` -> `cre`
     /// loads with jina's files present.
+    // unix only: dirs::home_dir ignores HOME on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_default_cre_not_fetched_falls_back_to_a_fetched_jina() {
         let home = tempfile::tempdir().unwrap();
@@ -2576,6 +2578,8 @@ mod tests {
     }
 
     /// The child half of [`a_default_cre_not_fetched_falls_back_to_a_fetched_jina`].
+    // unix only: dirs::home_dir ignores HOME on Windows.
+    #[cfg(unix)]
     #[test]
     fn not_fetched_child() {
         let Some(home) = std::env::var_os(NOT_FETCHED_HOME_ENV).map(PathBuf::from) else { return };

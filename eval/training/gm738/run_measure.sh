@@ -150,7 +150,7 @@ install_jobs() {
     fi
     mkdir -p "$JOBS"
     cp "$stg"/*.toml "$JOBS/"
-    echo "installed $(cd "$stg" && ls ./*.toml | tr '\n' ' ') into $JOBS" >> "$lg"
+    echo "installed $(cd "$stg" && for f in ./*.toml; do printf '%s ' "$f"; done) into $JOBS" >> "$lg"
     summary "budget (g5) of $name ok: $(tr '\n' ';' < "$stg/budget.txt")"
 }
 # stage_a <J' arm> <label> [final result.json]: matched floors of J' vs the base, stage A
@@ -285,9 +285,11 @@ done
 "$PY" "$G730/eval_checks.py" s5 --result "$RUN/out/shuffled/result.json" > "$OUT/s5.txt" 2>&1 \
     || { summary "S5 dev (shuffled control) FAILED: $(tr '\n' ' ' < "$OUT/s5.txt" | cut -c1-300)"; false; }
 REG="$G730/register_arms.py"
-"$PY" "$REG" embed --name "$JP_ARM" --base jina --src "$RUN/out/final/onnx-int8" --role quality >> "$OUT/eval.log" 2>&1
-"$PY" "$REG" embed --name "$JP_SHUF" --base jina --src "$RUN/out/shuffled/onnx-int8" --role informational >> "$OUT/eval.log" 2>&1
-"$PY" "$REG" verify >> "$OUT/eval.log" 2>&1
+{
+    "$PY" "$REG" embed --name "$JP_ARM" --base jina --src "$RUN/out/final/onnx-int8" --role quality
+    "$PY" "$REG" embed --name "$JP_SHUF" --base jina --src "$RUN/out/shuffled/onnx-int8" --role informational
+    "$PY" "$REG" verify
+} >> "$OUT/eval.log" 2>&1
 for arm in "$JP_ARM" "$JP_SHUF"; do
     for c in $V2_CORPORA; do
         nice -n 10 "$BIN" debug-embed-eval run --eval-dir "$V2" --variant "$arm" --corpus "$c" --out "$V2_RUNS" >> "$OUT/v2.log" 2>&1
