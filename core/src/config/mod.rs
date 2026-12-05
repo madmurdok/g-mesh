@@ -44,6 +44,7 @@
 //! [`crate::embedding::EmbeddingSettings`], once per daemon or CLI run.
 
 pub mod embedding;
+mod migrate;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,16 +123,14 @@ impl Default for DaemonConfig {
 }
 
 /// `[embedding]`: which embedding model this project's semantic search uses.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EmbeddingConfig {
-    pub model: String,
-}
-
-impl Default for EmbeddingConfig {
-    fn default() -> Self {
-        Self { model: crate::embedding::DEFAULT_MODEL_NAME.to_string() }
-    }
+    /// `None`: no model chosen, so the built-in default applies and follows
+    /// it when it changes. `Some`: a choice, written as it is on every save,
+    /// the default's own name included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -236,9 +235,13 @@ pub fn global_config_path() -> Result<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Reads the project's `config.toml`, or the documented defaults if it does
-/// not exist.
+/// not exist. The file's pending one-shot migrations
+/// ([`migrate::migrate_project_config`]) run first; one that fails logs a
+/// line and the read goes on.
 pub fn read_project_config(root: &Path) -> Result<ProjectConfig> {
-    read_toml_or_default(&project_config_path(root)?)
+    let path = project_config_path(root)?;
+    migrate::migrate_project_config(&path);
+    read_toml_or_default(&path)
 }
 
 /// Writes the project's `config.toml`, creating its state directory
@@ -250,7 +253,10 @@ pub fn read_project_config(root: &Path) -> Result<ProjectConfig> {
 /// be the one kind of state directory `clean orphaned` could never judge.
 pub fn write_project_config(root: &Path, config: &ProjectConfig) -> Result<()> {
     StateDir::ensure(root)?;
-    write_toml(&project_config_path(root)?, config)
+    let path = project_config_path(root)?;
+    write_toml(&path, config)?;
+    migrate::mark_written(&path);
+    Ok(())
 }
 
 /// Reads the global `config.toml`, or the documented defaults if it does
@@ -303,7 +309,7 @@ mod tests {
         assert_eq!(config, ProjectConfig::default());
         assert_eq!(config.plugin.idle_timeout_minutes, 60);
         assert_eq!(config.daemon.core_idle_timeout_hours, 24);
-        assert_eq!(config.embedding.model, "jina-embeddings-v2-base-code");
+        assert_eq!(config.embedding.model, None);
     }
 
     #[test]
@@ -349,7 +355,7 @@ mod tests {
         let config = ProjectConfig {
             plugin: PluginConfig { idle_timeout_minutes: 15, memory_limit_mb: Some(4096) },
             daemon: DaemonConfig { core_idle_timeout_hours: 8 },
-            embedding: EmbeddingConfig { model: "custom-model".to_string() },
+            embedding: EmbeddingConfig { model: Some("custom-model".to_string()) },
         };
         write_toml(&path, &config).unwrap();
 
@@ -410,7 +416,7 @@ mod tests {
         // Omitted [daemon] and [embedding] tables still fall back to their
         // documented defaults.
         assert_eq!(config.daemon.core_idle_timeout_hours, 24);
-        assert_eq!(config.embedding.model, "jina-embeddings-v2-base-code");
+        assert_eq!(config.embedding.model, None);
     }
 
     #[test]
@@ -461,5 +467,111 @@ mod tests {
     fn global_config_path_is_config_toml_directly_under_the_g_mesh_home() {
         let home = crate::paths::g_mesh_home().unwrap();
         assert_eq!(global_config_path().unwrap(), home.join("config.toml"));
+    }
+
+    /// A project's state directory, removed on drop.
+    struct Project {
+        root: tempfile::TempDir,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            Self { root: tempfile::tempdir().unwrap() }
+        }
+
+        fn root(&self) -> &Path {
+            self.root.path()
+        }
+
+        fn config_text(&self) -> String {
+            fs::read_to_string(project_config_path(self.root()).unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            if let Ok(dir) = project_dir(self.root.path()) {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    const OLD_DEFAULT_LINE: &str = "model = \"jina-embeddings-v2-base-code\"";
+
+    /// A project that chose no model is written with no model line, so it
+    /// follows the default; a chosen model, the default's own name
+    /// included, is written.
+    ///
+    /// *Control:* `skip_serializing_if` that also skips the default's name
+    /// on `EmbeddingConfig::model` -> the chosen default is not written.
+    #[test]
+    fn only_a_chosen_model_is_written() {
+        let unchosen = toml::to_string_pretty(&ProjectConfig::default()).unwrap();
+        assert!(!unchosen.lines().any(|line| line.trim_start().starts_with("model")), "{unchosen}");
+        let chosen = ProjectConfig {
+            embedding: EmbeddingConfig { model: Some(crate::embedding::DEFAULT_MODEL_NAME.to_string()) },
+            ..ProjectConfig::default()
+        };
+        let text = toml::to_string_pretty(&chosen).unwrap();
+        assert!(text.lines().any(|line| line == OLD_DEFAULT_LINE), "{text}");
+    }
+
+    /// Reading a config `init` wrote before drops its default model line
+    /// once; the same line written afterwards is the user's and is read.
+    #[test]
+    fn reading_an_old_init_config_drops_its_default_model_line_once() {
+        let project = Project::new();
+        let state = StateDir::ensure(project.root()).unwrap();
+        let path = project_config_path(project.root()).unwrap();
+        assert_eq!(path.parent(), Some(state.path()));
+        let old = format!("[embedding]\n{OLD_DEFAULT_LINE}\n");
+        fs::write(&path, &old).unwrap();
+
+        assert_eq!(read_project_config(project.root()).unwrap().embedding.model, None);
+        assert_eq!(project.config_text(), "[embedding]\n");
+
+        fs::write(&path, &old).unwrap();
+        assert_eq!(
+            read_project_config(project.root()).unwrap().embedding.model.as_deref(),
+            Some(crate::embedding::DEFAULT_MODEL_NAME)
+        );
+        assert_eq!(project.config_text(), old);
+    }
+
+    /// A config this version writes is never migrated: its model line is a
+    /// choice, kept by the next read, the default's own name included.
+    ///
+    /// *Control:* drop the `migrate::mark_written` call from
+    /// `write_project_config` -> the read removes the line.
+    #[test]
+    fn a_model_line_this_version_writes_survives_the_next_read() {
+        let project = Project::new();
+        let chosen = ProjectConfig {
+            embedding: EmbeddingConfig { model: Some(crate::embedding::DEFAULT_MODEL_NAME.to_string()) },
+            ..ProjectConfig::default()
+        };
+        write_project_config(project.root(), &chosen).unwrap();
+        assert_eq!(read_project_config(project.root()).unwrap(), chosen);
+        assert!(project.config_text().lines().any(|line| line == OLD_DEFAULT_LINE));
+    }
+
+    /// An unparseable config still fails the read as before, the migration
+    /// notwithstanding, and is left as it was.
+    #[test]
+    fn an_unparseable_config_still_fails_the_read_unchanged() {
+        let project = Project::new();
+        StateDir::ensure(project.root()).unwrap();
+        let broken = format!("[embedding]\n{OLD_DEFAULT_LINE}\nbroken =\n");
+        fs::write(project_config_path(project.root()).unwrap(), &broken).unwrap();
+        assert!(read_project_config(project.root()).is_err());
+        assert_eq!(project.config_text(), broken);
+    }
+
+    /// No config: the defaults, and no state directory made by the read.
+    #[test]
+    fn reading_a_missing_config_makes_no_state_directory() {
+        let project = Project::new();
+        assert_eq!(read_project_config(project.root()).unwrap(), ProjectConfig::default());
+        assert!(!project_dir(project.root()).unwrap().exists());
     }
 }

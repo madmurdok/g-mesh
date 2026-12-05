@@ -213,6 +213,7 @@ use serde::Serialize;
 
 use super::query_shapes::QueryShapes;
 use super::search_code::SearchResult;
+use crate::embedding::variant::{EmbedVariant, Floors, CRE_FLOORS};
 
 /// Why this page is not a match.
 ///
@@ -279,25 +280,27 @@ const SPECIFIER_EXPLANATION: &str =
 /// language whose manifest has gone missing.
 const DEFAULT_FLOOR: f64 = 0.53;
 
-/// The similarity floor for `language`, measured per language because
-/// doc-comment density is not a constant - see this module's doc comment for
-/// the full table, the sample, and the held-out check.
+/// The jina int8 model's floors on the structured text, fitted on name
+/// queries (ADR 0012). TypeScript's is the lowest of the four, so
+/// [`DEFAULT_FLOOR`] must equal it.
+const JINA_FLOORS: Floors =
+    Floors { go: 0.57, python: 0.59, rust: 0.57, typescript: 0.53, default: DEFAULT_FLOOR };
+
+/// The similarity floor for `language` under `variant`'s cosines, measured
+/// per embedder (cosine scales differ between models) and per language
+/// because doc-comment density is not a constant - see this module's doc
+/// comment for jina's table, the sample, and the held-out check.
 ///
 /// Matched on the manifest's own `language` id, spelled exactly as
 /// `nodes.language` and `plugin_manifest` spell it, for the reason
 /// `provenance::Provenance::language` gives: an agent cross-referencing the
 /// two must never meet two spellings of one language.
-pub(crate) fn floor(language: &str) -> f64 {
-    // The int8 model's floors on the structured text, fitted on name
-    // queries (ADR 0012).
-    match language {
-        "go" => 0.57,
-        "python" => 0.59,
-        "rust" => 0.57,
-        // The lowest of the four: DEFAULT_FLOOR must equal it.
-        "typescript" => 0.53,
-        _ => DEFAULT_FLOOR,
-    }
+pub(crate) fn floor(variant: EmbedVariant, language: &str) -> f64 {
+    let floors = match variant {
+        EmbedVariant::Jina => &JINA_FLOORS,
+        EmbedVariant::Cre => &CRE_FLOORS,
+    };
+    floors.of(language)
 }
 
 /// Whether `language` refuses `query` as one of its symbols: the trimmed,
@@ -347,12 +350,18 @@ pub(super) fn is_prose_query(query: &str) -> bool {
 /// Each row against its own language's floor, not the page's best row
 /// against one of them: in a polyglot repository a page can mix languages,
 /// and a Go hit at 0.58 and a TypeScript hit at 0.58 are not worth the same.
-fn below_floor(shapes: &QueryShapes, query: &str, cursor: Option<&str>, results: &[SearchResult]) -> bool {
+fn below_floor(
+    variant: EmbedVariant,
+    shapes: &QueryShapes,
+    query: &str,
+    cursor: Option<&str>,
+    results: &[SearchResult],
+) -> bool {
     cursor.is_none()
         && !results.is_empty()
         && results
             .iter()
-            .all(|hit| hit.score < floor(&hit.language) || refuses_row(shapes, &hit.language, query))
+            .all(|hit| hit.score < floor(variant, &hit.language) || refuses_row(shapes, &hit.language, query))
 }
 
 /// The verdict for one `search_code` page, or `None` when there is nothing
@@ -376,6 +385,7 @@ fn below_floor(shapes: &QueryShapes, query: &str, cursor: Option<&str>, results:
 /// - **The query is prose.** A below-floor prose page gets
 ///   [`low_similarity`] instead; only a name query is told *no*.
 pub(super) fn verdict(
+    variant: EmbedVariant,
     shapes: &QueryShapes,
     query: &str,
     cursor: Option<&str>,
@@ -390,7 +400,7 @@ pub(super) fn verdict(
             explanation: SPECIFIER_EXPLANATION,
         });
     }
-    (below_floor(shapes, query, cursor, results) && !is_prose_query(query)).then_some(NoMatch {
+    (below_floor(variant, shapes, query, cursor, results) && !is_prose_query(query)).then_some(NoMatch {
         reason: NoMatchReason::BelowSimilarityFloor,
         explanation: BELOW_FLOOR_EXPLANATION,
     })
@@ -404,12 +414,13 @@ pub(super) fn verdict(
 /// `None` on a name query, where [`verdict`] speaks instead, and on every
 /// page [`verdict`] would stay silent about for the same reasons.
 pub(super) fn low_similarity(
+    variant: EmbedVariant,
     shapes: &QueryShapes,
     query: &str,
     cursor: Option<&str>,
     results: &[SearchResult],
 ) -> Option<&'static str> {
-    (below_floor(shapes, query, cursor, results) && is_prose_query(query))
+    (below_floor(variant, shapes, query, cursor, results) && is_prose_query(query))
         .then_some(LOW_SIMILARITY_EXPLANATION)
 }
 
@@ -417,12 +428,13 @@ pub(super) fn low_similarity(
 /// "Nothing close" is not known while vectors are missing, so the floor's
 /// verdict is withheld; the one about the query's shape still stands.
 pub(super) fn partial_verdict(
+    variant: EmbedVariant,
     shapes: &QueryShapes,
     query: &str,
     cursor: Option<&str>,
     results: &[SearchResult],
 ) -> Option<NoMatch> {
-    verdict(shapes, query, cursor, results)
+    verdict(variant, shapes, query, cursor, results)
         .filter(|no_match| no_match.reason == NoMatchReason::QueryIsAPathOrPackage)
 }
 
@@ -446,8 +458,8 @@ mod tests {
     fn a_page_whose_best_row_clears_its_floor_says_nothing() {
         let page = [hit(0.54, "typescript"), hit(0.30, "typescript")];
         for query in ["parses a config file", "parseConfigFile"] {
-            assert_eq!(verdict(shipped(), query, None, &page), None, "{query}");
-            assert_eq!(low_similarity(shipped(), query, None, &page), None, "{query}");
+            assert_eq!(verdict(EmbedVariant::Jina, shipped(), query, None, &page), None, "{query}");
+            assert_eq!(low_similarity(EmbedVariant::Jina, shipped(), query, None, &page), None, "{query}");
         }
     }
 
@@ -455,12 +467,13 @@ mod tests {
     fn a_page_whose_every_row_is_below_its_floor_is_a_no() {
         let page = [hit(0.49, "typescript"), hit(0.30, "typescript")];
 
-        let verdict = verdict(shipped(), "parseConfigFile", None, &page).expect("this page is not a match");
+        let verdict = verdict(EmbedVariant::Jina, shipped(), "parseConfigFile", None, &page)
+            .expect("this page is not a match");
 
         assert_eq!(verdict.reason, NoMatchReason::BelowSimilarityFloor);
         assert_eq!(verdict.explanation, BELOW_FLOOR_EXPLANATION, "a name keeps today's wording");
         assert_eq!(
-            low_similarity(shipped(), "parseConfigFile", None, &page),
+            low_similarity(EmbedVariant::Jina, shipped(), "parseConfigFile", None, &page),
             None,
             "a name is never told 'low'"
         );
@@ -473,18 +486,18 @@ mod tests {
     fn a_prose_query_below_its_floor_is_low_similarity_not_a_no() {
         let page = [hit(0.49, "typescript"), hit(0.30, "typescript")];
 
-        assert_eq!(verdict(shipped(), "parses a config file", None, &page), None);
+        assert_eq!(verdict(EmbedVariant::Jina, shipped(), "parses a config file", None, &page), None);
         assert_eq!(
-            low_similarity(shipped(), "parses a config file", None, &page),
+            low_similarity(EmbedVariant::Jina, shipped(), "parses a config file", None, &page),
             Some(LOW_SIMILARITY_EXPLANATION)
         );
         assert_eq!(
-            low_similarity(shipped(), "parses a config file", Some("c"), &page),
+            low_similarity(EmbedVariant::Jina, shipped(), "parses a config file", Some("c"), &page),
             None,
             "a continuation is not judged"
         );
         assert_eq!(
-            low_similarity(shipped(), "parses a config file", None, &[]),
+            low_similarity(EmbedVariant::Jina, shipped(), "parses a config file", None, &[]),
             None,
             "an empty page speaks for itself"
         );
@@ -502,11 +515,11 @@ mod tests {
         }
         let page = [hit(0.10, "rust")];
         assert!(
-            verdict(shipped(), "  readFile  ", None, &page).is_some(),
+            verdict(EmbedVariant::Jina, shipped(), "  readFile  ", None, &page).is_some(),
             "a padded name keeps the hard verdict"
         );
-        assert_eq!(low_similarity(shipped(), "  readFile  ", None, &page), None);
-        assert!(low_similarity(shipped(), "  read file  ", None, &page).is_some());
+        assert_eq!(low_similarity(EmbedVariant::Jina, shipped(), "  readFile  ", None, &page), None);
+        assert!(low_similarity(EmbedVariant::Jina, shipped(), "  read file  ", None, &page).is_some());
     }
 
     /// The sentence may not vouch for the row it cannot vouch for, may not
@@ -525,10 +538,13 @@ mod tests {
     /// Rust's 0.57, Python's 0.59 and Go's 0.57.
     #[test]
     fn one_score_is_a_match_in_one_language_and_not_in_another() {
-        assert_eq!(verdict(shipped(), "readFile", None, &[hit(0.54, "typescript")]), None);
+        assert_eq!(
+            verdict(EmbedVariant::Jina, shipped(), "readFile", None, &[hit(0.54, "typescript")]),
+            None
+        );
         for language in ["rust", "python", "go"] {
             assert!(
-                verdict(shipped(), "readFile", None, &[hit(0.54, language)]).is_some(),
+                verdict(EmbedVariant::Jina, shipped(), "readFile", None, &[hit(0.54, language)]).is_some(),
                 "0.54 must be below {language}'s floor"
             );
         }
@@ -541,19 +557,27 @@ mod tests {
     /// 0.55) and this fails.
     #[test]
     fn the_shipped_floors_are_the_structured_texts() {
-        let shipped: Vec<f64> = ["go", "python", "rust", "typescript"].iter().map(|l| floor(l)).collect();
+        let shipped: Vec<f64> =
+            ["go", "python", "rust", "typescript"].iter().map(|l| floor(EmbedVariant::Jina, l)).collect();
         assert_eq!(shipped, vec![0.57, 0.59, 0.57, 0.53]);
-        assert_eq!(floor("kotlin"), 0.53);
+        assert_eq!(floor(EmbedVariant::Jina, "kotlin"), 0.53);
     }
 
     /// A language nothing has calibrated falls to the lowest measured floor,
     /// so it under-fires rather than inventing a threshold for it.
     #[test]
     fn an_unmeasured_language_uses_the_lowest_measured_floor() {
-        assert_eq!(floor("kotlin"), DEFAULT_FLOOR);
-        assert_eq!(DEFAULT_FLOOR, floor("typescript"), "the default must be the lowest measured floor");
+        assert_eq!(floor(EmbedVariant::Jina, "kotlin"), DEFAULT_FLOOR);
+        assert_eq!(
+            DEFAULT_FLOOR,
+            floor(EmbedVariant::Jina, "typescript"),
+            "the default must be the lowest measured floor"
+        );
         for language in ["go", "python", "rust"] {
-            assert!(floor(language) > DEFAULT_FLOOR, "{language} must sit above the default");
+            assert!(
+                floor(EmbedVariant::Jina, language) > DEFAULT_FLOOR,
+                "{language} must sit above the default"
+            );
         }
     }
 
@@ -563,8 +587,24 @@ mod tests {
     /// a single global floor taken from either language.
     #[test]
     fn a_mixed_language_page_judges_each_row_by_its_own_floor() {
-        assert_eq!(verdict(shipped(), "readFile", None, &[hit(0.54, "go"), hit(0.54, "typescript")]), None);
-        assert!(verdict(shipped(), "readFile", None, &[hit(0.54, "go"), hit(0.49, "typescript")]).is_some());
+        assert_eq!(
+            verdict(
+                EmbedVariant::Jina,
+                shipped(),
+                "readFile",
+                None,
+                &[hit(0.54, "go"), hit(0.54, "typescript")]
+            ),
+            None
+        );
+        assert!(verdict(
+            EmbedVariant::Jina,
+            shipped(),
+            "readFile",
+            None,
+            &[hit(0.54, "go"), hit(0.49, "typescript")]
+        )
+        .is_some());
     }
 
     /// The measured case the floor cannot catch: `@excalidraw/element` scores
@@ -576,8 +616,8 @@ mod tests {
     fn a_specifier_is_a_no_at_a_score_no_floor_would_refuse() {
         let page = [hit(0.699, "typescript")];
 
-        let verdict =
-            verdict(shipped(), "@excalidraw/element", None, &page).expect("a specifier is never a match");
+        let verdict = verdict(EmbedVariant::Jina, shipped(), "@excalidraw/element", None, &page)
+            .expect("a specifier is never a match");
 
         assert_eq!(verdict.reason, NoMatchReason::QueryIsAPathOrPackage);
     }
@@ -597,7 +637,7 @@ mod tests {
         assert!(ts("  src/db/connection.ts  "));
         let page = [hit(0.10, "typescript")];
         assert_eq!(
-            verdict(shipped(), "serialize/deserialize the config", None, &page),
+            verdict(EmbedVariant::Jina, shipped(), "serialize/deserialize the config", None, &page),
             None,
             "a prose query below the floor is told 'low', never 'no'"
         );
@@ -619,10 +659,14 @@ mod tests {
         let page = [hit(0.90, "typescript"), hit(0.90, "typescript")];
 
         assert_eq!(
-            verdict(&shapes, "@scope/pkg", None, &page).map(|v| v.reason),
+            verdict(EmbedVariant::Jina, &shapes, "@scope/pkg", None, &page).map(|v| v.reason),
             Some(NoMatchReason::QueryIsAPathOrPackage)
         );
-        assert_eq!(verdict(&shapes, "src/lib.ts", None, &page), None, "typescript here declares only `@`");
+        assert_eq!(
+            verdict(EmbedVariant::Jina, &shapes, "src/lib.ts", None, &page),
+            None,
+            "typescript here declares only `@`"
+        );
     }
 
     /// A fake language's shapes judge only that language's rows: declaring
@@ -633,9 +677,9 @@ mod tests {
         let shapes = QueryShapes::of(&[("typescript", NonSymbolShapes::default()), ("fake", slash_only())]);
         let ts_page = [hit(0.90, "typescript")];
 
-        assert_eq!(verdict(&shapes, "src/lib.ts", None, &ts_page), None);
+        assert_eq!(verdict(EmbedVariant::Jina, &shapes, "src/lib.ts", None, &ts_page), None);
         assert_eq!(
-            verdict(&shapes, "src/lib.ts", None, &[hit(0.90, "fake")]).map(|v| v.reason),
+            verdict(EmbedVariant::Jina, &shapes, "src/lib.ts", None, &[hit(0.90, "fake")]).map(|v| v.reason),
             Some(NoMatchReason::QueryIsAPathOrPackage),
             "the control: the same score in the refusing language is a specifier"
         );
@@ -650,12 +694,16 @@ mod tests {
 
         let low = [hit(0.95, "fake"), hit(0.40, "typescript")];
         assert_eq!(
-            verdict(&shapes, "src/lib.ts", None, &low).map(|v| v.reason),
+            verdict(EmbedVariant::Jina, &shapes, "src/lib.ts", None, &low).map(|v| v.reason),
             Some(NoMatchReason::BelowSimilarityFloor),
             "the refused 0.95 row is not evidence of a match"
         );
         let high = [hit(0.95, "fake"), hit(0.60, "typescript")];
-        assert_eq!(verdict(&shapes, "src/lib.ts", None, &high), None, "the accepting row clears its floor");
+        assert_eq!(
+            verdict(EmbedVariant::Jina, &shapes, "src/lib.ts", None, &high),
+            None,
+            "the accepting row clears its floor"
+        );
     }
 
     /// The shipped Python manifest refuses a leading `.` (a relative import);
@@ -672,12 +720,12 @@ mod tests {
 
         for query in [".models", "..pkg.mod"] {
             assert_eq!(
-                verdict(shipped(), query, None, &python).map(|v| v.reason),
+                verdict(EmbedVariant::Jina, shipped(), query, None, &python).map(|v| v.reason),
                 Some(NoMatchReason::QueryIsAPathOrPackage),
                 "{query}"
             );
-            assert_eq!(verdict(shipped(), query, None, &mixed), None, "{query}");
-            assert_eq!(verdict(shipped(), query, None, &[]), None, "{query}");
+            assert_eq!(verdict(EmbedVariant::Jina, shipped(), query, None, &mixed), None, "{query}");
+            assert_eq!(verdict(EmbedVariant::Jina, shipped(), query, None, &[]), None, "{query}");
         }
     }
 
@@ -689,12 +737,12 @@ mod tests {
         let some = QueryShapes::of(&[("typescript", NonSymbolShapes::default()), ("fake", slash_only())]);
 
         assert_eq!(
-            verdict(&all, "src/lib.ts", None, &[]).map(|v| v.reason),
+            verdict(EmbedVariant::Jina, &all, "src/lib.ts", None, &[]).map(|v| v.reason),
             Some(NoMatchReason::QueryIsAPathOrPackage)
         );
-        assert_eq!(verdict(&some, "src/lib.ts", None, &[]), None);
+        assert_eq!(verdict(EmbedVariant::Jina, &some, "src/lib.ts", None, &[]), None);
         assert_eq!(
-            verdict(&QueryShapes::default(), "src/lib.ts", None, &[]),
+            verdict(EmbedVariant::Jina, &QueryShapes::default(), "src/lib.ts", None, &[]),
             None,
             "no languages refuse nothing"
         );
@@ -704,7 +752,7 @@ mod tests {
     /// different one - see [`verdict`]'s doc comment.
     #[test]
     fn an_empty_page_is_left_to_speak_for_itself() {
-        assert_eq!(verdict(shipped(), "reads a file", None, &[]), None);
+        assert_eq!(verdict(EmbedVariant::Jina, shipped(), "reads a file", None, &[]), None);
     }
 
     /// The wire spelling, pinned here rather than only where it is built:
@@ -729,13 +777,57 @@ mod tests {
     fn a_partial_page_withholds_the_floor_verdict_but_not_the_specifier_one() {
         let page = [hit(0.10, "typescript")];
         assert!(
-            verdict(shipped(), "readFile", None, &page).is_some(),
+            verdict(EmbedVariant::Jina, shipped(), "readFile", None, &page).is_some(),
             "the control: complete, this page is a no"
         );
-        assert_eq!(partial_verdict(shipped(), "readFile", None, &page), None);
+        assert_eq!(partial_verdict(EmbedVariant::Jina, shipped(), "readFile", None, &page), None);
         assert_eq!(
-            partial_verdict(shipped(), "@excalidraw/element", None, &page).map(|v| v.reason),
+            partial_verdict(EmbedVariant::Jina, shipped(), "@excalidraw/element", None, &page)
+                .map(|v| v.reason),
             Some(NoMatchReason::QueryIsAPathOrPackage)
         );
+    }
+
+    /// Each embedder has its own floors: CRE's come from its table, jina's
+    /// are unchanged, and a language nothing calibrated takes the variant's
+    /// own default.
+    ///
+    /// *Control:* make `floor` read `JINA_FLOORS` whatever the variant ->
+    /// the CRE rows read jina's floors.
+    #[test]
+    fn each_variant_judges_by_its_own_floors() {
+        let languages = ["go", "python", "rust", "typescript", "kotlin"];
+        let of = |variant| languages.iter().map(|l| floor(variant, l)).collect::<Vec<f64>>();
+        assert_eq!(of(EmbedVariant::Jina), vec![0.57, 0.59, 0.57, 0.53, 0.53]);
+        assert_eq!(
+            of(EmbedVariant::Cre),
+            vec![
+                CRE_FLOORS.go,
+                CRE_FLOORS.python,
+                CRE_FLOORS.rust,
+                CRE_FLOORS.typescript,
+                CRE_FLOORS.default
+            ]
+        );
+    }
+
+    /// A score between the two tables' TypeScript floors is a no under the
+    /// variant whose floor is above it and a match under the other, for the
+    /// verdict and the prose verdict alike.
+    #[test]
+    fn a_score_between_the_two_tables_is_a_no_only_under_the_higher_floor() {
+        let (jina, cre) = (floor(EmbedVariant::Jina, "typescript"), floor(EmbedVariant::Cre, "typescript"));
+        assert_ne!(jina, cre, "the tables must differ for this test to tell them apart");
+        let score = (jina + cre) / 2.0;
+        let page = [hit(score, "typescript")];
+        for (variant, own) in [(EmbedVariant::Jina, jina), (EmbedVariant::Cre, cre)] {
+            let below = score < own;
+            assert_eq!(verdict(variant, shipped(), "readFile", None, &page).is_some(), below, "{variant}");
+            assert_eq!(
+                low_similarity(variant, shipped(), "reads a file", None, &page).is_some(),
+                below,
+                "{variant}"
+            );
+        }
     }
 }

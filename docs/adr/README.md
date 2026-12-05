@@ -5,7 +5,7 @@ This directory is the index and home for g-mesh's architecture decisions.
 ## Template
 
 New decisions get their own file: `docs/adr/NNNN-<slug>.md` (four-digit,
-zero-padded, incrementing — the next free number is `0044`). Use this
+zero-padded, incrementing — the next free number is `0046`). Use this
 template:
 
 ```markdown
@@ -115,3 +115,4 @@ Each decision made from here on gets its own file, added as a row here.
 | 0042 | [The cross-encoder reads an enriched text: enclosing, path words and a 48-token body](0042-enriched-reranker-text.md) | Accepted |
 | 0043 | [The rerank runs the int8 cross-encoder one pair per run, and skips an exact-name window](0043-int8-rerank-one-pair-per-run.md) | Accepted |
 | 0044 | [The rerank model is a selectable variant](0044-qat-reranker-variant.md) | Proposed |
+| 0045 | [The embedding model is a selectable variant, with its own floors and blend weights](0045-embedding-model-variant.md) | Proposed |

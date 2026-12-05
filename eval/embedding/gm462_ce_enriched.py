@@ -33,9 +33,26 @@ Controls (any failure is a STOP):
 
 Progress of the long stages goes to ~/.claude/progress/GM-462-measure.txt.
 
+--st-runs picks the embedding run whose top-K windows are reranked (default
+jina int8-structured); its lists are kept under c.lists[ST] whatever the run.
+C4 compares against jina's published rows, so it runs only on a jina run.
+
+--ce picks the cross-encoder: l6 (default) is the fp32 L6 scored here with
+Python ORT into the gm462/gm464 caches; l6-quint8 and qat are the shipped
+variants (rerank_eval.SHIPPED_CE l6 / qat), read from the Rust-scored cache
+gm463-<rust arm>.<corpus>.<key>.json in --cache-dir that
+gm700_rust_pairs.py import writes. That cache is read-only here: a pair it
+lacks is a STOP naming the gm700_rust_pairs.py dump to run, and C3 is not
+run (gm700_rust_pairs.py import reports the Rust-vs-Python agreement).
+
+--fit-only looks up (or, for l6, scores) only the FIT NL pairs of the given
+arms (off is not added), prints the beta grid on FIT and each arm's
+FIT-tuned beta, and stops: no C2-C6 and no held-out metrics.
+
 usage: gm462_ce_enriched.py --work <eval/embedding/work> [--eval-dir eval/embedding]
        [--st-runs runs-gm465/jina-v2-base-code-int8-structured] [--k 30]
        [--arms off,all,-E,-I,-P,-B] [--body-budget 96] [--dry-run CORPUS]
+       [--ce l6|l6-quint8|qat] [--fit-only] [--cache-dir DIR]
        [--table out.md] [--summary summary.txt]
 """
 import argparse
@@ -63,6 +80,8 @@ from rerank_q5_diag import fixed_floors_gates  # noqa: E402
 NAME = "ce-minilm"
 ST = "jina-v2-base-code-int8-structured"
 SHIPPED_BETA = 80.0
+# --ce choice -> rerank_eval.SHIPPED_CE key of a Rust-scored variant; None: NAME, scored with Python ORT here.
+CE_CHOICES = {"l6": None, "l6-quint8": "l6", "qat": "qat"}
 PROGRESS = Path(os.environ.get("GM_PROGRESS", Path.home() / ".claude/progress/GM-462-measure.txt"))
 C3_PAIRS, C3_MAX_DIFF = 200, 1e-5
 C4_DOC = HERE.parents[1] / "docs/results/gm-443-recall-rerank.md"
@@ -132,12 +151,12 @@ def add_structured(c, st_dir):
     man = json.loads((d / "manifest.json").read_text())
     for key, want in (("snapshotSha256", c.snapshot_sha), ("nodeIdsSha256", c.node_ids_sha), ("queryIds", c.all_qids)):
         if man[key] != want:
-            sys.exit(f"STOP: {ST}/{c.name} {key} differs from the fp32 run")
+            sys.exit(f"STOP: {st_dir.name}/{c.name} {key} differs from the fp32 run")
     lst = {}
     for line in (d / "rankings.jsonl").read_text().splitlines():
         r = json.loads(line)
         if set(r["expected"]) != c.expected[r["id"]]:
-            sys.exit(f"STOP: {ST} {r['id']} expected set differs")
+            sys.exit(f"STOP: {st_dir.name} {r['id']} expected set differs")
         lst[r["id"]] = [(h[0], h[1]) for h in r["hits"]]
     c.lists[ST] = lst
     con = sqlite3.connect(f"file:{c.db}?mode=ro", uri=True)
@@ -514,7 +533,12 @@ def parse_args(argv=None):
     ap.add_argument("--work", required=True, type=Path)
     ap.add_argument("--eval-dir", type=Path, default=HERE)
     ap.add_argument("--st-runs", default=f"runs-gm465/{ST}",
-                    help="int8-structured runs root, relative to --work unless absolute")
+                    help="embedding runs root whose windows are reranked (default jina int8-structured), "
+                         "relative to --work unless absolute")
+    ap.add_argument("--ce", choices=list(CE_CHOICES), default="l6",
+                    help="l6: fp32 L6, Python ORT (default); l6-quint8 / qat: the Rust-scored cache in --cache-dir")
+    ap.add_argument("--fit-only", action="store_true",
+                    help="only the FIT NL pairs of --arms (off not added): beta grid on FIT, tuned beta, stop")
     ap.add_argument("--corpora", type=Path, help="corpus checkouts (default <work>/corpora)")
     ap.add_argument("--cache-dir", type=Path, help="score caches (default <work>/rerank_cache)")
     ap.add_argument("--k", type=int, default=30)
@@ -538,9 +562,77 @@ def parse_args(argv=None):
     unknown = [x for x in a.arms if x not in ARMS]
     if unknown:
         ap.error(f"unknown arms {unknown}; known: {list(ARMS)}")
-    if "off" not in a.arms:
+    if "off" not in a.arms and not a.fit_only:
         a.arms.insert(0, "off")
+    if CE_CHOICES[a.ce] and not a.fit_only:
+        ap.error(f"--ce {a.ce} reads the Rust-scored cache, which gm700_rust_pairs.py fills with ship-arm pairs "
+                 "only: add --fit-only")
     return a
+
+
+def fit_only(a, cs, cache, ce, k, S):
+    """--fit-only: the FIT NL pairs of a.arms (scored when `ce` is given, else
+    they must be in `cache`), the beta grid on FIT and each arm's FIT-tuned beta
+    (main's objective and tie-break: r@10, then MRR, then the smaller beta)."""
+    byname = {c.name: c for c in cs}
+    fit_keys = [(c, q) for c in cs for q in c.qids if R.fit_nl(c.queries[q])]
+    seen, needs = set(), {}
+    for arm in a.arms:
+        needs[arm] = {key: v for key, v in need_pairs(cs, cache, arm, k, seen).items()
+                      if R.fit_nl(byname[key[0]].queries[key[1]])}
+        print(f"FIT NL pairs to score for {arm}: {sum(len(v) for v in needs[arm].values())}")
+    total = sum(len(v) for m in needs.values() for v in m.values())
+    n_win = sum(min(k, len(c.lists[ST][q])) for c, q in fit_keys)
+    print(f"FIT NL queries {len(fit_keys)}, window pairs per arm {n_win}; pairs to score, all arms: {total}; "
+          f"load {os.getloadavg()}")
+    S.append(f"FIT NL queries {len(fit_keys)}, window pairs per arm {n_win}, pairs missing {total}")
+    if ce is None and total:
+        msg = (f"{total} FIT NL pairs are not in the Rust-scored cache {cache.file(cs[0]).name.split('.')[0]} "
+               f"(key {cache.key}) in {cache.dir}: run gm700_rust_pairs.py dump --st-runs {a.st_runs} "
+               f"--ce {CE_CHOICES[a.ce]}, the Rust dump test, then import with the same flags")
+        if a.dry_run:
+            print(f"dry run: {msg}\ndry run OK")
+            PROGRESS.write_text("GM-462 dry run done\n")
+            return
+        sys.exit("STOP: " + msg)
+    if a.dry_run:
+        arm = next((x for x in a.arms if any(cn == a.dry_run for cn, _ in needs[x])), None)
+        if ce is not None and arm and a.dry_run_pairs:
+            own = {key: v for key, v in needs[arm].items() if key[0] == a.dry_run}
+            n, sec, _ = score_missing(cs, cache, own, ce, f"dry run {arm}", a.dry_run_pairs)
+            ms = 1000.0 * sec / n
+            print(f"dry run: {n} new {arm} pairs of {a.dry_run} scored, {ms:.2f} ms/pair; ETA, every corpus: "
+                  f"{total} pairs = {total * ms / 1000:.0f}s; load {os.getloadavg()}")
+        PROGRESS.write_text("GM-462 dry run done\n")
+        print("dry run OK")
+        return
+    if total:
+        cache.dir.mkdir(parents=True, exist_ok=True)
+    for arm in a.arms:
+        if needs[arm]:
+            n, sec, _ = score_missing(cs, cache, needs[arm], ce, f"CE scoring {arm} (FIT NL)")
+            print(f"scored {arm}: {n} pairs in {sec:.0f}s")
+            S.append(f"scored {arm}: {n} FIT NL pairs in {sec:.0f}s ({1000 * sec / n:.2f} ms/pair)")
+
+    score_of = {arm: (lambda arm_: lambda c, q, nid: cache.get(c, q, text_of(arm_, c, q, nid)))(arm) for arm in a.arms}
+    grid = {arm: {b: fit_obj(fit_keys, k, score_of[arm], b) for b in R.BETAS} for arm in a.arms}
+    L = [f"Beta grid on FIT NL ({len(fit_keys)} queries), K={k}, ce {a.ce}", "",
+         "| beta | " + " | ".join(f"{arm} FIT r@10 | {arm} FIT MRR" for arm in a.arms) + " |",
+         "|---|" + "---|---|" * len(a.arms)]
+    for b in R.BETAS:
+        L.append(f"| {b:g} | " + " | ".join(f"{grid[arm][b][0]:.3f} | {grid[arm][b][1]:.3f}" for arm in a.arms) + " |")
+    L.append("")
+    for arm in a.arms:
+        b = max(R.BETAS, key=lambda b_: grid[arm][b_] + (-b_,))
+        r10, mrr = grid[arm][b]
+        L.append(f"arm {arm}: FIT-tuned beta {b:g} (FIT r@10 {r10:.3f}, MRR {mrr:.3f}; exact {r10:.9f} / {mrr:.9f})")
+    S += L[-len(a.arms):]
+    print("\n" + "\n".join(L))
+    if a.table:
+        a.table.write_text("\n".join(L) + "\n")
+    if a.summary:
+        a.summary.write_text("\n".join(S) + "\n")
+    PROGRESS.write_text("GM-462 fit-only done\n")
 
 
 def main(argv=None):
@@ -558,6 +650,8 @@ def main(argv=None):
     K = a.k
     S = [f"GM-462 setup A (shipped F4): K={K}, eval set {'current' if current_set else a.eval_dir}, "
          f"st-runs {st_dir}, arms {','.join(a.arms)}, body budget {a.body_budget}"]
+    if a.ce != "l6" or a.fit_only:
+        S[0] += f", ce {a.ce}" + (", fit-only" if a.fit_only else "")
     print(S[0])
     c1_fixture()
 
@@ -565,19 +659,39 @@ def main(argv=None):
     if a.dry_run and a.dry_run not in corpora:
         sys.exit(f"STOP: --dry-run {a.dry_run} is not one of {corpora}")
     cs = [R.Corpus(work, a.eval_dir, c, 0) for c in corpora]
-    ce = R.CrossEncoder(work, NAME)
-    from tokenizers import Tokenizer
-    tok = T.token_counter(Tokenizer.from_file(str(work / "models" / R.CE_DIR[NAME] / "tokenizer.json")))
+    variant = CE_CHOICES[a.ce]
+    if variant is None:
+        ce = R.CrossEncoder(work, NAME)
+        from tokenizers import Tokenizer
+        tok = T.token_counter(Tokenizer.from_file(str(work / "models" / R.CE_DIR[NAME] / "tokenizer.json")))
+    else:
+        # Imported here: gm463_bakeoff imports this module. Its tokenizer and cache key are the ones
+        # gm700_rust_pairs.py dumps and imports with, so the text hashes match the Rust cache.
+        import gm463_bakeoff as B
+        py_arm, rust_arm = R.SHIPPED_CE[variant]["py"], R.SHIPPED_CE[variant]["rust"]
+        sha = R.check_shipped_ce(work, variant)
+        print(f"ce {a.ce}: Rust-scored {rust_arm}, model.onnx sha256 {sha}")
+        ce = None
+        tok = T.token_counter(B.counter_tokenizer(work, py_arm))
     for c in cs:
         add_structured(c, st_dir)
         missing = load_nodes(c, corpora_dir, K)
         if missing:
             sys.exit(f"STOP: {missing} source files of {c.name} missing under {corpora_dir}")
         build_texts(c, a.arms, tok, a.body_budget)
+    if a.fit_only:
+        print(f"windows loaded from {st_dir}: {sum(len(c.rows) for c in cs)} window nodes, "
+              f"{sum(len(c.qids) for c in cs)} queries")
 
-    c1_off_is_base(cs)
-    S.append("C1 pass")
-    cache = EnrichedCache(cache_dir, cs, ce.files["model.onnx"])
+    if "off" in a.arms:
+        c1_off_is_base(cs)
+        S.append("C1 pass")
+    if variant is None:
+        cache = EnrichedCache(cache_dir, cs, ce.files["model.onnx"])
+    else:
+        cache = B.open_cache(cache_dir, cs, work, rust_arm, B.file_shas(work, py_arm))
+    if a.fit_only:
+        return fit_only(a, cs, cache, ce, K, S)
     miss = c2_cache_covers_off(cs, cache, K, may_score=not current_set)
     if miss:
         n, _, _ = score_missing(cs, cache, miss, ce, "C2 off pairs")
@@ -691,7 +805,10 @@ def main(argv=None):
             sys.exit(f"STOP: C4{tag} failed")
         S.append(f"C4{tag} pass ('{label}')")
 
-    if current_set:
+    if st_dir.name != ST:
+        print(f"C4 skipped: the published rows are jina's, the run is {st_dir.name}")
+        S.append("C4 skipped (not a jina run)")
+    elif current_set:
         c4("", c4_target(a.c4_doc or C4_DOC, a.c4_section if a.c4_doc else C4_SECTION,
                          a.c4_label or (C4_LABEL if not a.c4_doc else V2_C4_LABEL)))
     else:
@@ -706,7 +823,7 @@ def main(argv=None):
             S.append(f"C4a pass (GM-462 published off row numbers: {' | '.join(want)}; off tuned beta 80)")
         else:
             c4("a", c4_target(a.c4_doc or V2_C4_DOC, a.c4_section, V2_C4_LABEL))
-    if not current_set:
+    if not current_set and st_dir.name == ST:
         c4("b (GM-398 ids)", c4_target(C4_DOC, C4_SECTION, C4_LABEL), gm398_ids(cs))
 
     L = render(rows)

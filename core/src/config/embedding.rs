@@ -9,7 +9,11 @@
 //! needed it. The file is read at most once per resolution, and not at all
 //! when both parts are switched off by the environment. The rerank variant
 //! is `G_MESH_RERANK_MODEL`, else `[rerank] model`, else the default; a value
-//! naming no variant gives the default and one line.
+//! naming no variant gives the default and one line. The embedding model is
+//! `G_MESH_EMBED_MODEL` (a variant's name or alias), else the project's
+//! `[embedding] model` (any name), else the default; an environment value
+//! naming no variant is ignored with one line. The rerank's stand-in is
+//! settled against the embedding variant that loads.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -18,14 +22,18 @@ use anyhow::Result;
 
 use super::{read_global_config, EmbeddingConfig, GlobalConfig};
 use crate::embedding::cache::{self, CACHE_ENV};
-use crate::embedding::model::{default_model_dir_from, InferenceOptions};
+use crate::embedding::model::{default_model_dir_from, InferenceOptions, DEFAULT_MODEL_NAME};
+use crate::embedding::pipeline::resolve_model;
 use crate::embedding::rerank::{rerank_model_dir_from, RERANK_ENV, RERANK_MODEL_ENV};
+use crate::embedding::EmbedVariant;
 use crate::embedding::{CacheSettings, EmbeddingSettings, ModelSettings, RerankSettings, RerankVariant};
 
 /// Everything `EmbeddingPipeline::load` needs for a project configured with
 /// `config`, from the process environment and the global config.
 pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
     let (switches, file) = resolve(env_lookup, true, read_global_config, |line| crate::log_line!("{line}"));
+    let model = embed_model_settings(config);
+    let embed = loaded_embed(&model);
     let cache = switches.cache_max_size_mb.and_then(|max_size_mb| match cache::default_path() {
         Ok(path) => Some(CacheSettings::new(path, max_size_mb)),
         Err(err) => {
@@ -33,28 +41,82 @@ pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
             None
         }
     });
-    EmbeddingSettings {
-        model: ModelSettings {
-            name: config.model.clone(),
-            dir_override: model_dir_override(),
-            inference: inference_options(),
-        },
-        cache,
-        rerank: rerank_settings_for(switches.rerank, file.as_ref()),
+    EmbeddingSettings { model, cache, rerank: rerank_settings_for(switches.rerank, file.as_ref(), embed) }
+}
+
+/// The [`ModelSettings`] the daemon loads for a project configured with
+/// `config`, from the process environment.
+pub fn embed_model_settings(config: &EmbeddingConfig) -> ModelSettings {
+    embed_model_settings_with(config, |line| crate::log_line!("{line}"))
+}
+
+/// [`embed_model_settings`], its lines sent to `log`.
+pub fn embed_model_settings_with(config: &EmbeddingConfig, log: impl FnMut(&str)) -> ModelSettings {
+    let (name, explicit) = select_embed_model(env_lookup, config, log);
+    ModelSettings { name, explicit, dir_override: model_dir_override(), inference: inference_options() }
+}
+
+/// The embedding variant whose cosines the rerank blends for `model`: the
+/// one [`resolve_model`] loads (a stand-in included), the default for a
+/// custom model, as `EmbeddingPipeline` picks it.
+pub fn loaded_embed(model: &ModelSettings) -> EmbedVariant {
+    resolve_model(model, |_| {}).variant.unwrap_or(EmbedVariant::DEFAULT)
+}
+
+/// The embedding model name for a project configured with `config`:
+/// `G_MESH_EMBED_MODEL` when set and not empty, as the variant's canonical
+/// name; else `config`'s `[embedding] model`; else the default. The flag
+/// is true when a setting chose the name: the environment, or a project
+/// with an `[embedding] model` line, whatever it names. An environment
+/// value naming no variant logs one line and is ignored: the project's own
+/// setting decides.
+pub(crate) fn select_embed_model(
+    lookup: impl Fn(&str) -> Option<OsString>,
+    config: &EmbeddingConfig,
+    mut log: impl FnMut(&str),
+) -> (String, bool) {
+    let env_name = crate::knobs::EMBED_MODEL.name;
+    if let Some(value) = lookup(env_name).filter(|value| !value.is_empty()) {
+        let value = value.to_string_lossy();
+        if let Some(variant) = EmbedVariant::parse(&value) {
+            return (variant.name().to_string(), true);
+        }
+        let accepted: Vec<String> = EmbedVariant::ALL
+            .iter()
+            .map(|variant| format!("{} ({})", variant.spec().alias, variant.name()))
+            .collect();
+        log(&format!(
+            "g-mesh: {env_name} = {value:?} names no embedding model (accepted: {}) - using the \
+             project's [embedding] model ({})",
+            accepted.join(", "),
+            config.model.as_deref().unwrap_or(DEFAULT_MODEL_NAME)
+        ));
+    }
+    match &config.model {
+        Some(model) => (model.clone(), true),
+        None => (DEFAULT_MODEL_NAME.to_string(), false),
     }
 }
 
-/// The rerank's settings alone, as `g-mesh status` reports them: the
-/// embedding cache's switch is neither read nor logged.
-pub fn rerank_settings() -> RerankSettings {
-    let (switches, file) = resolve(env_lookup, false, read_global_config, |line| crate::log_line!("{line}"));
-    rerank_settings_for(switches.rerank, file.as_ref())
+/// The embedding model for `g-mesh model` and `g-mesh status`, resolved as
+/// the daemon resolves it for `config`.
+pub fn embed_model_selection(config: &EmbeddingConfig) -> (String, bool) {
+    select_embed_model(env_lookup, config, |line| crate::log_line!("{line}"))
 }
 
-/// The rerank's settings for `g-mesh model`: the variant is resolved from
-/// the global config even when the environment switches the rerank off,
-/// since `model fetch` fills the selected variant's directory either way.
-pub fn rerank_model_settings() -> RerankSettings {
+/// The rerank's settings alone, as `g-mesh status` reports them, over
+/// `embed`'s cosines: the embedding cache's switch is neither read nor
+/// logged.
+pub fn rerank_settings(embed: EmbedVariant) -> RerankSettings {
+    let (switches, file) = resolve(env_lookup, false, read_global_config, |line| crate::log_line!("{line}"));
+    rerank_settings_for(switches.rerank, file.as_ref(), embed)
+}
+
+/// The rerank's settings for `g-mesh model`, over `embed`'s cosines: the
+/// variant is resolved from the global config even when the environment
+/// switches the rerank off, since `model fetch` fills the selected
+/// variant's directory either way.
+pub fn rerank_model_settings(embed: EmbedVariant) -> RerankSettings {
     let file = read_global_config()
         .map_err(|err| {
             crate::log_line!(
@@ -65,40 +127,47 @@ pub fn rerank_model_settings() -> RerankSettings {
         .ok();
     let enabled =
         !switched_off(env_lookup(RERANK_ENV)) && file.as_ref().is_none_or(|file| file.rerank.enabled);
-    rerank_settings_for(enabled, file.as_ref())
+    rerank_settings_for(enabled, file.as_ref(), embed)
 }
 
 /// [`RerankSettings`] for the variant [`select_variant`] picks from the
-/// environment and `file`.
-fn rerank_settings_for(enabled: bool, file: Option<&GlobalConfig>) -> RerankSettings {
+/// environment and `file`, over `embed`'s cosines.
+fn rerank_settings_for(enabled: bool, file: Option<&GlobalConfig>, embed: EmbedVariant) -> RerankSettings {
     let (selected, explicit) = select_variant(env_lookup, file, |line| crate::log_line!("{line}"));
     settle_rerank(
         enabled,
         selected,
         explicit,
+        embed,
         rerank_dir_override().as_deref(),
         rerank_beta_override(|line| crate::log_line!("{line}")),
     )
 }
 
-/// The settings for `selected`. An unpublished variant
-/// ([`RerankVariant::published`]) is kept only when both `dir_override`
-/// and `beta_override` are set; otherwise its fallback stands in, from its
-/// own default directory, at its own beta (ADR 0044). `dir_override` and
-/// `beta_override` apply only to the variant selected and kept: a
-/// directory set for the unpublished variant may hold its only copy, which
-/// the stand-in must neither load nor advise fetching over.
+/// The settings for `selected` over `embed`'s cosines. An unpublished
+/// variant ([`RerankVariant::published`]) is kept only when both
+/// `dir_override` and `beta_override` are set, and a published one with no
+/// beta fitted for `embed` ([`RerankVariant::fitted_for`]) only when
+/// `beta_override` is set; otherwise its fallback stands in, from its own
+/// default directory, at its own beta (ADR 0044), as `Reranker` decides
+/// when it loads. `dir_override` and `beta_override` apply only to the
+/// variant selected and kept: a directory set for the variant stood in for
+/// may hold its only copy, which the stand-in must neither load nor advise
+/// fetching over.
 pub(crate) fn settle_rerank(
     enabled: bool,
     selected: RerankVariant,
     explicit: bool,
+    embed: EmbedVariant,
     dir_override: Option<&Path>,
     beta_override: Option<f64>,
 ) -> RerankSettings {
     let measuring = dir_override.is_some() && beta_override.is_some();
-    let (variant, unpublished, beta_override) = match selected.fallback() {
-        Some(stand_in) if !selected.published() && !measuring => (stand_in, Some(selected), None),
-        _ => (selected, None, beta_override),
+    let unfitted = beta_override.is_none() && !selected.fitted_for(embed);
+    let (variant, unpublished, unfitted, beta_override) = match selected.fallback() {
+        Some(stand_in) if !selected.published() && !measuring => (stand_in, Some(selected), false, None),
+        Some(stand_in) if unfitted => (stand_in, Some(selected), true, None),
+        _ => (selected, None, false, beta_override),
     };
     let fallback_dir = if explicit || dir_override.is_some() || unpublished.is_some() {
         None
@@ -113,6 +182,7 @@ pub(crate) fn settle_rerank(
         fallback_dir,
         beta_override,
         unpublished,
+        unfitted,
     }
 }
 
@@ -444,7 +514,7 @@ mod tests {
     }
 
     /// With no setting the rerank is today's: `l6` from
-    /// `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` at beta 40, no fallback, no
+    /// `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` at beta 20, no fallback, no
     /// stand-in note.
     ///
     /// *Control:* `RerankVariant::DEFAULT = Self::Qat` -> the default
@@ -453,10 +523,10 @@ mod tests {
     fn with_no_setting_the_rerank_is_l6_as_before() {
         assert_eq!(selected(&[], None), ((L6, false), vec![]));
         assert_eq!(selected(&[(RERANK_MODEL_ENV, "")], Some("")), ((L6, false), vec![]));
-        let settings = settle_rerank(true, L6, false, None, None);
+        let settings = settle_rerank(true, L6, false, EmbedVariant::Cre, None, None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
         assert_eq!(settings.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-        assert_eq!(L6.beta().unwrap(), 40.0);
+        assert_eq!(L6.beta(crate::embedding::EmbedVariant::Jina).unwrap(), 20.0);
     }
 
     /// `G_MESH_RERANK_MODEL` beats `[rerank] model`, which beats the
@@ -504,20 +574,20 @@ mod tests {
         assert!(!QAT.published() && L6.published());
         let elsewhere = Path::new("/models/elsewhere");
         for explicit in [true, false] {
-            let plain = settle_rerank(true, QAT, explicit, None, None);
+            let plain = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, None);
             assert_eq!(parts(&plain), (true, L6, None, None, Some(QAT)));
             assert_eq!(plain.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
 
-            let dir_only = settle_rerank(true, QAT, explicit, Some(elsewhere), None);
+            let dir_only = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, Some(elsewhere), None);
             assert_eq!(parts(&dir_only), (true, L6, None, None, Some(QAT)));
             assert_eq!(dir_only.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
             assert_ne!(default_dir("ms-marco-MiniLM-L6-v2"), elsewhere);
 
-            let beta_only = settle_rerank(true, QAT, explicit, None, Some(7.5));
+            let beta_only = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, Some(7.5));
             assert_eq!(parts(&beta_only), (true, L6, None, None, Some(QAT)), "the beta is qat's, dropped");
             assert_eq!(beta_only.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
         }
-        let off = settle_rerank(false, QAT, true, None, None);
+        let off = settle_rerank(false, QAT, true, EmbedVariant::Cre, None, None);
         assert_eq!(parts(&off), (false, L6, None, None, Some(QAT)));
     }
 
@@ -529,11 +599,11 @@ mod tests {
     #[test]
     fn qat_loads_only_with_both_a_directory_and_a_beta() {
         let dir = Path::new("/models/qat");
-        let measured = settle_rerank(true, QAT, true, Some(dir), Some(7.5));
+        let measured = settle_rerank(true, QAT, true, EmbedVariant::Cre, Some(dir), Some(7.5));
         assert_eq!(parts(&measured), (true, QAT, None, Some(7.5), None));
         assert_eq!(measured.model_dir.unwrap(), dir);
-        assert_eq!(settle_rerank(true, QAT, true, Some(dir), None).variant, L6);
-        assert_eq!(settle_rerank(true, QAT, true, None, Some(7.5)).variant, L6);
+        assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, Some(dir), None).variant, L6);
+        assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(7.5)).variant, L6);
     }
 
     /// `G_MESH_RERANK_BETA` applies to the variant loaded: kept for `l6`
@@ -543,10 +613,19 @@ mod tests {
     /// `settle_rerank` -> the stand-in carries 7.5.
     #[test]
     fn the_beta_override_applies_only_to_the_variant_selected_and_loaded() {
-        assert_eq!(settle_rerank(true, L6, true, None, Some(7.5)).beta_override, Some(7.5));
-        assert_eq!(settle_rerank(true, L6, false, None, Some(7.5)).beta_override, Some(7.5));
-        assert_eq!(settle_rerank(true, QAT, true, None, Some(7.5)).beta_override, None);
-        assert_eq!(settle_rerank(true, QAT, false, Some(Path::new("/d")), None).beta_override, None);
+        assert_eq!(
+            settle_rerank(true, L6, true, EmbedVariant::Cre, None, Some(7.5)).beta_override,
+            Some(7.5)
+        );
+        assert_eq!(
+            settle_rerank(true, L6, false, EmbedVariant::Cre, None, Some(7.5)).beta_override,
+            Some(7.5)
+        );
+        assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(7.5)).beta_override, None);
+        assert_eq!(
+            settle_rerank(true, QAT, false, EmbedVariant::Cre, Some(Path::new("/d")), None).beta_override,
+            None
+        );
     }
 
     /// `G_MESH_RERANK_MODEL_DIR` with no variant set keeps today's setup:
@@ -554,7 +633,7 @@ mod tests {
     #[test]
     fn a_rerank_directory_with_no_variant_set_loads_l6_from_it() {
         let dir = Path::new("/models/my-l6");
-        let settings = settle_rerank(true, L6, false, Some(dir), None);
+        let settings = settle_rerank(true, L6, false, EmbedVariant::Cre, Some(dir), None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
         assert_eq!(settings.model_dir.unwrap(), dir);
     }
@@ -568,15 +647,113 @@ mod tests {
     #[test]
     fn once_qat_is_published_it_loads_itself() {
         pretend_published(|| {
-            let explicit = settle_rerank(true, QAT, true, None, Some(3.0));
+            let explicit = settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(3.0));
             assert_eq!(parts(&explicit), (true, QAT, None, Some(3.0), None));
             assert_eq!(explicit.model_dir.unwrap(), default_dir("g-mesh-reranker-l6-qat"));
 
-            let unchosen = settle_rerank(true, QAT, false, None, None);
+            let unchosen = settle_rerank(true, QAT, false, EmbedVariant::Cre, None, None);
             assert_eq!(parts(&unchosen), (true, QAT, Some(default_dir("ms-marco-MiniLM-L6-v2")), None, None));
 
-            let in_dir = settle_rerank(true, QAT, false, Some(Path::new("/models/q")), None);
+            let in_dir =
+                settle_rerank(true, QAT, false, EmbedVariant::Cre, Some(Path::new("/models/q")), None);
             assert_eq!(parts(&in_dir), (true, QAT, None, None, None));
         });
+    }
+
+    /// `qat` published but with no beta fitted over jina's cosines, and no
+    /// beta set: `l6` stands in from its own directory, marked unfitted.
+    /// Over CRE's cosines, or with a beta set, `qat` is kept.
+    ///
+    /// *Control:* drop the `Some(stand_in) if unfitted` arm of
+    /// `settle_rerank` -> `qat` is kept over jina's cosines.
+    #[test]
+    fn a_published_qat_unfitted_for_jina_gets_l6_marked_unfitted() {
+        pretend_published(|| {
+            for explicit in [true, false] {
+                let jina = settle_rerank(true, QAT, explicit, EmbedVariant::Jina, None, None);
+                assert_eq!((parts(&jina), jina.unfitted), ((true, L6, None, None, Some(QAT)), true));
+                assert_eq!(jina.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+
+                let set_dir =
+                    settle_rerank(true, QAT, explicit, EmbedVariant::Jina, Some(Path::new("/q")), None);
+                assert_eq!((set_dir.variant, set_dir.unfitted), (L6, true));
+                assert_eq!(set_dir.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+
+                let cre = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, None);
+                assert_eq!((cre.variant, cre.unpublished, cre.unfitted), (QAT, None, false));
+
+                let beta = settle_rerank(true, QAT, explicit, EmbedVariant::Jina, None, Some(3.0));
+                assert_eq!((beta.variant, beta.beta_override, beta.unfitted), (QAT, Some(3.0), false));
+            }
+        });
+    }
+
+    /// An unpublished `qat` is stood in for as unpublished, not unfitted,
+    /// over either embedding's cosines.
+    #[test]
+    fn an_unpublished_qat_is_not_marked_unfitted() {
+        for embed in EmbedVariant::ALL {
+            let settings = settle_rerank(true, QAT, true, embed, None, None);
+            assert_eq!((settings.variant, settings.unpublished, settings.unfitted), (L6, Some(QAT), false));
+        }
+    }
+
+    // --- the embedding model ----------------------------------------------
+
+    /// `select_embed_model` over `env` and a project whose `[embedding]
+    /// model` is `model`, with the lines logged.
+    fn embed_selected(env: Option<&str>, model: Option<&str>) -> ((String, bool), Vec<String>) {
+        let lookup =
+            |name: &str| (name == crate::knobs::EMBED_MODEL.name).then(|| env.map(OsString::from)).flatten();
+        let config = EmbeddingConfig { model: model.map(str::to_string) };
+        let mut lines = Vec::new();
+        let picked = select_embed_model(lookup, &config, |line| lines.push(line.to_string()));
+        (picked, lines)
+    }
+
+    /// A project with no model line has none chosen: the default, not
+    /// explicit. A model line is a choice whatever it names, the default's
+    /// own name included, so it survives a change of the default.
+    ///
+    /// *Control:* `explicit = model != DEFAULT_MODEL_NAME` in
+    /// `select_embed_model` -> the default's name reads as not chosen.
+    #[test]
+    fn a_model_line_is_an_explicit_choice_even_naming_the_default() {
+        let default = DEFAULT_MODEL_NAME.to_string();
+        assert_eq!(embed_selected(None, None), ((default.clone(), false), vec![]));
+        assert_eq!(embed_selected(None, Some(DEFAULT_MODEL_NAME)), ((default, true), vec![]));
+        assert_eq!(embed_selected(None, Some("my-model")), (("my-model".to_string(), true), vec![]));
+        assert_eq!(embed_selected(Some(""), None).0, (DEFAULT_MODEL_NAME.to_string(), false));
+    }
+
+    /// `G_MESH_EMBED_MODEL` naming a variant, by name or alias in any case,
+    /// beats the project and is canonicalised and explicit.
+    #[test]
+    fn the_environment_names_a_variant_canonically_and_explicitly() {
+        let cre = EmbedVariant::Cre.name().to_string();
+        assert_eq!(embed_selected(Some("CRE"), Some("my-model")), ((cre.clone(), true), vec![]));
+        assert_eq!(embed_selected(Some(" g-mesh-coderankembed-ft "), None), ((cre, true), vec![]));
+        assert_eq!(embed_selected(Some("jina"), None), ((DEFAULT_MODEL_NAME.to_string(), true), vec![]));
+    }
+
+    /// An environment value naming no variant logs one line naming the
+    /// accepted values, and the project's own setting decides.
+    ///
+    /// *Control:* return `(DEFAULT_MODEL_NAME, false)` for an unknown value
+    /// in `select_embed_model` -> the project's model is lost.
+    #[test]
+    fn an_unknown_environment_value_logs_one_line_and_falls_through_to_the_project() {
+        let (picked, lines) = embed_selected(Some("bogus"), Some("foo"));
+        assert_eq!(picked, ("foo".to_string(), true));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("G_MESH_EMBED_MODEL = \"bogus\" names no embedding model"), "{lines:?}");
+        assert!(
+            lines[0].contains("accepted: jina (jina-embeddings-v2-base-code), cre (g-mesh-coderankembed-ft)"),
+            "{lines:?}"
+        );
+
+        let (picked, lines) = embed_selected(Some("bogus"), None);
+        assert_eq!(picked, (DEFAULT_MODEL_NAME.to_string(), false));
+        assert_eq!(lines.len(), 1, "{lines:?}");
     }
 }

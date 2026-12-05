@@ -33,6 +33,16 @@
 
 set -euo pipefail
 
+# Fetches the jina model only. Another embedding variant selected by
+# G_MESH_EMBED_MODEL is fetched by `g-mesh model fetch`, which knows its pins.
+case "${G_MESH_EMBED_MODEL:-}" in
+  "" | jina | jina-embeddings-v2-base-code) ;;
+  *)
+    echo "this script fetches only jina-embeddings-v2-base-code; G_MESH_EMBED_MODEL=${G_MESH_EMBED_MODEL} is fetched by 'g-mesh model fetch'" >&2
+    exit 1
+    ;;
+esac
+
 MODEL_NAME="jina-embeddings-v2-base-code"
 REPO="jinaai/${MODEL_NAME}"
 REVISION="516f4baf13dec4ddddda8631e019b5737c8bc250"

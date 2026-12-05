@@ -52,6 +52,11 @@ pub const DAEMON_LOG: Knob =
     knob("G_MESH_DAEMON_LOG", Kind::User, "file the detached daemon's stderr goes to; empty is unset");
 pub const MODEL_DIR: Knob =
     knob("G_MESH_MODEL_DIR", Kind::User, "embedding model directory; empty is the empty path");
+pub const EMBED_MODEL: Knob = knob(
+    "G_MESH_EMBED_MODEL",
+    Kind::User,
+    "`jina` or `cre` (or the full name); the embedding model, over `[embedding] model`",
+);
 pub const RERANK_MODEL_DIR: Knob =
     knob("G_MESH_RERANK_MODEL_DIR", Kind::User, "cross-encoder directory; empty is unset");
 pub const RERANK: Knob = knob("G_MESH_RERANK", Kind::User, "`off` switches the search rerank off");
@@ -183,6 +188,7 @@ pub const ALL: &[Knob] = &[
     HOME,
     DAEMON_LOG,
     MODEL_DIR,
+    EMBED_MODEL,
     RERANK_MODEL_DIR,
     RERANK,
     RERANK_MODEL,

@@ -51,8 +51,8 @@ use sha2::{Digest, Sha256};
 
 use crate::embedding::adapter::QueryAdapter;
 use crate::embedding::model::{
-    cosine_similarity, BatchStats, EmbeddingModel, EncoderSpec, ExecutionTarget, InferenceOptions,
-    ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
+    cosine_similarity, BatchStats, EmbeddingModel, ExecutionTarget, InferenceOptions, ONNX_FILE_NAME,
+    TOKENIZER_FILE_NAME,
 };
 use crate::embedding::text::{full_text, is_noise, text_to_embed, EmbedInput};
 use crate::storage::embed_row::EmbedRow;
@@ -1519,16 +1519,49 @@ fn summary(arm: &ArmRun, settings: &config::Settings) -> serde_json::Value {
 /// TypeScript is reported but exempt from the gate.
 const GATED_FLOOR_LANGUAGES: [&str; 3] = ["go", "python", "rust"];
 
+/// The shipped embedding variant `variant` runs as, given the sha256 of
+/// the `model.onnx` it ran with: the same encoder spec and query prefix,
+/// and, for any variant but jina, its pinned `model.onnx`. Jina matches on
+/// the encoder alone, since its eval references are other exports (fp32,
+/// int8) of the shipped weights; a model sharing another variant's
+/// architecture, such as the base model it was fine-tuned from, is not that
+/// variant. `None` for a variant g-mesh does not ship.
+fn shipped_variant_of(
+    variant: &Variant,
+    onnx_sha256: Option<&str>,
+) -> Option<crate::embedding::EmbedVariant> {
+    use crate::embedding::EmbedVariant;
+    let spec = variant.encoder_spec().ok()?;
+    EmbedVariant::ALL.into_iter().find(|shipped| {
+        shipped.encoder_spec() == spec
+            && shipped.query_prefix() == variant.query_prefix
+            && (*shipped == EmbedVariant::Jina || onnx_sha256 == Some(shipped.spec().onnx_sha256))
+    })
+}
+
+/// The sha256 of `model.onnx` that `arm`'s runs recorded in their manifest.
+fn recorded_onnx_sha256(arm: &ArmRun) -> Option<&str> {
+    arm.manifests
+        .first()?
+        .model_files
+        .iter()
+        .find(|(name, _, _)| name == ONNX_FILE_NAME)
+        .map(|(_, sha, _)| sha.as_str())
+}
+
 /// The reference's floors re-derived on mechanical name queries, compared with
-/// the shipped ones. Returns the per-language report entries and the validity
-/// errors. A gated language with no name-query floor in the reference is an
-/// error and has no entry.
-fn floor_parity(reference: &[metrics::Outcome]) -> (serde_json::Map<String, serde_json::Value>, Vec<String>) {
+/// `shipped`'s floors. Returns the per-language report entries and the
+/// validity errors. A gated language with no name-query floor in the
+/// reference is an error and has no entry.
+fn floor_parity(
+    reference: &[metrics::Outcome],
+    shipped: crate::embedding::EmbedVariant,
+) -> (serde_json::Map<String, serde_json::Value>, Vec<String>) {
     let name_floors = metrics::fit_name_floors(reference);
     let mut entries = serde_json::Map::new();
     let mut errors = Vec::new();
     for (language, fitted) in &name_floors {
-        let shipped = crate::mcp::shipped_similarity_floor(language);
+        let shipped = crate::mcp::shipped_similarity_floor(shipped, language);
         let gated = GATED_FLOOR_LANGUAGES.contains(&language.as_str());
         let ok = (fitted - shipped).abs() <= 0.03 + 1e-9;
         if gated && !ok {
@@ -1651,7 +1684,9 @@ fn report(args: &ReportArgs) -> Result<()> {
     }
     // Harness parity #2: the reference's floors re-derived on name queries
     // against the shipped ones, which are fitted on that query shape.
-    let (floor_parity, parity_errors) = floor_parity(&reference.outcomes);
+    let shipped = shipped_variant_of(&reference.variant, recorded_onnx_sha256(reference))
+        .unwrap_or(crate::embedding::EmbedVariant::Jina);
+    let (floor_parity, parity_errors) = floor_parity(&reference.outcomes, shipped);
     validity_errors.extend(parity_errors);
     let reference_valid: Result<(), String> =
         if validity_errors.is_empty() { Ok(()) } else { Err(validity_errors.join("; ")) };
@@ -1831,11 +1866,20 @@ fn parity(args: &ParityArgs) -> Result<()> {
     let query_index: HashMap<&str, usize> =
         manifest.query_ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
 
-    // Production's own loader and query embedding, for the query-vector half.
-    let production_model = EmbeddingModel::load(&reference.model_dir(eval_dir)?)?;
-    if production_model.spec() != EncoderSpec::production() {
+    // Production's own loader and query embedding, for the query-vector half,
+    // as the shipped variant the reference runs as.
+    let onnx_sha256 = sha256_file(&reference.model_dir(eval_dir)?.join(ONNX_FILE_NAME)).ok();
+    let shipped = shipped_variant_of(reference, onnx_sha256.as_deref())
+        .with_context(|| format!("{} runs as no shipped embedding variant", reference.name))?;
+    let production_model = if shipped == crate::embedding::EmbedVariant::Jina {
+        EmbeddingModel::load(&reference.model_dir(eval_dir)?)?
+    } else {
+        EmbeddingModel::load_with_spec(&reference.model_dir(eval_dir)?, shipped.encoder_spec())?
+    };
+    if production_model.spec() != shipped.encoder_spec() {
         bail!("EmbeddingModel::load no longer uses the production spec");
     }
+    let version = shipped.embedding_version();
 
     crate::storage::vectors::register_extension();
     let conn = Connection::open_with_flags(&args.index_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -1849,13 +1893,13 @@ fn parity(args: &ParityArgs) -> Result<()> {
     let mut failures = Vec::new();
     for q in &selected {
         let qv = &query_vectors[query_index[q.id.as_str()]];
-        let production_qv = production_model.embed(&q.text)?;
+        let production_qv = production_model.embed(&format!("{}{}", shipped.query_prefix(), q.text))?;
         let query_cos = f64::from(cosine_similarity(qv, &production_qv));
         if (1.0 - query_cos).abs() > PARITY_TOLERANCE {
             failures
                 .push(format!("{}: query vector differs from production's (cosine {query_cos:.6})", q.id));
         }
-        let production = crate::mcp::top_k_for_eval(&conn, &production_qv, 10)?;
+        let production = crate::mcp::top_k_for_eval(&conn, &production_qv, &version, 10)?;
         let harness: Vec<&(String, f64)> = rankings[&q.id].hits.iter().take(10).collect();
         let same_order = production.len() == harness.len()
             && production.iter().zip(&harness).all(|((pid, _), (hid, _))| pid == hid);
@@ -2854,7 +2898,7 @@ mod tests {
         for (i, language) in ["go", "python", "rust"].iter().enumerate() {
             pool.push(reference_outcome(&format!("a{i}"), language, 0.20, false));
         }
-        let (entries, errors) = floor_parity(&pool);
+        let (entries, errors) = floor_parity(&pool, crate::embedding::EmbedVariant::Jina);
         assert_eq!(
             errors,
             vec!["reference floor for python 0.63 is not within 0.03 of shipped 0.59".to_string()]
@@ -2872,7 +2916,7 @@ mod tests {
     #[test]
     fn floor_parity_reports_typescript_without_gating_it() {
         let pool = names(&[("go", 0.57), ("python", 0.59), ("rust", 0.57), ("typescript", 0.90)]);
-        let (entries, errors) = floor_parity(&pool);
+        let (entries, errors) = floor_parity(&pool, crate::embedding::EmbedVariant::Jina);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
             entries["typescript"],
@@ -2885,7 +2929,7 @@ mod tests {
     #[test]
     fn floor_parity_does_not_gate_a_language_outside_the_gate_list() {
         let pool = names(&[("go", 0.57), ("python", 0.59), ("rust", 0.57), ("java", 0.90)]);
-        let (entries, errors) = floor_parity(&pool);
+        let (entries, errors) = floor_parity(&pool, crate::embedding::EmbedVariant::Jina);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(entries["java"]["gated"], json!(false));
         assert_eq!(entries["java"]["passes"], json!(false));
@@ -2904,7 +2948,7 @@ mod tests {
                 let mut pool = names(&[("go", 0.57), ("python", 0.59), ("rust", 0.57)]);
                 pool.retain(|o| o.language != language);
                 pool.push(reference_outcome("t", language, fitted, true));
-                let (entries, errors) = floor_parity(&pool);
+                let (entries, errors) = floor_parity(&pool, crate::embedding::EmbedVariant::Jina);
                 assert_eq!(entries[language]["passes"], json!(passes), "{language} {fitted}");
                 assert_eq!(errors.len(), usize::from(!passes), "{language} {fitted}: {errors:?}");
             }
@@ -2918,7 +2962,7 @@ mod tests {
     fn floor_parity_flags_a_gated_language_without_name_queries() {
         let mut pool = names(&[("go", 0.57)]);
         pool.push(reference_outcome("a", "python", 0.59, false));
-        let (entries, errors) = floor_parity(&pool);
+        let (entries, errors) = floor_parity(&pool, crate::embedding::EmbedVariant::Jina);
         assert_eq!(
             errors,
             vec![
@@ -2936,11 +2980,16 @@ mod tests {
     /// dropping "rust" from `GATED_FLOOR_LANGUAGES` fails.
     #[test]
     fn the_gate_list_is_the_languages_with_a_calibrated_floor() {
-        let default = crate::mcp::shipped_similarity_floor("an-uncatalogued-language");
+        let default = crate::mcp::shipped_similarity_floor(
+            crate::embedding::EmbedVariant::Jina,
+            "an-uncatalogued-language",
+        );
         let calibrated: Vec<&str> = crate::languages::CATALOGUE
             .iter()
             .map(|e| e.language)
-            .filter(|l| crate::mcp::shipped_similarity_floor(l) > default)
+            .filter(|l| {
+                crate::mcp::shipped_similarity_floor(crate::embedding::EmbedVariant::Jina, l) > default
+            })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -3290,5 +3339,37 @@ mod tests {
 
         let rand: serde_json::Value = read_json(&dir.path().join("runs/rand/c/manifest.json")).unwrap();
         assert!(rand.get("referenceManifestSha256").is_none(), "{rand}");
+    }
+
+    /// An eval variant with `pooling` and `query_prefix`, otherwise CRE's
+    /// and jina's shared shape.
+    fn eval_variant(pooling: &str, query_prefix: &str) -> Variant {
+        toml::from_str(&format!(
+            "name = \"v\"\narm = \"model\"\nrole = \"reference\"\npooling = \"{pooling}\"\ndimension = 768\n\
+             max_tokens = 1024\nquery_prefix = \"{query_prefix}\"\n"
+        ))
+        .unwrap()
+    }
+
+    /// A CLS variant with CRE's prefix is CRE only with CRE's pinned
+    /// `model.onnx`: the base model it was fine-tuned from shares its
+    /// architecture and prefix and is not it. A jina-shaped variant is jina
+    /// whatever its weights (its references are other exports).
+    ///
+    /// *Control:* drop the sha256 clause from `shipped_variant_of` -> the
+    /// base model reads as CRE.
+    #[test]
+    fn a_shipped_variant_needs_its_pinned_weights_but_jina_its_encoder_alone() {
+        use crate::embedding::EmbedVariant;
+        let cre_shaped = eval_variant("cls", EmbedVariant::Cre.query_prefix());
+        let cre_sha = EmbedVariant::Cre.spec().onnx_sha256;
+        assert_eq!(shipped_variant_of(&cre_shaped, Some(cre_sha)), Some(EmbedVariant::Cre));
+        assert_eq!(shipped_variant_of(&cre_shaped, Some(&"0".repeat(64))), None);
+        assert_eq!(shipped_variant_of(&cre_shaped, None), None);
+
+        let jina_shaped = eval_variant("mean", "");
+        assert_eq!(shipped_variant_of(&jina_shaped, Some(&"0".repeat(64))), Some(EmbedVariant::Jina));
+        assert_eq!(shipped_variant_of(&jina_shaped, None), Some(EmbedVariant::Jina));
+        assert_eq!(shipped_variant_of(&eval_variant("cls", ""), Some(cre_sha)), None, "no prefix is not CRE");
     }
 }

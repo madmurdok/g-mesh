@@ -296,6 +296,7 @@ fn a_report_renders_every_field_it_was_asked_for() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -347,6 +348,7 @@ fn an_interrupted_workspace_reindex_is_named() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -392,6 +394,7 @@ fn a_walked_index_with_no_completed_semantic_pass_is_called_out() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -443,6 +446,7 @@ fn a_recorded_semantic_pass_failure_is_shown_with_its_reason_instead_of_the_gene
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -654,6 +658,7 @@ fn a_daemon_mid_cold_start_walk_reports_the_walk_in_progress_not_a_cold_start_ow
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -706,6 +711,7 @@ fn phase_fixture(bulk_indexed: bool, phase: Option<&str>) -> Report {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -927,6 +933,7 @@ fn a_dead_project_renders_as_such_without_pretending_to_know_pids() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1027,6 +1034,7 @@ fn a_report_with_no_plugin_pid_files_renders_a_summary_line() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1248,6 +1256,7 @@ fn a_project_with_no_suspension_marker_reports_none() {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1285,6 +1294,7 @@ fn report_with(index: IndexStatus) -> Report {
         front: None,
         progress: None,
         languages: no_languages(),
+        embedding_model: None,
         rerank_model: RerankStatus::OnDisk {
             daemon_alive: false,
             variant: RerankVariant::L6,
@@ -1821,6 +1831,7 @@ fn daemon_said(outcome: RerankOutcome, dir: Option<&str>) -> RerankStatus {
         variant: None,
         fallback: false,
         unpublished: None,
+        unfitted: false,
     })
 }
 
@@ -1859,13 +1870,18 @@ fn the_live_daemons_own_outcome_is_reported() {
         variant: None,
         fallback: false,
         unpublished: None,
+        unfitted: false,
     };
     for core in [
         CoreState::Running { pid: 4242 },
         CoreState::NotAccepting { pid: 4242 },
         CoreState::Wedged { pid: 4242 },
     ] {
-        assert_eq!(rerank_status(core, state.path()), RerankStatus::Daemon(expected.clone()), "{core:?}");
+        assert_eq!(
+            rerank_status(core, state.path(), EmbedVariant::DEFAULT),
+            RerankStatus::Daemon(expected.clone()),
+            "{core:?}"
+        );
     }
 }
 
@@ -1879,12 +1895,21 @@ fn a_leftover_record_falls_back_to_the_on_disk_check() {
         RerankStatus::OnDisk { daemon_alive, .. } => daemon_alive,
         other => panic!("expected the on-disk fallback, got {other:?}"),
     };
-    assert!(alive(rerank_status(CoreState::Running { pid: 7 }, state.path())), "no record yet");
+    assert!(
+        alive(rerank_status(CoreState::Running { pid: 7 }, state.path(), EmbedVariant::DEFAULT)),
+        "no record yet"
+    );
     write_outcome(state.path(), 4242, "loaded");
-    assert!(alive(rerank_status(CoreState::Running { pid: 7 }, state.path())), "another pid's record");
-    assert!(!alive(rerank_status(CoreState::NotRunning, state.path())), "no daemon");
+    assert!(
+        alive(rerank_status(CoreState::Running { pid: 7 }, state.path(), EmbedVariant::DEFAULT)),
+        "another pid's record"
+    );
+    assert!(!alive(rerank_status(CoreState::NotRunning, state.path(), EmbedVariant::DEFAULT)), "no daemon");
     std::fs::write(StateDir::at(state.path()).rerank_outcome_file(), "garbage").unwrap();
-    assert!(alive(rerank_status(CoreState::Running { pid: 4242 }, state.path())), "an unreadable record");
+    assert!(
+        alive(rerank_status(CoreState::Running { pid: 4242 }, state.path(), EmbedVariant::DEFAULT)),
+        "an unreadable record"
+    );
 }
 
 /// Each daemon outcome's wording: absent and failed are told apart, both
@@ -2005,6 +2030,7 @@ fn daemon_record(
         variant: Some(variant),
         fallback: false,
         unpublished,
+        unfitted: false,
     })
 }
 
@@ -2204,4 +2230,85 @@ fn the_language_overview_reads_each_part_on_its_own() {
     let overview = crate::index_health::language_overview(&conn);
     assert!(overview.outcomes.is_err());
     assert_eq!(overview.present.unwrap(), vec![("typescript".to_string(), false)]);
+}
+
+// --- the embedding model line and the unfitted rerank stand-in -------------
+
+/// The rendered `embedding model:` line's text for `model`.
+fn embedding_line(model: Option<ResolvedModel>) -> String {
+    let mut report = rerank_report(daemon_record(RerankOutcome::Loaded, Some("/m"), RerankVariant::L6, None));
+    report.embedding_model = model;
+    let rendered = render(&report);
+    rendered
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("embedding model:"))
+        .unwrap_or_else(|| panic!("no embedding model line:\n{rendered}"))
+        .trim()
+        .to_string()
+}
+
+fn resolved(variant: EmbedVariant, stand_in: Option<StandIn>) -> ResolvedModel {
+    ResolvedModel { name: variant.name().to_string(), variant: Some(variant), dir_override: None, stand_in }
+}
+
+/// The embedding line names the model loaded, and the variant it stands in
+/// for and why.
+///
+/// *Control:* make `describe_embedding` ignore `stand_in` -> the stand-in
+/// lines are the bare name.
+#[test]
+fn the_embedding_line_names_the_model_and_its_stand_in() {
+    assert_eq!(embedding_line(Some(resolved(EmbedVariant::Jina, None))), "jina-embeddings-v2-base-code");
+    assert_eq!(
+        embedding_line(Some(resolved(EmbedVariant::Jina, Some(StandIn::Unpublished(EmbedVariant::Cre))))),
+        "jina-embeddings-v2-base-code (stand-in for g-mesh-coderankembed-ft: not published)"
+    );
+    assert_eq!(
+        embedding_line(Some(resolved(EmbedVariant::Jina, Some(StandIn::NotFetched(EmbedVariant::Cre))))),
+        "jina-embeddings-v2-base-code (stand-in for g-mesh-coderankembed-ft: not fetched - run `g-mesh model \
+         fetch`, then restart the daemon (`g-mesh stop`))"
+    );
+    let custom =
+        ResolvedModel { name: "my-model".to_string(), variant: None, dir_override: None, stand_in: None };
+    assert_eq!(embedding_line(Some(custom)), "my-model");
+    assert_eq!(embedding_line(None), "unknown (the project's config.toml cannot be read)");
+}
+
+/// `l6` standing in for a published `qat` with no beta fitted over the
+/// loaded embedding: the daemon's line and the on-disk line name the
+/// missing blend weight, not publication.
+///
+/// *Control:* always call `with_unpublished_note` in `describe_rerank` ->
+/// the lines say "not published".
+#[test]
+fn the_rerank_line_names_an_unfitted_stand_in() {
+    let record = RerankStatus::Daemon(OutcomeRecord {
+        pid: 4242,
+        outcome: RerankOutcome::Loaded,
+        dir: Some(PathBuf::from("/m")),
+        variant: Some(RerankVariant::L6),
+        fallback: false,
+        unpublished: Some(RerankVariant::Qat),
+        unfitted: true,
+    });
+    let daemon = rerank_line(record);
+    assert!(
+        daemon.contains("qat has no blend weight fitted over the loaded embedding's cosines"),
+        "{daemon}"
+    );
+    assert!(!daemon.contains("not published"), "{daemon}");
+
+    let on_disk = crate::embedding::rerank::pretend_published(|| {
+        rerank_line(RerankStatus::OnDisk {
+            daemon_alive: false,
+            variant: RerankVariant::L6,
+            unpublished: Some(RerankVariant::Qat),
+            state: RerankModelState::Present,
+        })
+    });
+    assert!(
+        on_disk.contains("qat has no blend weight fitted over the loaded embedding's cosines"),
+        "{on_disk}"
+    );
+    assert!(!on_disk.contains("not published"), "{on_disk}");
 }

@@ -830,7 +830,7 @@ class BetaFeatures(unittest.TestCase):
         self.assertFalse(r["right"])
         self.assertEqual((r["cos_t"], r["logit_t"]), (0.9, 0.0))
 
-    def test_default_beta_is_shipped_40(self):
+    def test_default_beta_is_the_gm699_setup_40(self):
         self.assertEqual(V.S.BETA, 40.0)
         self.assertEqual(self.rows(), self.rows(beta=40.0))
 
@@ -1013,14 +1013,44 @@ class C0D6Pinned(unittest.TestCase):
 CHANGED = ("gm697_floor_refit.py", "shipped_floor_rates.py", "gm701_floor_or_blend.py", "gm461_learned_verdict.py")
 
 
+def git_show(rev, path):
+    p = subprocess.run(["git", "-C", str(REPO), "show", f"{rev}:{path}"], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def overlay(dst, src, files):
+    """dst mirrors src by symlinks, except `files` ({path relative to src: text}), written as real files."""
+    dst.mkdir(parents=True, exist_ok=True)
+    heads = {Path(rel).parts[0] for rel in files}
+    for entry in src.iterdir():
+        if entry.name not in heads:
+            (dst / entry.name).symlink_to(entry)
+    for head in heads:
+        if head in files:
+            (dst / head).write_text(files[head])
+        else:
+            overlay(dst / head, src / head, {str(Path(*Path(rel).parts[1:])): text
+                                            for rel, text in files.items() if Path(rel).parts[0] == head})
+
+
+# The sources the old scripts parse, at BEFORE: the jina floors were one `fn floor` match there.
+OLD_SOURCES = ("core/src/mcp/similarity.rs",)
+
+
 class DefaultUnchanged(TmpCase):
     def setUp(self):
         super().setUp()
         old = self.tmp / "old"
         oe = old / "eval" / "embedding"
         oe.mkdir(parents=True)
-        for d in ("docs", "core"):
-            (old / d).symlink_to(REPO / d)
+        (old / "docs").symlink_to(REPO / "docs")
+        sources = {}
+        for path in OLD_SOURCES:
+            text = git_show(BEFORE, path)
+            if text is None:
+                self.skipTest(f"git show {BEFORE}:{path} failed")
+            sources[str(Path(path).relative_to("core"))] = text
+        overlay(old / "core", REPO / "core", sources)
         for f in HERE.glob("*.py"):
             if f.name not in CHANGED:
                 (oe / f.name).symlink_to(f)
@@ -1060,34 +1090,76 @@ class DefaultUnchanged(TmpCase):
                 self.both("shipped_floor_rates.py", "--run", self.run_dir, "--eval-dir", self.ev, *extra)
 
 
+class StructuredFloors(unittest.TestCase):
+    def test_structured_floors_read_the_jina_table(self):
+        self.assertEqual(SFR.structured_floors(), {"go": 0.57, "python": 0.59, "rust": 0.57, "typescript": 0.53})
+
+
+class Gm464DefaultBeta(TmpCase):
+    def default_beta(self, *argv):
+        """gm464's beta for `argv`, read from main's frame when it checks the shipped CE (right after resolving it)."""
+        import gm464_rerank_fixture as G464
+        got = {}
+
+        def stop(work, ce):
+            frame = sys._getframe()
+            while frame.f_code is not G464.main.__code__:
+                frame = frame.f_back
+            got["beta"] = frame.f_locals["beta"]
+            raise Stop
+
+        with mock.patch.object(G464.R, "check_shipped_ce", side_effect=stop), \
+                mock.patch.object(sys, "argv", [G464.__file__, "--work", str(self.tmp), *argv]):
+            with self.assertRaises(Stop):
+                G464.main()
+        return got["beta"]
+
+    def test_the_default_beta_is_the_jina_one(self):
+        import rerank_eval as R
+        self.assertEqual(self.default_beta("--ce", "l6"), 20.0)
+        self.assertEqual(self.default_beta(), R.SHIPPED_CE["l6"]["betas"]["jina"])
+        self.assertEqual(self.default_beta("--ce", "l6", "--beta", "7"), 7.0)
+
+
 class ShippedCe(unittest.TestCase):
     """GM-741: the eval scripts' --ce choice defaults to l6, and each choice's pins are the Rust
     variant's (core/src/embedding/rerank.rs), so the default reproduces the outputs before the choice."""
 
     RUST = (REPO / "core/src/embedding/rerank.rs").read_text()
+    VARIANT = (REPO / "core/src/embedding/variant.rs").read_text()
+
+    def rust_beta(self, expr):
+        import re
+        expr = expr.strip()
+        if expr == "UNFITTED_BETA":
+            return None
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", expr):
+            expr = re.search(rf"pub\(crate\) const {expr}: f64 = ([^;]+);", self.VARIANT).group(1)
+        return float(expr)
 
     def rust_spec(self, const):
         import re
         block = self.RUST.split(f"pub(crate) const {const}: VariantSpec = VariantSpec {{", 1)[1].split("\n};", 1)[0]
         sha = re.search(r'onnx_sha256: "([0-9a-f]{64})"', block).group(1)
-        beta = re.search(r"beta: ([^,]+),", block).group(1).strip()
-        return sha, (None if beta == "UNFITTED_BETA" else float(beta))
+        jina, cre = re.search(r"betas: Betas \{ jina: ([^,]+), cre: ([^ }]+) \}", block).groups()
+        return sha, {"jina": self.rust_beta(jina), "cre": self.rust_beta(cre)}
 
     def test_the_default_is_l6_at_its_rust_pins(self):
         import rerank_eval as R
         self.assertEqual(R.DEFAULT_CE, "l6")
         self.assertEqual(sorted(R.SHIPPED_CE), ["l6", "qat"])
         self.assertEqual(R.SHIPPED_CE["l6"]["py"], "ce-minilm-quint8")
-        self.assertEqual(R.SHIPPED_CE["l6"]["beta"], 40.0)
+        self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 40.0})
         for name, const in (("l6", "L6"), ("qat", "QAT")):
-            sha, beta = self.rust_spec(const)
-            self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["beta"]), (sha, beta), name)
+            sha, betas = self.rust_spec(const)
+            self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["betas"]), (sha, betas), name)
 
     def test_every_ce_flag_defaults_to_the_default_choice(self):
         flags = []
         for script in sorted(HERE.glob("gm*.py")):
             for line in script.read_text().splitlines():
-                if 'add_argument("--ce"' in line:
+                # gm462's --ce has its own choices (fp32 l6 scored in Python first), not SHIPPED_CE's.
+                if 'add_argument("--ce", choices=sorted(R.SHIPPED_CE)' in line:
                     flags.append(script.name)
                     self.assertIn("default=R.DEFAULT_CE", line, script.name)
         self.assertGreaterEqual(len(set(flags)), 4, flags)

@@ -55,10 +55,18 @@ pub(super) struct Row {
 /// A store holding `rows` for `query`. Each node's signature is `fn <id>()`,
 /// so a stub scorer can tell the rows apart by text.
 pub(super) fn store_for(query: &str, rows: &[Row]) -> Arc<IndexStore> {
+    let version = crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME);
+    let tagged: Vec<(&Row, &str)> = rows.iter().map(|row| (row, version.as_str())).collect();
+    store_tagged(query, &tagged)
+}
+
+/// [`store_for`] with each row's vector stored under its own
+/// `embeddingVersion`; `query` is the text the fake model embeds.
+fn store_tagged(query: &str, rows: &[(&Row, &str)]) -> Arc<IndexStore> {
     register_extension();
     let conn = Connection::open_in_memory().unwrap();
     schema::apply(&conn).unwrap();
-    for row in rows {
+    for (row, version) in rows {
         conn.execute(
             "INSERT INTO nodes (id, kind, name, qualifiedName, filePath, startLine, startCol, endLine, endCol, \
              language, docComment, signature)
@@ -72,7 +80,7 @@ pub(super) fn store_for(query: &str, rows: &[Row]) -> Arc<IndexStore> {
             ],
         )
         .unwrap();
-        insert(&conn, &row.id, &vector_at(query, row.cosine), "v1").unwrap();
+        insert(&conn, &row.id, &vector_at(query, row.cosine), version).unwrap();
     }
     Arc::new(IndexStore::new(conn))
 }
@@ -653,7 +661,13 @@ fn store_for_parity(case: &ParityCase, root: &Path) -> Arc<IndexStore> {
             ],
         )
         .unwrap();
-        insert(&conn, &row.id, &vector_at(&case.query, row.cosine), "v1").unwrap();
+        insert(
+            &conn,
+            &row.id,
+            &vector_at(&case.query, row.cosine),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
         if let (Some(path), Some(span)) = (&row.file_path, &row.src_lines) {
             let lines = files.entry(path.as_str()).or_default();
             let start = usize::try_from(row.start_line).unwrap();
@@ -802,7 +816,13 @@ fn an_unreadable_file_or_span_gives_a_text_and_no_root_gives_no_body() {
             rusqlite::params![id, format!("pkg::{id}"), file_path, end_line, format!("fn {id}()")],
         )
         .unwrap();
-        insert(&conn, id, &vector_at(query, 0.9 - 0.01 * i as f64), "v1").unwrap();
+        insert(
+            &conn,
+            id,
+            &vector_at(query, 0.9 - 0.01 * i as f64),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
     }
     let store = Arc::new(IndexStore::new(conn));
 
@@ -855,7 +875,13 @@ async fn the_tool_reads_the_body_under_the_project_root() {
             rusqlite::params![id, format!("pkg::{id}"), file_path, format!("fn {id}()")],
         )
         .unwrap();
-        insert(&conn, id, &vector_at(query, 0.9 - 0.1 * i as f64), "v1").unwrap();
+        insert(
+            &conn,
+            id,
+            &vector_at(query, 0.9 - 0.1 * i as f64),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
     }
     let store = Arc::new(IndexStore::new(conn));
 
@@ -1212,4 +1238,78 @@ fn a_directory_with_the_old_fp32_file_fails_once_and_keeps_the_embedding_order()
     let logged = lines.0.lock().unwrap().clone();
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(logged[0].contains("Replace it: g-mesh model fetch"), "{logged:?}");
+}
+
+// --- embedding variants -----------------------------------------------------
+
+use crate::embedding::pipeline::test_support::fake_pipeline_of;
+use crate::embedding::EmbedVariant;
+
+const CRE_PREFIX: &str = "Represent this query for searching relevant code: ";
+
+/// A fake `variant` pipeline over `dir`'s stand-in model files.
+fn fake_of(dir: &Path, variant: EmbedVariant, counters: &Counters) -> Arc<EmbeddingPipeline> {
+    Arc::new(fake_pipeline_of(&fake_model_dir(dir, "weights"), variant, None, counters))
+}
+
+fn ids_on(page: &serde_json::Value) -> Vec<String> {
+    page["results"].as_array().unwrap().iter().map(|r| r["symbolId"].as_str().unwrap().to_string()).collect()
+}
+
+/// Under `cre`, `search_code` embeds the query behind CRE's prefix and
+/// ranks only CRE's vectors: a jina vector nearer the query never appears,
+/// and under jina it is the only one.
+///
+/// *Control:* drop `WHERE v.embeddingVersion = ?2` from
+/// `graph::search::by_vector` -> the jina row leads the `cre` page.
+#[test]
+fn search_code_ranks_only_the_loaded_variants_vectors_behind_its_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let embedded = format!("{CRE_PREFIX}parseConfig");
+    let (jina_row, cre_row) = (row(0, "rust", 0.95), row(1, "rust", 0.7));
+    let store = store_tagged(
+        &embedded,
+        &[
+            (&jina_row, EmbedVariant::Jina.embedding_version().as_str()),
+            (&cre_row, EmbedVariant::Cre.embedding_version().as_str()),
+        ],
+    );
+
+    let counters = Counters::default();
+    let cre = fake_of(dir.path(), EmbedVariant::Cre, &counters);
+    let page = body(&call(&store, &cre, "parseConfig", Some(10), None));
+    assert_eq!(ids_on(&page), ["n01"], "{page}");
+    assert_eq!(counters.received(), [embedded]);
+
+    let counters = Counters::default();
+    let jina = fake_of(dir.path(), EmbedVariant::Jina, &counters);
+    let page = body(&call(&store, &jina, "parseConfig", Some(10), None));
+    assert_eq!(ids_on(&page), ["n00"], "{page}");
+    assert_eq!(counters.received(), ["parseConfig"]);
+}
+
+/// The verdict judges a row against the loaded variant's floors: a
+/// TypeScript row between the two tables' floors is told no under the
+/// variant whose floor is above it, and nothing under the other.
+///
+/// *Control:* make `similarity::floor` read jina's table whatever the
+/// variant -> both pages get the jina verdict.
+#[test]
+fn the_verdict_uses_the_loaded_variants_floors() {
+    use super::similarity::floor;
+    let dir = tempfile::tempdir().unwrap();
+    let (jina, cre) = (floor(EmbedVariant::Jina, "typescript"), floor(EmbedVariant::Cre, "typescript"));
+    assert!((jina - cre).abs() > 0.01, "the tables must differ for this test to tell them apart");
+    let between = row(0, "typescript", (jina + cre) / 2.0);
+    for (variant, embedded) in [
+        (EmbedVariant::Jina, "parseConfig".to_string()),
+        (EmbedVariant::Cre, format!("{CRE_PREFIX}parseConfig")),
+    ] {
+        let store = store_tagged(&embedded, &[(&between, variant.embedding_version().as_str())]);
+        let pipeline = fake_of(dir.path(), variant, &Counters::default());
+        let page = body(&call(&store, &pipeline, "parseConfig", Some(10), None));
+        assert_eq!(ids_on(&page), ["n00"], "{variant}: {page}");
+        let no_match = !page.get("noMatch").unwrap_or(&serde_json::Value::Null).is_null();
+        assert_eq!(no_match, between.cosine < floor(variant, "typescript"), "{variant}: {page}");
+    }
 }

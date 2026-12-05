@@ -31,7 +31,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use crate::embedding::model::{DEFAULT_MAX_SEQUENCE_LENGTH, EMBEDDING_DIM};
+use crate::embedding::model::{Pooling, DEFAULT_MAX_SEQUENCE_LENGTH, EMBEDDING_DIM};
 use crate::storage::vectors;
 
 /// Set to `off` to bypass the cache entirely, whatever the global config
@@ -120,16 +120,22 @@ pub(crate) fn text_hash(text: &str) -> Hash {
 
 /// The model fingerprint: SHA-256 over a canonical record of every input a
 /// vector depends on besides the text itself.
-pub(crate) fn fingerprint(onnx_sha256: &Hash, tokenizer_sha256: &Hash) -> Hash {
-    Sha256::digest(fingerprint_record(onnx_sha256, tokenizer_sha256).as_bytes()).into()
+pub(crate) fn fingerprint(onnx_sha256: &Hash, tokenizer_sha256: &Hash, pooling: Pooling) -> Hash {
+    Sha256::digest(fingerprint_record(onnx_sha256, tokenizer_sha256, pooling).as_bytes()).into()
 }
 
-/// The canonical record [`fingerprint`] hashes.
-fn fingerprint_record(onnx_sha256: &Hash, tokenizer_sha256: &Hash) -> String {
+/// The canonical record [`fingerprint`] hashes. Mean pooling adds no line,
+/// so a mean-pooled model's record (every jina vector cached) is the one it
+/// had before pooling was recorded; CLS pooling adds `pooling=cls`.
+fn fingerprint_record(onnx_sha256: &Hash, tokenizer_sha256: &Hash, pooling: Pooling) -> String {
+    let pooling_line = match pooling {
+        Pooling::Mean => "",
+        Pooling::Cls => "pooling=cls\n",
+    };
     format!(
         "g-mesh embedding fingerprint\nmodel.onnx sha256={}\ntokenizer.json sha256={}\n\
          max_sequence_length={DEFAULT_MAX_SEQUENCE_LENGTH}\nembedding_dim={EMBEDDING_DIM}\n\
-         pipeline_epoch={PIPELINE_EPOCH}\nort={ORT_VERSION}\ntokenizers={TOKENIZERS_VERSION}\n",
+         pipeline_epoch={PIPELINE_EPOCH}\nort={ORT_VERSION}\ntokenizers={TOKENIZERS_VERSION}\n{pooling_line}",
         hex(onnx_sha256),
         hex(tokenizer_sha256),
     )
@@ -597,12 +603,38 @@ mod tests {
         assert_eq!(cache.file_sha256(&file).unwrap(), <Hash>::from(Sha256::digest(b"weights, version two")));
     }
 
+    /// A mean-pooled model's fingerprint is the one every cached jina vector
+    /// was stored under before pooling was recorded, so no jina cache goes
+    /// cold. The golden is `fingerprint(&[1; 32], &[2; 32])` computed from
+    /// release-4.36.0's `fingerprint_record`.
+    #[test]
+    fn a_mean_pooled_fingerprint_is_the_one_before_pooling_was_recorded() {
+        let hex: String =
+            fingerprint(&[1; 32], &[2; 32], Pooling::Mean).iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, "2b4082df91b3b7c22791cb222460df87089ae615e014627c1ddad415da60055d");
+    }
+
+    /// The same files under CLS pooling are another model: its vectors
+    /// differ, so they never share cached vectors with the mean-pooled run.
+    ///
+    /// *Control:* drop the `pooling=cls` line from `fingerprint_record` ->
+    /// the two fingerprints collide.
+    #[test]
+    fn cls_pooling_over_the_same_files_is_another_fingerprint() {
+        let record = fingerprint_record(&[1; 32], &[2; 32], Pooling::Cls);
+        assert!(record.ends_with(&format!("tokenizers={TOKENIZERS_VERSION}\npooling=cls\n")), "{record}");
+        assert_ne!(
+            fingerprint(&[1; 32], &[2; 32], Pooling::Cls),
+            fingerprint(&[1; 32], &[2; 32], Pooling::Mean)
+        );
+    }
+
     #[test]
     fn the_fingerprint_depends_on_both_files() {
-        let a = fingerprint(&[1; 32], &[2; 32]);
-        assert_ne!(a, fingerprint(&[3; 32], &[2; 32]));
-        assert_ne!(a, fingerprint(&[1; 32], &[3; 32]));
-        assert_eq!(a, fingerprint(&[1; 32], &[2; 32]));
+        let a = fingerprint(&[1; 32], &[2; 32], Pooling::Mean);
+        assert_ne!(a, fingerprint(&[3; 32], &[2; 32], Pooling::Mean));
+        assert_ne!(a, fingerprint(&[1; 32], &[3; 32], Pooling::Mean));
+        assert_eq!(a, fingerprint(&[1; 32], &[2; 32], Pooling::Mean));
     }
 
     /// The fingerprint names the `ort` version the vectors came from; it has
@@ -657,9 +689,12 @@ mod tests {
     /// this fails.
     #[test]
     fn the_fingerprint_record_names_the_tokenizers_version() {
-        let record = fingerprint_record(&[1; 32], &[2; 32]);
+        let record = fingerprint_record(&[1; 32], &[2; 32], Pooling::Mean);
         assert!(record.contains(&format!("\ntokenizers={TOKENIZERS_VERSION}\n")), "{record}");
-        assert_eq!(fingerprint(&[1; 32], &[2; 32]), <Hash>::from(Sha256::digest(record.as_bytes())));
+        assert_eq!(
+            fingerprint(&[1; 32], &[2; 32], Pooling::Mean),
+            <Hash>::from(Sha256::digest(record.as_bytes()))
+        );
     }
 
     #[test]
