@@ -58,24 +58,25 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::cli::ModelCommand;
-use crate::config::embedding::{rerank_model_dir, resolve_model_dir};
+use crate::config::embedding::{rerank_model_settings, resolve_model_dir, select_embed_model};
 use crate::config::EmbeddingConfig;
 use crate::embedding::model::{
-    DEFAULT_ONNX_REMOTE_PATH, DEFAULT_ONNX_SHA256, DEFAULT_ONNX_SIZE, ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
+    DEFAULT_MODEL_NAME, DEFAULT_ONNX_REMOTE_PATH, DEFAULT_ONNX_SHA256, DEFAULT_ONNX_SIZE, ONNX_FILE_NAME,
+    TOKENIZER_FILE_NAME,
 };
-use crate::embedding::rerank::{
-    RERANK_MODEL_REPO, RERANK_MODEL_REVISION, RERANK_ONNX_REMOTE_PATH, RERANK_ONNX_SHA256, RERANK_ONNX_SIZE,
-    RERANK_TOKENIZER_SHA256, RERANK_TOKENIZER_SIZE,
-};
+use crate::embedding::rerank::{RerankVariant, VariantSpec, L6, QAT, RERANK_MODEL_DIR_ENV};
+use crate::embedding::variant::{EmbedVariantSpec, CRE, JINA};
+use crate::embedding::EmbedVariant;
 
-/// The Hugging Face repository the default model comes from.
-pub(crate) const MODEL_REPO: &str = "jinaai/jina-embeddings-v2-base-code";
+/// The Hugging Face repository the jina model comes from.
+pub(crate) const MODEL_REPO: &str = JINA.repo;
 
 /// Pinned, and pinned to a commit hash rather than a branch: these are the
 /// exact weights the embedding tests were verified against, and bumping this
@@ -83,7 +84,7 @@ pub(crate) const MODEL_REPO: &str = "jinaai/jina-embeddings-v2-base-code";
 /// the old one (REQUIREMENTS.md, "Инвалидация эмбеддингов при смене
 /// embedding-модели"). An immutable revision is also what makes the digests
 /// below meaningful - the bytes at this commit cannot legitimately change.
-pub(crate) const MODEL_REVISION: &str = "516f4baf13dec4ddddda8631e019b5737c8bc250";
+pub(crate) const MODEL_REVISION: &str = JINA.revision;
 
 /// Where the weights are fetched from, tried in order.
 ///
@@ -100,8 +101,9 @@ enum Source {
     Upstream,
     /// Any host serving the embedding model's two files side by side under
     /// one prefix - a corporate mirror, a GitHub release's assets (which are
-    /// flat under their tag), or a directory served for a test - and the
-    /// rerank model's two under `<prefix>/ms-marco-MiniLM-L6-v2/`.
+    /// flat under their tag), or a directory served for a test - and each
+    /// rerank variant's two under `<prefix>/<variant's dir_name>/`, e.g.
+    /// `<prefix>/g-mesh-reranker-l6-qat/model.onnx`.
     Flat(String),
 }
 
@@ -155,6 +157,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// single read, not the transfer.
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// A partial untouched for this long belongs to no live fetch and is deleted
+/// by the next fetch of the same file (see [`sweep_stale_partials`]).
+///
+/// Invariant: well above [`READ_TIMEOUT`]. A live fetch writes its partial at
+/// least once per read, and a read that waits longer than `READ_TIMEOUT`
+/// fails the fetch, so a live partial's mtime is never older than that.
+const STALE_PARTIAL_AGE: Duration = Duration::from_secs(60 * 60);
+const _: () = assert!(STALE_PARTIAL_AGE.as_secs() >= 10 * READ_TIMEOUT.as_secs());
+
 /// One file of a model, with everything needed to verify it arrived intact.
 struct RemoteFile {
     /// The Hugging Face repository, and the pinned revision inside it.
@@ -180,8 +191,8 @@ struct RemoteFile {
     sha256: &'static str,
 }
 
-/// The two files a model directory consists of, in download order: the small
-/// one last, so an interrupted run leaves the cheap file to redo.
+/// The jina model's two files, in download order: the small one last, so an
+/// interrupted run leaves the cheap file to redo.
 const FILES: [RemoteFile; 2] = [
     // The int8 export (docs/adr/0011-embedding-model-int8.md), written under
     // the loader's `model.onnx`.
@@ -205,40 +216,141 @@ const FILES: [RemoteFile; 2] = [
     },
 ];
 
-/// The rerank model's two files (`embedding::rerank`), the official
-/// dynamic-int8 export at its pinned revision, in the same download order as
-/// [`FILES`].
-const RERANK_FILES: [RemoteFile; 2] = [
-    RemoteFile {
-        repo: RERANK_MODEL_REPO,
-        revision: RERANK_MODEL_REVISION,
-        flat_prefix: "ms-marco-MiniLM-L6-v2/",
-        remote_path: RERANK_ONNX_REMOTE_PATH,
-        local_name: ONNX_FILE_NAME,
-        size: RERANK_ONNX_SIZE,
-        sha256: RERANK_ONNX_SHA256,
-    },
-    RemoteFile {
-        repo: RERANK_MODEL_REPO,
-        revision: RERANK_MODEL_REVISION,
-        flat_prefix: "ms-marco-MiniLM-L6-v2/",
-        remote_path: "tokenizer.json",
-        local_name: TOKENIZER_FILE_NAME,
-        size: RERANK_TOKENIZER_SIZE,
-        sha256: RERANK_TOKENIZER_SHA256,
-    },
-];
+const _: () = assert!(
+    FILES[0].size == JINA.onnx_size && FILES[1].size == JINA.tokenizer_size,
+    "FILES must pin the jina variant's sizes"
+);
+
+/// An embedding variant's two files at its pinned revision, in the same
+/// download order as [`FILES`].
+const fn embed_files_of(spec: &'static EmbedVariantSpec) -> [RemoteFile; 2] {
+    [
+        RemoteFile {
+            repo: spec.repo,
+            revision: spec.revision,
+            flat_prefix: spec.flat_prefix,
+            remote_path: spec.onnx_remote_path,
+            local_name: ONNX_FILE_NAME,
+            size: spec.onnx_size,
+            sha256: spec.onnx_sha256,
+        },
+        RemoteFile {
+            repo: spec.repo,
+            revision: spec.revision,
+            flat_prefix: spec.flat_prefix,
+            remote_path: "tokenizer.json",
+            local_name: TOKENIZER_FILE_NAME,
+            size: spec.tokenizer_size,
+            sha256: spec.tokenizer_sha256,
+        },
+    ]
+}
+
+const CRE_FILES: [RemoteFile; 2] = embed_files_of(&CRE);
+
+fn embed_files(variant: EmbedVariant) -> &'static [RemoteFile; 2] {
+    match variant {
+        EmbedVariant::Jina => &FILES,
+        EmbedVariant::Cre => &CRE_FILES,
+    }
+}
+
+/// A rerank variant's two files (`embedding::rerank`) at its pinned
+/// revision, in the same download order as [`FILES`]. `flat_prefix` is the
+/// variant's `dir_name` and a slash.
+const fn rerank_files_of(spec: &'static VariantSpec, flat_prefix: &'static str) -> [RemoteFile; 2] {
+    [
+        RemoteFile {
+            repo: spec.repo,
+            revision: spec.revision,
+            flat_prefix,
+            remote_path: spec.onnx_remote_path,
+            local_name: ONNX_FILE_NAME,
+            size: spec.onnx_size,
+            sha256: spec.onnx_sha256,
+        },
+        RemoteFile {
+            repo: spec.repo,
+            revision: spec.revision,
+            flat_prefix,
+            remote_path: "tokenizer.json",
+            local_name: TOKENIZER_FILE_NAME,
+            size: spec.tokenizer_size,
+            sha256: spec.tokenizer_sha256,
+        },
+    ]
+}
+
+const QAT_FILES: [RemoteFile; 2] = rerank_files_of(&QAT, "g-mesh-reranker-l6-qat/");
+const L6_FILES: [RemoteFile; 2] = rerank_files_of(&L6, "ms-marco-MiniLM-L6-v2/");
+
+fn rerank_files(variant: RerankVariant) -> &'static [RemoteFile; 2] {
+    match variant {
+        RerankVariant::Qat => &QAT_FILES,
+        RerankVariant::L6 => &L6_FILES,
+    }
+}
+
+/// The rerank variant `model` works on, its directory, the fallback
+/// variant's directory when a missing default falls back to it, and the
+/// variant asked for when `variant` stands in for it: not published, or,
+/// with `unfitted`, with no beta fitted over the embedding's cosines.
+struct RerankTarget {
+    variant: RerankVariant,
+    dir: PathBuf,
+    fallback_dir: Option<PathBuf>,
+    unpublished: Option<RerankVariant>,
+    unfitted: bool,
+}
+
+impl RerankTarget {
+    /// The rerank the daemon loads over `embed`'s cosines.
+    fn from_settings(embed: EmbedVariant) -> Result<Self> {
+        let settings = rerank_model_settings(embed);
+        Ok(Self {
+            variant: settings.variant,
+            dir: settings.model_dir?,
+            fallback_dir: settings.fallback_dir,
+            unpublished: settings.unpublished,
+            unfitted: settings.unfitted,
+        })
+    }
+
+    /// One line when `variant` stands in for another variant.
+    fn note_unpublished(&self, out: &mut impl Write) -> Result<()> {
+        match self.unpublished {
+            Some(asked) if self.unfitted => writeln!(
+                out,
+                "rerank model {asked} has no blend weight fitted over the embedding's cosines - using {}, \
+                 at its own beta",
+                self.variant
+            )?,
+            Some(asked) => writeln!(
+                out,
+                "rerank model {asked} is not published yet - using {}, at its own beta",
+                self.variant
+            )?,
+            None => {}
+        }
+        Ok(())
+    }
+}
 
 /// Runs `g-mesh model <subcommand>`.
 pub fn run(command: &ModelCommand) -> Result<()> {
     let stdout = std::io::stdout();
     match command {
         ModelCommand::Fetch { dir, no_rerank } => {
-            let rerank_dir = if *no_rerank { None } else { Some(rerank_model_dir()?) };
-            fetch(dir.as_deref(), rerank_dir.as_deref(), &mut stdout.lock())
+            let rerank = if *no_rerank {
+                None
+            } else {
+                Some(RerankTarget::from_settings(target_embed(dir.as_deref()))?)
+            };
+            fetch(dir.as_deref(), rerank.as_ref(), &mut stdout.lock())
         }
         ModelCommand::Status { dir } => {
-            status(dir.as_deref(), Some(&rerank_model_dir()?), &mut stdout.lock())
+            let rerank = RerankTarget::from_settings(target_embed(dir.as_deref()))?;
+            status(dir.as_deref(), Some(&rerank), &mut stdout.lock())
         }
     }
 }
@@ -262,6 +374,8 @@ enum ModelSource {
     BuiltInDefault,
     /// A project's `[embedding] model` names something else.
     ProjectConfig,
+    /// `G_MESH_EMBED_MODEL` names a pinned variant.
+    Environment,
 }
 
 impl ModelSource {
@@ -269,8 +383,57 @@ impl ModelSource {
         match self {
             Self::BuiltInDefault => "g-mesh's default",
             Self::ProjectConfig => "this project's config.toml",
+            Self::Environment => "G_MESH_EMBED_MODEL",
         }
     }
+}
+
+impl ResolvedModel {
+    /// The pinned variant the name selects; `None` for a custom model.
+    fn variant(&self) -> Option<EmbedVariant> {
+        EmbedVariant::parse(&self.name)
+    }
+
+    /// `G_MESH_EMBED_MODEL` over this project-level resolution, as
+    /// `config::embedding::select_embed_model` applies it for the daemon: a
+    /// value naming a variant wins; one naming none logs a line and leaves
+    /// this resolution, source included, as it is.
+    fn with_env(self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>, log: impl FnMut(&str)) -> Self {
+        let names_variant = lookup(crate::knobs::EMBED_MODEL.name)
+            .filter(|value| !value.is_empty())
+            .map(|value| EmbedVariant::parse(&value.to_string_lossy()).is_some());
+        match names_variant {
+            None => self,
+            Some(true) => {
+                let config = EmbeddingConfig { model: Some(self.name) };
+                let (name, _) = select_embed_model(&lookup, &config, |_| {});
+                Self { name, source: ModelSource::Environment }
+            }
+            Some(false) => {
+                let config = EmbeddingConfig { model: Some(self.name.clone()) };
+                select_embed_model(&lookup, &config, log);
+                self
+            }
+        }
+    }
+
+    /// The variant `fetch` and `status` work on, and the unpublished variant
+    /// it stands in for: an unpublished variant stands in with its fallback
+    /// unless a directory is named for it (`--dir`, `G_MESH_MODEL_DIR`),
+    /// which may hold its only copy. `None` for a custom model.
+    fn target(&self, dir_named: bool) -> Option<(EmbedVariant, Option<EmbedVariant>)> {
+        let selected = self.variant()?;
+        match selected.fallback() {
+            Some(stand_in) if !dir_named && !selected.published() => Some((stand_in, Some(selected))),
+            _ => Some((selected, None)),
+        }
+    }
+}
+
+/// Whether a directory is named for the embedding model: `--dir` or
+/// `G_MESH_MODEL_DIR`.
+fn dir_named(explicit: Option<&Path>) -> bool {
+    explicit.is_some() || crate::knobs::os_raw(&crate::knobs::MODEL_DIR).is_some()
 }
 
 /// [`resolved_model_in`] for the current directory.
@@ -288,29 +451,41 @@ impl ModelSource {
 /// is process-global, and a test that changed it would race the other tests
 /// cargo runs beside it in the same process.
 fn resolved_model() -> ResolvedModel {
-    match std::env::current_dir() {
+    resolved_model_logging(|line| crate::log_line!("{line}"))
+}
+
+/// [`resolved_model`], its lines sent to `log`.
+fn resolved_model_logging(log: impl FnMut(&str)) -> ResolvedModel {
+    let from_project = match std::env::current_dir() {
         Ok(cwd) => resolved_model_in(&cwd),
         // This command has to work from anywhere; an unreadable cwd is not a
         // reason to fail it.
-        Err(_) => {
-            ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault }
-        }
-    }
+        Err(_) => ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault },
+    };
+    from_project.with_env(crate::knobs::lookup_os, log)
+}
+
+/// The embedding variant `fetch` and `status` work on for `explicit`
+/// ([`ResolvedModel::target`]), whose cosines the rerank blends once it is
+/// loaded; the default for a custom model. Resolved without log lines:
+/// [`resolved_model`] logs them.
+fn target_embed(explicit: Option<&Path>) -> EmbedVariant {
+    resolved_model_logging(|_| {})
+        .target(dir_named(explicit))
+        .map_or(EmbedVariant::DEFAULT, |(variant, _)| variant)
 }
 
 /// Reads `root`'s `[embedding] model`, falling back to the built-in default.
 ///
-/// A project with no config of its own reads as [`ModelSource::BuiltInDefault`]
-/// rather than as a configured default, because the two are the same fact and
-/// distinguishing them would put a difference in the output that means nothing
-/// to whoever reads it. An unreadable config resolves the same way for the same
-/// reason a missing one does: this command is run outside any project as a
+/// A project whose config has no `[embedding] model` line, or no config of its
+/// own, reads as [`ModelSource::BuiltInDefault`]; a line, whatever it names,
+/// reads as [`ModelSource::ProjectConfig`]. An unreadable config resolves the
+/// same way a missing one does: this command is run outside any project as a
 /// matter of course.
 fn resolved_model_in(root: &Path) -> ResolvedModel {
-    let default = EmbeddingConfig::default().model;
     match crate::config::read_project_config(root).map(|c| c.embedding.model) {
-        Ok(name) if name != default => ResolvedModel { name, source: ModelSource::ProjectConfig },
-        _ => ResolvedModel { name: default, source: ModelSource::BuiltInDefault },
+        Ok(Some(name)) => ResolvedModel { name, source: ModelSource::ProjectConfig },
+        _ => ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault },
     }
 }
 
@@ -328,19 +503,21 @@ fn resolved_model_in(root: &Path) -> ResolvedModel {
 /// honours) is a person saying where to put the default weights, not a config
 /// being ignored, so it still works.
 fn fetch_refusal(explicit: Option<&Path>, model: &ResolvedModel, daemon_dir: &Path) -> Option<String> {
-    if explicit.is_some() || model.source == ModelSource::BuiltInDefault {
+    if explicit.is_some() || model.source == ModelSource::BuiltInDefault || model.variant().is_some() {
         return None;
     }
+    let pinned: Vec<&str> = EmbedVariant::ALL.iter().map(|variant| variant.name()).collect();
     Some(format!(
         "this project is configured to use the embedding model '{}' (from {}), but `model fetch` \
-         can only download g-mesh's default, '{}'.\n\n\
+         can only download g-mesh's default, '{}', or another pinned model ({}).\n\n\
          The daemon will look for weights in:\n  {}\n\n\
          Put that model's files there yourself, or point this command somewhere explicitly with \
          `--dir`. Fetching now would download the default model into a directory the daemon never \
          reads.",
         model.name,
         model.source.describe(),
-        EmbeddingConfig::default().model,
+        DEFAULT_MODEL_NAME,
+        pinned.join(", "),
         daemon_dir.display(),
     ))
 }
@@ -370,49 +547,97 @@ fn model_dir(explicit: Option<&Path>, model: &ResolvedModel) -> Result<PathBuf> 
 /// 641,517,466 bytes) must not pass for the pinned one. The replacement is downloaded and verified beside it and renamed
 /// over it only once verified, so a failed fetch leaves the old file intact.
 ///
-/// `rerank_dir` is where the rerank model goes (`$G_MESH_RERANK_MODEL_DIR`,
-/// else `~/.g-mesh/models/ms-marco-MiniLM-L6-v2`), or `None` to skip it
-/// (`--no-rerank`). The rerank model does not depend on the embedding model,
-/// so a refused embedding fetch still fetches it, then fails with the refusal.
-fn fetch(explicit: Option<&Path>, rerank_dir: Option<&Path>, out: &mut impl Write) -> Result<()> {
+/// `rerank` is the selected rerank variant and where it goes
+/// (`$G_MESH_RERANK_MODEL_DIR`, else `~/.g-mesh/models/<variant's
+/// dir_name>`), or `None` to skip it (`--no-rerank`). Only the selected
+/// variant is fetched; another variant's directory is not touched. The rerank
+/// model does not depend on the embedding model, so a refused embedding
+/// fetch still fetches it, then fails with the refusal.
+fn fetch(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl Write) -> Result<()> {
     let model = resolved_model();
+    if let Some(rerank) = rerank {
+        rerank.note_unpublished(out)?;
+    }
+    // A custom model fetched into a named directory gets the default's
+    // files, as it always has.
+    let (variant, unpublished) = model.target(dir_named(explicit)).unwrap_or((EmbedVariant::DEFAULT, None));
+    let model = match unpublished {
+        Some(asked) => {
+            writeln!(out, "embedding model {asked} is not published yet - using {variant}")?;
+            ResolvedModel { name: variant.name().to_string(), source: model.source }
+        }
+        None => model,
+    };
     // Before the embedding directory is created, so a refused fetch leaves
     // nothing behind there.
     if let Some(refusal) = fetch_refusal(explicit, &model, &model_dir(None, &model)?) {
-        if let Some(rerank_dir) = rerank_dir {
-            fetch_rerank(&http_agent(), rerank_dir, &sources(), out)?;
+        if let Some(rerank) = rerank {
+            fetch_rerank(&http_agent(), rerank.variant, &rerank.dir, &sources(), out)?;
             writeln!(out)?;
         }
         bail!("{refusal}");
     }
 
+    variant.spec().check_published()?;
+    let dir = model_dir(explicit, &model)?;
+    if let Some(other) = variant.other_in(&dir) {
+        bail!(
+            "{} holds embedding model {other}, not {variant}; `g-mesh model fetch` does not replace it \
+             ({other} may not be downloadable). Point --dir or {} at another directory, or select {other} \
+             with {}={other}.",
+            dir.display(),
+            crate::knobs::MODEL_DIR.name,
+            crate::knobs::EMBED_MODEL.name,
+        );
+    }
     let dir = prepare_dir(explicit, &model)?;
     writeln!(out, "model directory: {}", dir.display())?;
 
     let agent = http_agent();
     let sources = sources();
-    fetch_files(&agent, &dir, &FILES, &sources, out)?;
+    fetch_files(&agent, &dir, embed_files(variant), &sources, out)?;
     writeln!(out, "\nmodel ready in {}", dir.display())?;
 
-    if let Some(rerank_dir) = rerank_dir {
+    if let Some(rerank) = rerank {
         writeln!(out)?;
-        fetch_rerank(&agent, rerank_dir, &sources, out)?;
+        fetch_rerank(&agent, rerank.variant, &rerank.dir, &sources, out)?;
     }
     Ok(())
 }
 
+/// Fetches `variant` into `rerank_dir`; refused, before anything is created,
+/// while the variant is unpublished or while `rerank_dir` holds another
+/// variant's model.
 fn fetch_rerank(
     agent: &ureq::Agent,
+    variant: RerankVariant,
     rerank_dir: &Path,
     sources: &[Source],
     out: &mut impl Write,
 ) -> Result<()> {
+    variant.spec().check_published()?;
+    if let Some(other) = other_variant_in(rerank_dir, variant) {
+        bail!(
+            "{} holds rerank model {other}, not {variant}; `g-mesh model fetch` does not replace it \
+             ({other} may not be downloadable). Point {RERANK_MODEL_DIR_ENV} at another directory, or unset it.",
+            rerank_dir.display()
+        );
+    }
     fs::create_dir_all(rerank_dir)
         .with_context(|| format!("failed to create model directory {}", rerank_dir.display()))?;
-    writeln!(out, "rerank model directory: {}", rerank_dir.display())?;
-    fetch_files(agent, rerank_dir, &RERANK_FILES, sources, out)?;
-    writeln!(out, "\nrerank model ready in {}", rerank_dir.display())?;
+    writeln!(out, "rerank model {variant} directory: {}", rerank_dir.display())?;
+    fetch_files(agent, rerank_dir, rerank_files(variant), sources, out)?;
+    writeln!(out, "\nrerank model {variant} ready in {}", rerank_dir.display())?;
     Ok(())
+}
+
+/// The variant other than `variant` whose `model.onnx` is in `dir` at its
+/// pinned size. The variants' `model.onnx` sizes differ (their tokenizers do
+/// not), so the size tells them apart; replacing that file would lose a
+/// model that may not be downloadable (an unpublished `qat`).
+fn other_variant_in(dir: &Path, variant: RerankVariant) -> Option<RerankVariant> {
+    let size = fs::metadata(dir.join(ONNX_FILE_NAME)).ok()?.len();
+    RerankVariant::ALL.into_iter().find(|other| *other != variant && other.spec().onnx_size == size)
 }
 
 /// Downloads each of `files` into `dir` unless it is already there at its
@@ -492,12 +717,23 @@ fn prepare_dir(explicit: Option<&Path>, model: &ResolvedModel) -> Result<PathBuf
 /// (a file restored from a truncated backup, say), and [`fetch`] verifies the
 /// digest at the only moment the bytes are actually in hand.
 ///
-/// `rerank_dir`, when given, is reported the same way for the rerank model.
-fn status(explicit: Option<&Path>, rerank_dir: Option<&Path>, out: &mut impl Write) -> Result<()> {
+/// `rerank`, when given, is reported the same way for the selected rerank
+/// variant, with the fallback the daemon uses while it is missing.
+fn status(explicit: Option<&Path>, rerank: Option<&RerankTarget>, out: &mut impl Write) -> Result<()> {
     let model = resolved_model();
-    let dir = model_dir(explicit, &model)?;
+    let dir_named = dir_named(explicit);
+    let target = model.target(dir_named);
+    let shown = match target {
+        Some((variant, Some(_))) => ResolvedModel { name: variant.name().to_string(), source: model.source },
+        _ => model.clone(),
+    };
+    let dir = model_dir(explicit, &shown)?;
     writeln!(out, "model:     {} (from {})", model.name, model.source.describe())?;
-    writeln!(out, "revision:  {MODEL_REVISION}")?;
+    if let Some((variant, Some(asked))) = target {
+        writeln!(out, "  note: {asked} is not published yet - semantic search uses {variant}")?;
+    }
+    let variant = target.map(|(variant, _)| variant);
+    writeln!(out, "revision:  {}", variant.unwrap_or(EmbedVariant::DEFAULT).spec().revision)?;
     writeln!(out, "directory: {}", dir.display())?;
     // Said here, where the reader is already looking at a directory that is
     // about to be reported empty. Without it the report is accurate and
@@ -508,27 +744,59 @@ fn status(explicit: Option<&Path>, rerank_dir: Option<&Path>, out: &mut impl Wri
             out,
             "  note: `model fetch` downloads only g-mesh's default ('{}'), so it cannot fill this \
              directory - supply these weights yourself.",
-            EmbeddingConfig::default().model
+            DEFAULT_MODEL_NAME
         )?;
     }
 
-    let complete = report_files(&dir, &FILES, out)?;
+    let complete = report_files(&dir, embed_files(variant.unwrap_or(EmbedVariant::DEFAULT)), out)?;
+    let fallback = variant
+        .filter(|_| !dir_named && model.source == ModelSource::BuiltInDefault)
+        .and_then(EmbedVariant::fallback)
+        .and_then(|fallback| Some((fallback, resolve_model_dir(None, fallback.name()).ok()?)))
+        .filter(|(fallback, dir)| fallback.spec().sizes_match(dir));
     if complete {
         writeln!(out, "\nsemantic search can use this model.")?;
+    } else if let Some((fallback, fallback_dir)) = fallback {
+        writeln!(
+            out,
+            "\nsemantic search uses {fallback} from {} until this model is fetched; run `g-mesh model \
+             fetch` to download it.",
+            fallback_dir.display()
+        )?;
     } else {
         writeln!(out, "\nrun `g-mesh model fetch` to download it.")?;
     }
 
-    if let Some(rerank_dir) = rerank_dir {
-        writeln!(out, "\nrerank model: {RERANK_MODEL_REPO}")?;
-        writeln!(out, "revision:  {RERANK_MODEL_REVISION}")?;
-        writeln!(out, "directory: {}", rerank_dir.display())?;
-        if report_files(rerank_dir, &RERANK_FILES, out)? {
+    if let Some(rerank) = rerank {
+        let spec = rerank.variant.spec();
+        writeln!(out, "\nrerank model: {} ({})", rerank.variant, spec.repo)?;
+        rerank.note_unpublished(out)?;
+        writeln!(out, "revision:  {}", spec.revision)?;
+        writeln!(out, "directory: {}", rerank.dir.display())?;
+        let fallback = rerank
+            .variant
+            .fallback()
+            .zip(rerank.fallback_dir.as_deref())
+            .filter(|(fallback, dir)| fallback.spec().sizes_match(dir));
+        if report_files(&rerank.dir, rerank_files(rerank.variant), out)? {
             writeln!(out, "\nsearch_code can rerank with this model (unless switched off: [rerank] enabled, G_MESH_RERANK=off).")?;
-        } else {
+        } else if let Some((fallback, dir)) = fallback {
+            writeln!(
+                out,
+                "\nsearch_code reranks with {fallback} from {} until this model is fetched; run `g-mesh \
+                 model fetch` to download it.",
+                dir.display()
+            )?;
+        } else if rerank.variant.published() {
             writeln!(
                 out,
                 "\nsearch_code keeps the embedding order; run `g-mesh model fetch` to download it."
+            )?;
+        } else {
+            writeln!(
+                out,
+                "\nsearch_code keeps the embedding order; this model is not published yet, so `g-mesh \
+                 model fetch` cannot download it: put its files in {RERANK_MODEL_DIR_ENV}."
             )?;
         }
     }
@@ -564,18 +832,19 @@ fn report_files(dir: &Path, files: &[RemoteFile], out: &mut impl Write) -> Resul
     Ok(complete)
 }
 
-/// Downloads one file to `<dest>.partial`, verifies it, and only then renames
-/// it into place.
+/// Downloads one file to a partial name of its own (see [`partial_path`]),
+/// verifies it, and only then renames it into place.
 ///
 /// The two-step is the whole point. If an interrupted download could leave
 /// bytes under the final name, the very next run would see the file, call it
 /// present and skip it - and the failure would surface much later as an ONNX
 /// parse error inside the daemon, or, for a half-written `tokenizer.json`, as
 /// vectors that are quietly wrong rather than as an error at all. So the final
-/// name never exists until the bytes have been counted and hashed, and a
-/// failed attempt deletes its own `.partial` instead of leaving debris. A
-/// process killed mid-download still leaves a `.partial`; that is the point -
-/// it is not a name anything else looks for.
+/// name never exists until the bytes have been counted and hashed, and every
+/// way out of this function other than a successful rename deletes its own
+/// partial instead of leaving debris. A process killed mid-download cannot,
+/// so its partial is left for [`sweep_stale_partials`] to delete once it has
+/// gone stale.
 fn download(
     agent: &ureq::Agent,
     file: &RemoteFile,
@@ -583,28 +852,27 @@ fn download(
     sources: &[Source],
     out: &mut impl Write,
 ) -> Result<()> {
-    let partial = dest.with_file_name(format!("{}.partial", file.local_name));
+    sweep_stale_partials(dest, file, STALE_PARTIAL_AGE, out)?;
+    let partial = PartialFile(partial_path(dest, file));
 
     // Every attempt is kept, not just the last. One generic "download failed"
     // for a list of sources is the same mistake as one generic "not indexed"
     // for a list of reasons: it names the symptom of the last try and hides
-    // that the others were tried at all (GM-247's shape, in a different file).
+    // that the others were tried at all.
     let mut failures = Vec::new();
     for source in sources {
-        match download_to_partial(agent, file, &partial, source) {
+        match download_to_partial(agent, file, &partial.0, source) {
             Ok(()) => {
                 if !failures.is_empty() {
                     writeln!(out, "  fetched from {} instead", source.describe(file))?;
                 }
-                return fs::rename(&partial, dest).with_context(|| {
-                    format!("failed to move {} into place as {}", partial.display(), dest.display())
-                });
+                return move_into_place(&partial.0, dest, file);
             }
             Err(err) => {
                 // Best-effort: if this fails too there is nothing useful left
                 // to do, and the message about *why* the download failed is
                 // worth more than one about the leftover file.
-                let _ = fs::remove_file(&partial);
+                let _ = fs::remove_file(&partial.0);
                 writeln!(out, "  {} failed: {err:#}", source.describe(file))?;
                 failures.push(format!("{}: {err:#}", source.describe(file)));
             }
@@ -612,6 +880,129 @@ fn download(
     }
 
     bail!("could not download {} from any source.\n  {}", file.local_name, failures.join("\n  "))
+}
+
+/// Where this writer streams `file` before renaming it to `dest`:
+/// `<local_name>.<pid>-<n>.partial` next to `dest`.
+///
+/// Unique per call, so two processes (or two calls in one process) fetching
+/// into the same directory never write, truncate or rename each other's
+/// partial. The name extends the final name rather than replacing its
+/// extension, so it never matches a name the loader reads.
+fn partial_path(dest: &Path, file: &RemoteFile) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    dest.with_file_name(format!("{}.{}-{n}.partial", file.local_name, std::process::id()))
+}
+
+/// Whether `name` is a partial of `local_name` written by any fetcher: the
+/// per-process `<local_name>.<pid>-<n>.partial` of [`partial_path`], the
+/// shell script's `<local_name>.<pid>.partial`, or the shared
+/// `<local_name>.partial` older releases wrote.
+fn is_partial_of(name: &str, local_name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(local_name).and_then(|rest| rest.strip_prefix('.')) else {
+        return false;
+    };
+    if rest == "partial" {
+        return true;
+    }
+    rest.strip_suffix(".partial").is_some_and(|tag| {
+        let mut parts = tag.split('-');
+        let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        parts.next().is_some_and(all_digits) && parts.next().is_none_or(all_digits) && parts.next().is_none()
+    })
+}
+
+/// Deletes partials of `file` next to `dest` whose last write is at least
+/// `max_age` ago: debris of fetches that were killed before their
+/// [`PartialFile`] guard could run. A partial written more recently is left
+/// alone, since a concurrent fetch may still be writing it; a modification
+/// time in the future counts as recent. Failing to delete one is reported
+/// and does not stop the fetch.
+fn sweep_stale_partials(
+    dest: &Path,
+    file: &RemoteFile,
+    max_age: Duration,
+    out: &mut impl Write,
+) -> Result<()> {
+    let Some(dir) = dest.parent() else {
+        return Ok(());
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_partial_of(name, file.local_name) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= max_age);
+        if !stale {
+            continue;
+        }
+        let path = entry.path();
+        match fs::remove_file(&path) {
+            Ok(()) => writeln!(out, "removed stale partial {}", path.display())?,
+            Err(err) => writeln!(out, "  could not remove stale partial {}: {err}", path.display())?,
+        }
+    }
+    Ok(())
+}
+
+/// A partial this call created; dropping it deletes the file, best-effort, so
+/// an early return or a panic does not leave it behind. After a successful
+/// rename the path no longer exists and the delete is a no-op.
+struct PartialFile(PathBuf);
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Renames a verified `partial` to `dest`, replacing whatever is there.
+///
+/// A failed rename is still success when `dest` now holds the pinned file,
+/// checked by size and digest like a fresh download: a concurrent fetch got
+/// there first (on Windows the rename over a file another process has open
+/// fails).
+fn move_into_place(partial: &Path, dest: &Path, file: &RemoteFile) -> Result<()> {
+    match fs::rename(partial, dest) {
+        Ok(()) => Ok(()),
+        Err(_) if holds_pinned(dest, file) => Ok(()),
+        Err(err) => Err(err).with_context(|| {
+            format!("failed to move {} into place as {}", partial.display(), dest.display())
+        }),
+    }
+}
+
+/// Whether `path` holds exactly the pinned bytes of `file`: its size, then
+/// its sha256. An unreadable file does not.
+fn holds_pinned(path: &Path, file: &RemoteFile) -> bool {
+    on_disk(path, file) == OnDisk::Pinned && sha256_of(path).is_ok_and(|digest| digest == file.sha256)
+}
+
+/// The SHA-256 of the file at `path`, as lowercase hex.
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    let mut source = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex(&hasher.finalize()))
 }
 
 /// Streams the response into `partial`, hashing as it goes, and fails if what
@@ -851,6 +1242,17 @@ mod tests {
     /// fallback at all.
     const TEST_DIGEST: &str = "602a7f1475de6cea8eeee903327a0e3d402620c8f277f075d4fcdc9f068fc6a9";
 
+    /// `l6` in `dir`, with no fallback.
+    fn l6_target(dir: &Path) -> RerankTarget {
+        RerankTarget {
+            variant: RerankVariant::L6,
+            dir: dir.to_path_buf(),
+            fallback_dir: None,
+            unpublished: None,
+            unfitted: false,
+        }
+    }
+
     fn test_file() -> RemoteFile {
         RemoteFile {
             repo: MODEL_REPO,
@@ -1022,7 +1424,7 @@ mod tests {
     /// writes into has to be the one the loader reads for that same default.
     #[test]
     fn the_pinned_repo_is_the_model_the_config_defaults_to() {
-        let configured = EmbeddingConfig::default().model;
+        let configured = DEFAULT_MODEL_NAME.to_string();
         assert_eq!(MODEL_REPO, format!("jinaai/{configured}"));
     }
 
@@ -1051,14 +1453,18 @@ mod tests {
         assert_eq!(names.len(), 2);
     }
 
-    /// A `.partial` must not shadow the real name by replacing the extension:
-    /// `model.onnx` -> `model.onnx.partial`, never `model.partial`, and above
-    /// all never something the loader would pick up.
+    /// A partial must not shadow the real name by replacing the extension:
+    /// `model.onnx` -> `model.onnx.<pid>-<n>.partial`, never `model.partial`,
+    /// and above all never something the loader would pick up.
     #[test]
     fn the_partial_name_extends_the_final_name_rather_than_replacing_its_extension() {
         let dest = Path::new("/models/jina").join(ONNX_FILE_NAME);
-        let partial = dest.with_file_name(format!("{ONNX_FILE_NAME}.partial"));
-        assert_eq!(partial.file_name().unwrap(), "model.onnx.partial");
+        let file = RemoteFile { local_name: ONNX_FILE_NAME, ..test_file() };
+        let partial = partial_path(&dest, &file);
+        let name = partial.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("model.onnx."), "{name}");
+        assert!(name.ends_with(".partial"), "{name}");
+        assert_eq!(partial.parent(), dest.parent());
         assert_ne!(partial, dest);
     }
 
@@ -1093,34 +1499,37 @@ mod tests {
         for file in &FILES {
             File::create(dir.path().join(file.local_name)).unwrap().set_len(file.size).unwrap();
         }
-        for file in &RERANK_FILES {
+        for file in &L6_FILES {
             File::create(rerank.path().join(file.local_name)).unwrap().set_len(file.size).unwrap();
         }
 
         let mut out = Vec::new();
-        fetch(Some(dir.path()), Some(rerank.path()), &mut out).unwrap();
+        fetch(Some(dir.path()), Some(&l6_target(rerank.path())), &mut out).unwrap();
         let output = String::from_utf8(out).unwrap();
 
         assert_eq!(output.matches("already present").count(), 4, "{output}");
-        assert!(output.contains(&format!("rerank model ready in {}", rerank.path().display())), "{output}");
+        assert!(
+            output.contains(&format!("rerank model l6 ready in {}", rerank.path().display())),
+            "{output}"
+        );
         assert!(!output.contains("downloading"), "{output}");
     }
 
     /// The fp32 file the int8 model replaced is not the pinned one, and
     /// `fetch` downloads over it.
     ///
-    /// *Controls:* `RERANK_ONNX_SIZE` back to the fp32 size -> `on_disk`
+    /// *Controls:* `L6.onnx_size` back to the fp32 size -> `on_disk`
     /// reads it `Pinned`; make `fetch_files` skip any file that exists ->
     /// the stale bytes stay.
     #[test]
     fn a_stale_fp32_rerank_file_is_replaced_by_fetch() {
         const FP32_ONNX_SIZE: u64 = 91_011_230;
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join(RERANK_FILES[0].local_name);
+        let dest = dir.path().join(L6_FILES[0].local_name);
         File::create(&dest).unwrap().set_len(FP32_ONNX_SIZE).unwrap();
-        assert_eq!(on_disk(&dest, &RERANK_FILES[0]), OnDisk::Other(FP32_ONNX_SIZE));
+        assert_eq!(on_disk(&dest, &L6_FILES[0]), OnDisk::Other(FP32_ONNX_SIZE));
 
-        let file = RemoteFile { local_name: RERANK_FILES[0].local_name, ..test_file() };
+        let file = RemoteFile { local_name: L6_FILES[0].local_name, ..test_file() };
         let agent = ureq::AgentBuilder::new().build();
         let mut out = Vec::new();
         fetch_files(&agent, dir.path(), &[file], &[Source::Flat(serve_once(TEST_BODY))], &mut out).unwrap();
@@ -1134,10 +1543,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rerank = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
-        status(Some(dir.path()), Some(rerank.path()), &mut out).unwrap();
+        status(Some(dir.path()), Some(&l6_target(rerank.path())), &mut out).unwrap();
         let output = String::from_utf8(out).unwrap();
 
-        assert!(output.contains(RERANK_MODEL_REPO), "{output}");
+        assert!(output.contains(L6.repo), "{output}");
         assert!(output.contains(&rerank.path().display().to_string()), "{output}");
         assert!(output.contains("search_code keeps the embedding order"), "{output}");
     }
@@ -1147,7 +1556,7 @@ mod tests {
     /// mirror keeps it apart from the embedding model's same-named files.
     #[test]
     fn the_pinned_rerank_model_is_the_quint8_export() {
-        let [onnx, tokenizer] = &RERANK_FILES;
+        let [onnx, tokenizer] = &L6_FILES;
         assert_eq!(
             (onnx.repo, onnx.revision),
             ("cross-encoder/ms-marco-MiniLM-L6-v2", "233902d25c440f23af6f7d6e94d2946bac0bee0a")
@@ -1159,7 +1568,7 @@ mod tests {
         assert_eq!(onnx.sha256, "c80a8b34256ea453093d612e3ac48d3d965a0c0a48c7906709af8b8e28461bf9");
         assert_eq!((tokenizer.local_name, tokenizer.size), (TOKENIZER_FILE_NAME, 711_396));
         assert_eq!(tokenizer.sha256, "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66");
-        assert_eq!(onnx.flat_prefix, format!("{}/", crate::embedding::rerank::RERANK_MODEL_NAME));
+        assert_eq!(onnx.flat_prefix, format!("{}/", L6.dir_name));
         assert_eq!(
             Source::Flat("https://mirror.test/g".to_string()).url(onnx),
             "https://mirror.test/g/ms-marco-MiniLM-L6-v2/model.onnx"
@@ -1218,7 +1627,7 @@ mod tests {
         // over the name either way - so it names the default rather than
         // implying the choice matters here.
         let default =
-            ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault };
+            ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault };
 
         let prepared = prepare_dir(Some(&dir), &default).unwrap();
 
@@ -1287,7 +1696,7 @@ mod tests {
     fn project_configured_with(name: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("failed to create a temp project");
         let mut config = crate::config::ProjectConfig::default();
-        config.embedding.model = name.to_string();
+        config.embedding.model = Some(name.to_string());
         crate::config::write_project_config(dir.path(), &config).expect("failed to write the project config");
         dir
     }
@@ -1298,18 +1707,17 @@ mod tests {
 
         let model = resolved_model_in(dir.path());
 
-        assert_eq!(model.name, EmbeddingConfig::default().model);
+        assert_eq!(model.name, DEFAULT_MODEL_NAME);
         assert_eq!(model.source, ModelSource::BuiltInDefault);
     }
 
-    /// A project that configures the default *by name* is the same fact as one
-    /// that configures nothing, and reports as such - the alternative would put
-    /// a distinction in the output that means nothing to whoever reads it.
+    /// A project that configures the default *by name* chose it: the line is
+    /// kept when the default changes, so it is reported as the config's.
     #[test]
-    fn configuring_the_default_by_name_is_not_reported_as_a_choice() {
-        let dir = project_configured_with(&EmbeddingConfig::default().model);
+    fn configuring_the_default_by_name_is_reported_as_a_choice() {
+        let dir = project_configured_with(DEFAULT_MODEL_NAME);
 
-        assert_eq!(resolved_model_in(dir.path()).source, ModelSource::BuiltInDefault);
+        assert_eq!(resolved_model_in(dir.path()).source, ModelSource::ProjectConfig);
     }
 
     #[test]
@@ -1335,7 +1743,7 @@ mod tests {
         assert_eq!(reported, crate::config::embedding::model_dir("some-other-model").unwrap());
         assert_ne!(
             reported,
-            crate::config::embedding::model_dir(&EmbeddingConfig::default().model).unwrap(),
+            crate::config::embedding::model_dir(DEFAULT_MODEL_NAME).unwrap(),
             "reporting the default's directory is exactly the bug: status inspects one directory \
              while the daemon reads another, and neither mentions the other"
         );
@@ -1346,7 +1754,7 @@ mod tests {
     #[test]
     fn fetching_the_default_is_never_refused() {
         let model =
-            ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault };
+            ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault };
 
         assert_eq!(fetch_refusal(None, &model, Path::new("/tmp/whatever")), None);
     }
@@ -1376,10 +1784,7 @@ mod tests {
         assert!(refusal.contains("some-other-model"), "{refusal}");
         assert!(refusal.contains("config.toml"), "{refusal}");
         assert!(refusal.contains(&daemon_dir.display().to_string()), "{refusal}");
-        assert!(
-            refusal.contains(&EmbeddingConfig::default().model),
-            "must say what it *can* fetch: {refusal}"
-        );
+        assert!(refusal.contains(DEFAULT_MODEL_NAME), "must say what it *can* fetch: {refusal}");
     }
 
     /// `status` and `fetch` must agree about whether this invocation can be
@@ -1394,7 +1799,7 @@ mod tests {
                 Some(Path::new("/tmp/d")),
             ),
             (
-                ResolvedModel { name: EmbeddingConfig::default().model, source: ModelSource::BuiltInDefault },
+                ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault },
                 None,
             ),
         ] {
@@ -1404,5 +1809,579 @@ mod tests {
             // under exactly this condition. One predicate, so they cannot drift.
             assert_eq!(refused, fetch_refusal(explicit, &model, &dir).is_some());
         }
+    }
+
+    /// The names in `dir` that start with `local_name` and end in `.partial`,
+    /// sorted.
+    fn partials_in(dir: &Path, local_name: &str) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+            .filter(|name| name.starts_with(local_name) && name.ends_with(".partial"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Every name in `dir`, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Bytes of another file than [`TEST_BODY`].
+    const WRONG_BODY: &[u8] = b"not the bytes the digest pins\n";
+
+    /// Two calls for one destination never share a partial, and each is
+    /// `<local_name>.<pid>-<n>.partial` next to the destination.
+    ///
+    /// *Control:* name the partial `<local_name>.partial` in `partial_path`
+    /// -> the two names are equal.
+    #[test]
+    fn each_download_gets_a_partial_of_its_own() {
+        let dest = Path::new("/models/jina").join(ONNX_FILE_NAME);
+        let file = RemoteFile { local_name: ONNX_FILE_NAME, ..test_file() };
+        let (first, second) = (partial_path(&dest, &file), partial_path(&dest, &file));
+
+        assert_ne!(first, second, "two downloads must not share a partial");
+        for partial in [&first, &second] {
+            assert_eq!(partial.parent(), dest.parent(), "{}", partial.display());
+            let name = partial.file_name().unwrap().to_str().unwrap();
+            let tag = name
+                .strip_prefix("model.onnx.")
+                .and_then(|rest| rest.strip_suffix(".partial"))
+                .unwrap_or_else(|| panic!("not <local_name>.<tag>.partial: {name}"));
+            let (pid, n) = tag.split_once('-').unwrap_or_else(|| panic!("no <pid>-<n>: {name}"));
+            assert_eq!(pid, std::process::id().to_string(), "{name}");
+            assert!(!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()), "{name}");
+        }
+    }
+
+    /// Serves `body` once, like [`serve_once`], and reports the partials of
+    /// `local_name` in `dir` at the moment the request arrived.
+    fn serve_once_noting_partials(
+        body: &'static [u8],
+        dir: PathBuf,
+        local_name: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("failed to bind a test server");
+        let port = listener.local_addr().unwrap().port();
+        let (seen, partials) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut socket, _)) = listener.accept() {
+                let mut scratch = [0u8; 1024];
+                let _ = socket.read(&mut scratch);
+                let _ = seen.send(partials_in(&dir, local_name));
+                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = socket.write_all(body);
+                let _ = socket.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), partials)
+    }
+
+    /// A source that serves the wrong bytes leaves no partial behind when the
+    /// next source is asked.
+    ///
+    /// *Control:* drop the `fs::remove_file` in `download`'s error arm -> the
+    /// first source's partial is still there when the second is asked.
+    #[test]
+    fn a_failed_source_removes_its_partial_before_the_next_is_tried() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        let (second, seen) = serve_once_noting_partials(TEST_BODY, dir.path().to_path_buf(), "mirrored.bin");
+        let sources = vec![Source::Flat(serve_once(WRONG_BODY)), Source::Flat(second)];
+        let mut out = Vec::new();
+
+        download(&http_agent(), &test_file(), &dest, &sources, &mut out)
+            .expect("the second source serves the pinned bytes");
+
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("failed:"), "the first source must have failed: {said}");
+        assert_eq!(
+            seen.recv().unwrap(),
+            Vec::<String>::new(),
+            "partials left when the second source was asked"
+        );
+        assert_eq!(fs::read(&dest).unwrap(), TEST_BODY);
+        assert_eq!(partials_in(dir.path(), "mirrored.bin"), Vec::<String>::new());
+    }
+
+    /// A writer that fails as soon as it is asked to write `poison`.
+    struct FailsOn(&'static str);
+
+    impl Write for FailsOn {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if String::from_utf8_lossy(buf).contains(self.0) {
+                return Err(std::io::Error::other("the output is gone"));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An early return after the partial is complete (here the output failing
+    /// on "fetched from ... instead") leaves neither the partial nor a file
+    /// under the final name.
+    ///
+    /// *Control:* make `PartialFile::drop` a no-op -> the complete partial is
+    /// left behind.
+    #[test]
+    fn an_early_return_after_the_download_leaves_no_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        let sources = vec![Source::Flat(dead_source()), Source::Flat(serve_once(TEST_BODY))];
+
+        let err = download(&http_agent(), &test_file(), &dest, &sources, &mut FailsOn("instead"))
+            .expect_err("the failing output must end the download");
+
+        assert!(format!("{err:#}").contains("the output is gone"), "{err:#}");
+        assert!(!dest.exists(), "nothing under the final name");
+        assert_eq!(partials_in(dir.path(), "mirrored.bin"), Vec::<String>::new());
+    }
+
+    /// A panic while a partial is held deletes it on the way out.
+    ///
+    /// *Control:* make `PartialFile::drop` a no-op -> the file survives.
+    #[test]
+    fn a_panic_while_a_partial_is_held_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mirrored.bin.1-0.partial");
+        fs::write(&path, &TEST_BODY[..10]).unwrap();
+
+        let unwound = std::panic::catch_unwind(|| {
+            let _partial = PartialFile(path.clone());
+            panic!("a panic mid-download");
+        });
+
+        assert!(unwound.is_err());
+        assert!(!path.exists(), "the partial must go with the unwinding");
+    }
+
+    /// A verified partial replaces whatever is at the destination.
+    #[test]
+    fn a_verified_partial_replaces_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        let partial = dir.path().join("mirrored.bin.1-0.partial");
+        fs::write(&dest, WRONG_BODY).unwrap();
+        fs::write(&partial, TEST_BODY).unwrap();
+
+        move_into_place(&partial, &dest, &test_file()).unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), TEST_BODY);
+        assert!(!partial.exists());
+    }
+
+    /// A rename that fails onto a destination already holding the pinned
+    /// bytes (a concurrent fetch got there first) is success.
+    ///
+    /// *Control:* drop the `holds_pinned` arm of `move_into_place` -> the
+    /// failed rename is an error.
+    #[test]
+    fn a_failed_rename_onto_the_pinned_file_is_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        fs::write(&dest, TEST_BODY).unwrap();
+        let gone = dir.path().join("mirrored.bin.1-0.partial");
+
+        move_into_place(&gone, &dest, &test_file()).expect("the pinned file is already in place");
+
+        assert_eq!(fs::read(&dest).unwrap(), TEST_BODY);
+    }
+
+    /// A failed rename is an error when the destination is anything but the
+    /// pinned bytes: the pinned size with another digest, another size, or
+    /// nothing at all.
+    ///
+    /// *Control:* compare only the size in `holds_pinned` -> the same-size
+    /// file with another digest is accepted.
+    #[test]
+    fn a_failed_rename_onto_anything_but_the_pinned_file_is_an_error() {
+        let mut same_size = TEST_BODY.to_vec();
+        same_size[0] ^= 1;
+        for (what, content) in [
+            ("same size, other digest", Some(same_size)),
+            ("other size", Some(WRONG_BODY.to_vec())),
+            ("nothing", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("mirrored.bin");
+            if let Some(content) = &content {
+                fs::write(&dest, content).unwrap();
+            }
+            let gone = dir.path().join("mirrored.bin.1-0.partial");
+
+            let err = move_into_place(&gone, &dest, &test_file())
+                .expect_err(&format!("{what} at the destination must not count as success"));
+
+            assert!(format!("{err:#}").contains("failed to move"), "{what}: {err:#}");
+        }
+    }
+
+    /// Every fetcher's partial name matches: the shared one older releases
+    /// wrote, the shell script's `<pid>`, and this module's `<pid>-<n>`.
+    /// Nothing else does, the final name and other files' partials included.
+    ///
+    /// *Control:* drop the `rest == "partial"` arm of `is_partial_of` -> the
+    /// legacy name no longer matches; drop its `parts.next().is_none()` -> a
+    /// three-part tag matches.
+    #[test]
+    fn partial_names_of_every_fetcher_match_and_nothing_else_does() {
+        let ours = partial_path(
+            Path::new("/m").join(ONNX_FILE_NAME).as_path(),
+            &RemoteFile { local_name: ONNX_FILE_NAME, ..test_file() },
+        );
+        let ours = ours.file_name().unwrap().to_str().unwrap().to_string();
+        for name in
+            ["model.onnx.partial", "model.onnx.4242.partial", "model.onnx.4242-0.partial", ours.as_str()]
+        {
+            assert!(is_partial_of(name, "model.onnx"), "{name} must match");
+        }
+        for name in [
+            "model.onnx",
+            "model.partial",
+            "model.onnx.partial.bak",
+            "model.onnx.1.partial.partial",
+            "model.onnxx.1.partial",
+            "xmodel.onnx.partial",
+            "model.onnx..partial",
+            "model.onnx.-1.partial",
+            "model.onnx.1-.partial",
+            "model.onnx.1-2-3.partial",
+            "model.onnx.12a.partial",
+            "tokenizer.json.4242.partial",
+        ] {
+            assert!(!is_partial_of(name, "model.onnx"), "{name} must not match");
+        }
+        assert!(
+            FETCH_SCRIPT.contains(r#"PARTIAL="${dest}.$$.partial""#),
+            "the script's partial name is the `<pid>` form matched above"
+        );
+    }
+
+    fn set_mtime(path: &Path, when: std::time::SystemTime) {
+        fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
+    }
+
+    /// Partials of the file last written `STALE_PARTIAL_AGE` ago or earlier
+    /// are deleted and named; a younger one, one dated in the future, the
+    /// final file and other files' partials are kept.
+    ///
+    /// *Control:* count a modification time in the future as stale
+    /// (`elapsed()` error -> `Duration::MAX`) -> the future partial is
+    /// deleted.
+    #[test]
+    fn stale_partials_are_swept_and_everything_else_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        let now = std::time::SystemTime::now();
+        let stale = now - STALE_PARTIAL_AGE - Duration::from_secs(60);
+        let young = now - STALE_PARTIAL_AGE + Duration::from_secs(300);
+        let future = now + Duration::from_secs(3600);
+        let swept = ["mirrored.bin.partial", "mirrored.bin.4242.partial", "mirrored.bin.4242-3.partial"];
+        let kept = [
+            ("mirrored.bin.4243-0.partial", young),
+            ("mirrored.bin.4244-0.partial", future),
+            ("mirrored.bin", stale),
+            ("mirrored.bin.bak", stale),
+            ("other.bin.4242.partial", stale),
+        ];
+        for name in swept {
+            fs::write(dir.path().join(name), b"half").unwrap();
+            set_mtime(&dir.path().join(name), stale);
+        }
+        for (name, when) in kept {
+            fs::write(dir.path().join(name), b"half").unwrap();
+            set_mtime(&dir.path().join(name), when);
+        }
+        let mut out = Vec::new();
+
+        sweep_stale_partials(&dest, &test_file(), STALE_PARTIAL_AGE, &mut out).unwrap();
+
+        let said = String::from_utf8(out).unwrap();
+        for name in swept {
+            assert!(!dir.path().join(name).exists(), "{name} is stale and must be deleted");
+            assert!(said.contains(name), "{name} must be named as removed: {said}");
+        }
+        for (name, _) in kept {
+            assert!(dir.path().join(name).exists(), "{name} must be kept");
+        }
+    }
+
+    /// A download deletes its file's stale partials, here the shared name a
+    /// killed older release left.
+    ///
+    /// *Control:* drop the `sweep_stale_partials` call from `download` ->
+    /// the stale partial survives.
+    #[test]
+    fn a_download_sweeps_stale_partials_of_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        let legacy = dir.path().join("mirrored.bin.partial");
+        fs::write(&legacy, &TEST_BODY[..10]).unwrap();
+        set_mtime(&legacy, std::time::SystemTime::now() - STALE_PARTIAL_AGE - Duration::from_secs(60));
+
+        download(&http_agent(), &test_file(), &dest, &[Source::Flat(serve_once(TEST_BODY))], &mut Vec::new())
+            .unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), TEST_BODY);
+        assert_eq!(names_in(dir.path()), vec!["mirrored.bin".to_string()]);
+    }
+
+    /// `<model dir>|<base url>` for [`fetch_race_child`].
+    const RACE_CHILD_ENV: &str = "G_MESH_TEST_FETCH_RACE_CHILD";
+
+    /// How long the race waits for any one step before failing.
+    const RACE_STEP_DEADLINE: Duration = Duration::from_secs(60);
+
+    /// One `fetch_files` of [`test_file`] as [`RACE_CHILD_ENV`] says; does
+    /// nothing without it.
+    #[test]
+    #[ignore = "a child process of two_concurrent_fetches_into_one_directory_both_succeed"]
+    fn fetch_race_child() {
+        let Ok(spec) = std::env::var(RACE_CHILD_ENV) else {
+            return;
+        };
+        let (dir, base) = spec.split_once('|').expect("<model dir>|<base url>");
+        fetch_files(
+            &http_agent(),
+            Path::new(dir),
+            &[test_file()],
+            &[Source::Flat(base.to_string())],
+            &mut std::io::stdout(),
+        )
+        .unwrap();
+    }
+
+    /// Polls `probe` until it answers, failing after [`RACE_STEP_DEADLINE`].
+    fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + RACE_STEP_DEADLINE;
+        loop {
+            if let Some(found) = probe() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn describe(output: &std::process::Output) -> String {
+        format!(
+            "{}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    /// A [`fetch_race_child`] process, killed if the test fails first.
+    struct Racer(Option<std::process::Child>);
+
+    impl Racer {
+        fn spawn(dir: &Path, base: &str) -> Self {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::model::tests::fetch_race_child",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(RACE_CHILD_ENV, format!("{}|{base}", dir.display()))
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("failed to spawn a fetch");
+            Self(Some(child))
+        }
+
+        fn output_if_exited(&mut self) -> Option<std::process::Output> {
+            self.0.as_mut()?.try_wait().unwrap()?;
+            Some(self.0.take().unwrap().wait_with_output().unwrap())
+        }
+
+        /// Waits for the fetch to exit; it must have succeeded.
+        fn succeeds(mut self, name: &str) {
+            let output = wait_for(&format!("fetch {name} to exit"), || self.output_if_exited());
+            assert!(output.status.success(), "fetch {name} failed: {}", describe(&output));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains("verified mirrored.bin"),
+                "fetch {name} fetched nothing: {}",
+                describe(&output)
+            );
+        }
+
+        /// Accepts this fetch's request on `listener`, failing if it exits
+        /// first.
+        fn accept(&mut self, listener: &std::net::TcpListener) -> std::net::TcpStream {
+            listener.set_nonblocking(true).unwrap();
+            let mut socket = wait_for("a fetch to connect", || {
+                if let Some(output) = self.output_if_exited() {
+                    panic!("a fetch exited before connecting: {}", describe(&output));
+                }
+                match listener.accept() {
+                    Ok((socket, _)) => Some(socket),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => None,
+                    Err(err) => panic!("accept failed: {err}"),
+                }
+            });
+            socket.set_nonblocking(false).unwrap();
+            let mut request = Vec::new();
+            let mut scratch = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut scratch).unwrap();
+                assert_ne!(read, 0, "the fetch closed before finishing its request");
+                request.extend_from_slice(&scratch[..read]);
+            }
+            socket
+        }
+    }
+
+    impl Drop for Racer {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    /// The sizes of the partials of `mirrored.bin` in `dir`.
+    fn partial_sizes(dir: &Path) -> Vec<u64> {
+        partials_in(dir, "mirrored.bin")
+            .iter()
+            .filter_map(|name| fs::metadata(dir.join(name)).ok())
+            .map(|meta| meta.len())
+            .collect()
+    }
+
+    /// Two fetches into one directory at once, as separate processes, both
+    /// succeed and leave one complete file and no partial. The server holds
+    /// the responses so the two overlap: A has written all but the tail when
+    /// B starts and creates its partial, then A gets the tail and exits
+    /// before B gets a byte. A fetch that reports success has the pinned
+    /// bytes in place when it exits, whatever the other is doing.
+    ///
+    /// *Control:* name the partial `<local_name>.partial` in `partial_path`
+    /// -> B's create truncates A's partial, A writes its tail after a hole
+    /// and renames that into place, and the file A reported is not the pinned
+    /// bytes.
+    #[test]
+    fn two_concurrent_fetches_into_one_directory_both_succeed() {
+        const SPLIT: usize = 20;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mirrored.bin");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("failed to bind a test server");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let header =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", TEST_BODY.len());
+
+        let mut a = Racer::spawn(dir.path(), &base);
+        let mut a_socket = a.accept(&listener);
+        a_socket.write_all(header.as_bytes()).unwrap();
+        a_socket.write_all(&TEST_BODY[..SPLIT]).unwrap();
+        a_socket.flush().unwrap();
+        wait_for("A to write all but its tail", || {
+            partial_sizes(dir.path()).contains(&(SPLIT as u64)).then_some(())
+        });
+
+        let mut b = Racer::spawn(dir.path(), &base);
+        let mut b_socket = b.accept(&listener);
+        b_socket.write_all(header.as_bytes()).unwrap();
+        b_socket.flush().unwrap();
+        wait_for("B to create its partial", || partial_sizes(dir.path()).contains(&0).then_some(()));
+
+        a_socket.write_all(&TEST_BODY[SPLIT..]).unwrap();
+        drop(a_socket);
+        a.succeeds("A");
+        assert_eq!(
+            fs::read(&dest).unwrap(),
+            TEST_BODY,
+            "A reported success, so the pinned bytes are in place"
+        );
+
+        b_socket.write_all(TEST_BODY).unwrap();
+        drop(b_socket);
+        b.succeeds("B");
+        assert_eq!(fs::read(&dest).unwrap(), TEST_BODY);
+        assert_eq!(names_in(dir.path()), vec!["mirrored.bin".to_string()], "one file, no partial");
+    }
+
+    // --- the embedding model under G_MESH_EMBED_MODEL --------------------
+
+    /// `model` from `source`, under a `G_MESH_EMBED_MODEL` of `env`, with
+    /// the lines logged.
+    fn with_embed_env(model: &str, source: ModelSource, env: &str) -> (ResolvedModel, Vec<String>) {
+        let mut lines = Vec::new();
+        let resolved = ResolvedModel { name: model.to_string(), source }.with_env(
+            |name| (name == crate::knobs::EMBED_MODEL.name).then(|| std::ffi::OsString::from(env)),
+            |line| lines.push(line.to_string()),
+        );
+        (resolved, lines)
+    }
+
+    /// A `G_MESH_EMBED_MODEL` naming a variant wins, as its canonical name;
+    /// one naming none logs a line and keeps the project's resolution, its
+    /// source included.
+    #[test]
+    fn an_unknown_embed_model_env_keeps_the_projects_resolution() {
+        let (model, lines) = with_embed_env("foo", ModelSource::ProjectConfig, "bogus");
+        assert_eq!(model, ResolvedModel { name: "foo".to_string(), source: ModelSource::ProjectConfig });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("names no embedding model"), "{lines:?}");
+
+        let (model, _) = with_embed_env(DEFAULT_MODEL_NAME, ModelSource::BuiltInDefault, "bogus");
+        assert_eq!(
+            model,
+            ResolvedModel { name: DEFAULT_MODEL_NAME.to_string(), source: ModelSource::BuiltInDefault }
+        );
+
+        let (model, lines) = with_embed_env("foo", ModelSource::ProjectConfig, "CRE");
+        assert_eq!(
+            model,
+            ResolvedModel { name: EmbedVariant::Cre.name().to_string(), source: ModelSource::Environment }
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// An unpublished `cre` is worked on as jina, unless a directory is
+    /// named for it; a custom model has no variant to work on.
+    #[test]
+    fn an_unpublished_cre_targets_jina_unless_a_directory_is_named() {
+        let cre = ResolvedModel { name: "cre".to_string(), source: ModelSource::Environment };
+        assert_eq!(cre.target(false), Some((EmbedVariant::Jina, Some(EmbedVariant::Cre))));
+        assert_eq!(cre.target(true), Some((EmbedVariant::Cre, None)));
+        let custom = ResolvedModel { name: "my-model".to_string(), source: ModelSource::ProjectConfig };
+        assert_eq!(custom.target(false), None);
+        assert_eq!(fetch_refusal(None, &cre, Path::new("/d")), None, "a variant is fetchable");
+        assert!(fetch_refusal(None, &custom, Path::new("/d")).is_some());
+    }
+
+    /// The stand-in note `model fetch` and `model status` print: an
+    /// unfitted stand-in names the missing blend weight, never publication.
+    #[test]
+    fn an_unfitted_rerank_stand_in_is_noted_as_unfitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = |unfitted| {
+            let target =
+                RerankTarget { unpublished: Some(RerankVariant::Qat), unfitted, ..l6_target(dir.path()) };
+            let mut out = Vec::new();
+            target.note_unpublished(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            note(true),
+            "rerank model qat has no blend weight fitted over the embedding's cosines - using l6, at its own beta\n"
+        );
+        assert_eq!(note(false), "rerank model qat is not published yet - using l6, at its own beta\n");
     }
 }

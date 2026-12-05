@@ -1,7 +1,7 @@
 """Shared paths and helpers of the GM-456 training-data pipeline
 (docs/design/GM-456-training-data.md).
 
-Layout: `$GM456_DATA` (default ~/Projects/ClaudeProjects/g-mesh-data/gm456)
+Layout: `$GM456_DATA` (default `$GMESH_DATA/gm456`, eval/gmesh_data.py)
 holds `work/` (checkouts, snapshots, encoder runs, caches; eval/training/work
 links to it) and one folder per dataset version, `v<major>.<minor>[-tag]/`.
 """
@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 EVAL = REPO / "eval" / "embedding"
 sys.path.insert(0, str(EVAL))
+sys.path.append(str(REPO / "eval"))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
 try:
     import tomllib as _toml  # Python 3.11+
@@ -33,7 +35,7 @@ except ImportError:  # Python 3.9/3.10: the `toml` package
 
 
 def data_root():
-    return Path(os.environ.get("GM456_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm456"))
+    return gmesh_data.subdir("gm456", "GM456_DATA")
 
 
 def work_dir():

@@ -31,6 +31,9 @@ Checks, each naming the rows it fires on:
   5 query-embed     jina int8 cosine >= COSINE with any eval query text
                     (Python onnxruntime, mean pooling, L2; vectors cached by
                     text sha256 under work/qvec-cache).
+  6 absent-concept  (run_guard absent=True, absent rows only) jina int8 cosine
+                    >= ABSENT_COSINE with any eval absent query text; the
+                    report gets its distribution and drop share.
 
   --check    exit 1 on any hit (export runs this last);
   --filter   write the dataset minus the hits (rows of a hit query, repo or
@@ -62,6 +65,7 @@ from sample_targets import exclusion
 CODE_JACCARD = 0.7
 QUERY_JACCARD = 0.4
 COSINE = 0.90
+ABSENT_COSINE = 0.85
 SHINGLE = 5
 MIN_TOKENS = 20
 STUDIES = ("", "confirm", "v2/new")
@@ -220,6 +224,20 @@ def eval_queries(eval_root):
             for p in sorted((base / sub).glob("*.jsonl")):
                 for q in C.read_jsonl(p):
                     out.append((f"{study or 'gm398'}:{q['id']}", q["text"]))
+    return out
+
+
+def eval_absent_queries(eval_root):
+    """[(id, text)] of the eval queries of kind `absent`, from the three studies."""
+    out = []
+    root = Path(eval_root)
+    for study in STUDIES:
+        base = root / study if study else root
+        for sub in ("queries", "queries/mechanical"):
+            for p in sorted((base / sub).glob("*.jsonl")):
+                for q in C.read_jsonl(p):
+                    if q.get("kind") == "absent":
+                        out.append((f"{study or 'gm398'}:{q['id']}", q["text"]))
     return out
 
 
@@ -473,9 +491,9 @@ def nearest_cosine(encoder, texts, ev_texts):
 
 
 def run_guard(rows, nodes, train_repos, eval_root, eval_work, prompt_path, cache_dir, threads=2,
-              pins=None, eval_corpora_toml=None):
-    """All five checks. Returns (hits, report): hits are dicts with `check`,
-    `rows` (query ids), and the evidence."""
+              pins=None, eval_corpora_toml=None, absent=False):
+    """All five checks (six with `absent`: the rows are absent rows). Returns (hits,
+    report): hits are dicts with `check`, `rows` (query ids), and the evidence."""
     errors = verify_pins(eval_root, pins)
     if errors:
         sys.exit("STOP: eval files differ from their pins:\n  " + "\n  ".join(errors))
@@ -518,6 +536,20 @@ def run_guard(rows, nodes, train_repos, eval_root, eval_work, prompt_path, cache
         if c >= COSINE:
             hits.append({"check": "query-embed", "rows": [r["id"]], "eval": eid, "score": round(c, 4)})
 
+    abs_report = None
+    if absent:
+        abs_texts = eval_absent_queries(eval_root)
+        acos = nearest_cosine(encoder, texts, abs_texts) if abs_texts else [(0.0, None)] * len(texts)
+        n_abs = 0
+        for r, (c, eid) in zip(rows, acos):
+            if c >= ABSENT_COSINE:
+                n_abs += 1
+                hits.append({"check": "absent-concept", "rows": [r["id"]], "eval": eid, "score": round(c, 4)})
+        abs_report = {"threshold": ABSENT_COSINE, "evalAbsentQueries": len(abs_texts), "dropped": n_abs,
+                      "droppedShare": round(n_abs / len(rows), 4) if rows else 0.0,
+                      "quantiles": C.quantiles([c for c, _ in acos]),
+                      "histogram": C.histogram([c for c, _ in acos], [-1.0, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 1.0])}
+
     counts = defaultdict(int)
     for h in hits:
         counts[h["check"]] += 1
@@ -542,6 +574,9 @@ def run_guard(rows, nodes, train_repos, eval_root, eval_work, prompt_path, cache
                                "histogram": C.histogram([j for j, _ in jac], [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0])},
         "pinsVerified": len(pins if pins is not None else PINS),
     }
+    if abs_report is not None:
+        report["hitsPerCheck"]["absent-concept"] = counts.get("absent-concept", 0)
+        report["nearestEvalAbsentCosine"] = abs_report
     return hits, report
 
 

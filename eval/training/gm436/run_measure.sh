@@ -45,8 +45,10 @@ done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-GM436_DATA="${GM436_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm436}"
-GM456_DATA="${GM456_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm456}"
+GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+GMESH_DATA="${GMESH_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
+GM436_DATA="${GM436_DATA:-$GMESH_DATA/gm436}"
+GM456_DATA="${GM456_DATA:-$GMESH_DATA/gm456}"
 EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-eval-data/v2}"
 PY="${PY:-$GM436_DATA/venv/bin/python}"
 BIN="${GMESH_BIN:-$REPO/target/release/g-mesh}"

@@ -195,8 +195,78 @@ pub(crate) fn plugins_digest(discovered: &DiscoveredPlugins) -> String {
 }
 
 /// Above this many files one language would gain from a `.gitignore` change,
-/// [`PluginRegistry::gitignore_changed`] does not reindex it (GM-508, Q2).
+/// [`PluginRegistry::gitignore_changed`] does not reindex it and records the
+/// files as deferred; no [`ReconcileMode::Plain`] reconcile (daemon start,
+/// dropped-event rescan, starvation sweep) indexes a deferred file.
 pub(crate) const GITIGNORE_REINDEX_GUARD: usize = 10_000;
+
+/// When the `.gitignore` at `path` last took its current content and place:
+/// the later of its mtime and its change time (POSIX ctime, NTFS
+/// ChangeTime), since a move, `cp -p`, `rsync -a` or archive extraction keeps
+/// an older mtime but sets the change time. `None` when neither can be read.
+fn gitignore_edit_time(path: &Path) -> Option<std::time::SystemTime> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok();
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        u64::try_from(metadata.ctime()).ok().map(|secs| {
+            std::time::UNIX_EPOCH
+                + std::time::Duration::new(secs, metadata.ctime_nsec().clamp(0, 999_999_999) as u32)
+        })
+    };
+    #[cfg(windows)]
+    let changed = windows_change_time(path);
+    #[cfg(not(any(unix, windows)))]
+    let changed = None;
+    modified.max(changed)
+}
+
+/// The NTFS ChangeTime of `path`, the analogue of POSIX ctime that stable std
+/// does not expose. `None` when the file cannot be opened or queried, or the
+/// file system keeps no change time (FAT/exFAT report 0).
+#[cfg(windows)]
+fn windows_change_time(path: &Path) -> Option<std::time::SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_READ_ATTRIBUTES,
+    };
+    // Attribute access only: no read permission on the content is needed.
+    let file = fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path).ok()?;
+    let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::zeroed();
+    // SAFETY: `file` stays open for the call, so the handle is valid, and the
+    // buffer is a `FILE_BASIC_INFO` whose exact size is passed, which is what
+    // the `FileBasicInfo` class writes.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: a non-zero return means the call filled the buffer.
+    let ticks = unsafe { info.assume_init() }.ChangeTime;
+    filetime_to_system_time(ticks)
+}
+
+/// A Windows FILETIME value (100 ns ticks since 1601-01-01 UTC) as a
+/// `SystemTime`; `None` for a non-positive value or one `SystemTime` cannot
+/// hold.
+#[cfg(any(windows, test))]
+fn filetime_to_system_time(ticks: i64) -> Option<std::time::SystemTime> {
+    const TICKS_PER_SEC: u64 = 10_000_000;
+    const UNIX_EPOCH_SECS_AFTER_1601: u64 = 11_644_473_600;
+    let ticks = u64::try_from(ticks).ok().filter(|&t| t > 0)?;
+    let since_1601 = std::time::Duration::new(ticks / TICKS_PER_SEC, ((ticks % TICKS_PER_SEC) * 100) as u32);
+    let epoch_1601 =
+        std::time::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs(UNIX_EPOCH_SECS_AFTER_1601))?;
+    epoch_1601.checked_add(since_1601)
+}
 
 /// The directories holding `gitignores` and `links` (project-relative, `""`
 /// for the root), deduplicated; just the root when one of them is in the
@@ -257,6 +327,10 @@ pub(crate) enum ReconcileScope<'a> {
     /// The subtrees whose events the OS dropped (GM-616): project-relative
     /// directories, forward-slash separated, `""` being the root.
     Rescan(&'a [String]),
+    /// The whole project, after the watcher's event stream went silent
+    /// while the project may have changed ([`PluginRegistry::starvation_sweep`]).
+    /// Logged only when it changed something.
+    Starved,
 }
 
 /// [`indexer_version`] for a discovery that found nothing - the generation
@@ -491,6 +565,17 @@ pub struct PluginRegistry {
     failed_languages: Mutex<HashSet<String>>,
     /// When the watcher's consumer last took an event; read by the MCP host.
     watcher_clock: WatcherClock,
+    /// language -> the files a `.gitignore` change would have added to it,
+    /// left out by [`GITIGNORE_REINDEX_GUARD`]. Filled and trimmed by
+    /// [`gitignore_changed`](Self::gitignore_changed); a language's set is
+    /// cleared by its whole-language reindex
+    /// ([`clear_deferred_unignores`](Self::clear_deferred_unignores)), and a
+    /// file leaves it when its own change is routed
+    /// ([`file_changed`](Self::file_changed)). In memory only: a restart
+    /// rebuilds it from [`recheck_gitignores_since_index`](Self::recheck_gitignores_since_index),
+    /// which runs before the start's reconcile. Held for a lookup or an update
+    /// and nothing else.
+    deferred_unignores: Mutex<BTreeMap<String, HashSet<String>>>,
 }
 
 impl PluginRegistry {
@@ -545,7 +630,19 @@ impl PluginRegistry {
             unroutable: Mutex::new(HashSet::new()),
             failed_languages: Mutex::new(HashSet::new()),
             watcher_clock: WatcherClock::new(),
+            deferred_unignores: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Forgets `language`'s deferred un-ignored files: its whole-language
+    /// reindex just walked it under the current `.gitignore` rules.
+    pub(crate) fn clear_deferred_unignores(&self, language: &str) {
+        self.deferred_unignores.lock().unwrap().remove(language);
+    }
+
+    /// Whether `file_path` is a deferred un-ignored file of any language.
+    fn is_deferred_unignore(deferred: &BTreeMap<String, HashSet<String>>, file_path: &str) -> bool {
+        deferred.values().any(|files| files.contains(file_path))
     }
 
     /// When the watcher's consumer last took an event off the watcher.
@@ -1051,6 +1148,9 @@ impl PluginRegistry {
         if self.is_failed_language(&language) {
             return;
         }
+        if let Some(deferred) = self.deferred_unignores.lock().unwrap().get_mut(&language) {
+            deferred.remove(&file_path);
+        }
 
         match self.get_or_spawn(&language) {
             Ok(supervisor) => {
@@ -1133,9 +1233,15 @@ impl PluginRegistry {
     /// language with a difference is reindexed whole
     /// ([`reindex_workspace`](Self::reindex_workspace), never asking for a
     /// resolution delta, since a `.gitignore` changes which files are indexed;
-    /// the first of `gitignores`, else of `links`, as the trigger), unless it would gain more than
-    /// [`GITIGNORE_REINDEX_GUARD`] files: then one log line asks for
-    /// `g-mesh reindex`. No difference, no reindex.
+    /// the first of `gitignores`, else of `links`, as the trigger), unless more
+    /// than [`GITIGNORE_REINDEX_GUARD`] of the files it would gain predate the
+    /// edit ([`Self::predates_unignore`]): then those files become the
+    /// language's deferred un-ignores under these directories, and one log
+    /// line naming their count asks for `g-mesh reindex`, unless every one of
+    /// them was already deferred. The newer files it would gain are left to
+    /// their own events and to the next plain reconcile. A compared language
+    /// that does not trip the guard has its deferred files under these
+    /// directories forgotten. No difference, no reindex.
     pub(crate) fn gitignore_changed(&self, conn: &IndexStore, gitignores: &[String], links: &[String]) {
         let Some(trigger) = gitignores.first().or(links.first()) else { return };
         let subtrees = gitignore_subtrees(gitignores, links);
@@ -1160,23 +1266,45 @@ impl PluginRegistry {
         let languages: std::collections::BTreeSet<String> =
             walked.keys().chain(live.keys()).cloned().collect();
         let none = HashSet::new();
+        let deferred_languages: Vec<String> =
+            self.deferred_unignores.lock().unwrap().keys().cloned().collect();
+        let languages: std::collections::BTreeSet<String> =
+            languages.into_iter().chain(deferred_languages).collect();
+        let edits: Vec<(String, Option<std::time::SystemTime>)> = gitignores
+            .iter()
+            .map(|gitignore| {
+                let dir = gitignore.rsplit_once('/').map_or(String::new(), |(dir, _)| dir.to_string());
+                let edited = gitignore_edit_time(&self.project_root.join(gitignore));
+                (dir, edited)
+            })
+            .collect();
         for language in languages {
             if !self.has_manifest(&language) || self.is_failed_language(&language) {
                 continue;
             }
             let now = walked.get(&language).unwrap_or(&none);
             let indexed = live.get(&language).unwrap_or(&none);
-            let added = now.difference(indexed).count();
+            let added_files: Vec<&String> = now.difference(indexed).collect();
+            let added = added_files.len();
             let removed = indexed.difference(now).count();
-            if added == 0 && removed == 0 {
-                continue;
-            }
-            if added > GITIGNORE_REINDEX_GUARD {
+            // At most `added` files predate the edit: no stat below the guard.
+            let unignored: HashSet<String> = if added > GITIGNORE_REINDEX_GUARD {
+                added_files
+                    .into_iter()
+                    .filter(|file_path| self.predates_unignore(file_path, &edits))
+                    .cloned()
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let deferred = unignored.len();
+            if self.defer_unignores(&language, &subtrees, unignored) {
                 crate::log_role!(
-                    "{trigger} changed would add {added} {language} files to the index - \
-                     more than {GITIGNORE_REINDEX_GUARD}, so nothing was reindexed; run `g-mesh reindex` \
-                     to index them"
+                    "{trigger} changed would add {deferred} {language} files to the index - more than \
+                     {GITIGNORE_REINDEX_GUARD}, so nothing was reindexed; run `g-mesh reindex` to index them"
                 );
+            }
+            if deferred > GITIGNORE_REINDEX_GUARD || (added == 0 && removed == 0) {
                 continue;
             }
             crate::log_role!(
@@ -1189,16 +1317,64 @@ impl PluginRegistry {
         }
     }
 
-    /// GM-508, owner's Q3: at daemon start on an indexed project, the
-    /// `.gitignore` files edited since the last walk recorded `bulkIndexedAt`
-    /// go through [`gitignore_changed`](Self::gitignore_changed). A
-    /// `.gitignore` deleted while the daemon was down leaves no mtime and is
-    /// not seen here.
+    /// Whether `file_path` (project-relative) counts as un-ignored by the
+    /// `.gitignore` edits `edits` (each `.gitignore`'s directory and
+    /// [`gitignore_edit_time`]) rather than created after them: its mtime is
+    /// not later than the latest edit time of the edited `.gitignore` files in
+    /// its own or an ancestor directory. Counted as un-ignored when no edited
+    /// `.gitignore` governs it (a link-only gate), when one of them has no
+    /// readable edit time (deleted), or when its own mtime cannot be read.
+    fn predates_unignore(&self, file_path: &str, edits: &[(String, Option<std::time::SystemTime>)]) -> bool {
+        let mut latest = None;
+        for (dir, edited) in edits {
+            if !crate::project_walk::under_any(file_path, std::slice::from_ref(dir)) {
+                continue;
+            }
+            let Some(edited) = edited else { return true };
+            latest = latest.max(Some(*edited));
+        }
+        let Some(latest) = latest else { return true };
+        fs::metadata(self.project_root.join(file_path))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .is_none_or(|modified| modified <= latest)
+    }
+
+    /// Replaces `language`'s deferred un-ignores under `subtrees` with
+    /// `added` when there are more than [`GITIGNORE_REINDEX_GUARD`] of them,
+    /// else with none. Returns whether `added` holds a file that was not
+    /// deferred before, i.e. whether the guard has something new to report.
+    fn defer_unignores(&self, language: &str, subtrees: &[String], added: HashSet<String>) -> bool {
+        let mut deferred = self.deferred_unignores.lock().unwrap();
+        let over = added.len() > GITIGNORE_REINDEX_GUARD;
+        let Some(files) = deferred.get_mut(language) else {
+            if over {
+                deferred.insert(language.to_string(), added);
+            }
+            return over;
+        };
+        let new = over && !added.iter().all(|file_path| files.contains(file_path));
+        files.retain(|file_path| !crate::project_walk::under_any(file_path, subtrees));
+        if over {
+            files.extend(added);
+        }
+        if files.is_empty() {
+            deferred.remove(language);
+        }
+        new
+    }
+
+    /// At daemon start on an indexed project, the `.gitignore` files edited
+    /// since the last full walk ([`schema::gitignore_baseline_unix`], not
+    /// `bulkIndexedAt`, which a per-language swap moves) go through
+    /// [`gitignore_changed`](Self::gitignore_changed), which also rebuilds
+    /// the deferred un-ignores before the start's reconcile. A `.gitignore`
+    /// deleted while the daemon was down leaves no mtime and is not seen here.
     pub(crate) fn recheck_gitignores_since_index(&self, conn: &IndexStore) {
         // A seeded index's reconcile compared every walked file under the
         // `.gitignore` files of that moment, as a walk does: it counts as one.
         let indexed_at = conn.with(|conn| {
-            let walked = schema::bulk_indexed_at_unix(conn)?;
+            let walked = schema::gitignore_baseline_unix(conn)?;
             let seeded = schema::seed_reconciled_at_unix(conn)?;
             Ok::<_, anyhow::Error>(walked.map(|walked| seeded.map_or(walked, |seeded| walked.max(seeded))))
         });
@@ -1217,16 +1393,15 @@ impl PluginRegistry {
     }
 
     /// The project-relative `.gitignore` files (the bulk walk's, with the
-    /// directories every language excludes pruned) whose mtime, in whole
-    /// seconds since the epoch, is strictly greater than `secs`.
+    /// directories every language excludes pruned) whose
+    /// [`gitignore_edit_time`], in whole seconds since the epoch, is strictly
+    /// greater than `secs`.
     pub(crate) fn gitignores_newer_than(&self, secs: i64) -> Vec<String> {
         let pruned = self.discovered.excluded_by_every_language();
         crate::project_walk::gitignore_files(&self.project_root, &pruned)
             .filter(|file| {
-                fs::metadata(&file.path)
-                    .and_then(|metadata| metadata.modified())
-                    .ok()
-                    .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                gitignore_edit_time(&file.path)
+                    .and_then(|edited| edited.duration_since(std::time::UNIX_EPOCH).ok())
                     // Whole seconds, like `bulkIndexedAt`. Strictly newer:
                     // a file written in the walk's own last second is taken
                     // as walked (an edit landing there is missed until the
@@ -1246,7 +1421,7 @@ impl PluginRegistry {
     /// 1. reloads the watcher's ignore layers and link table, since a dropped
     ///    `.gitignore` or link event would otherwise leave them stale;
     /// 2. passes the links the reload changed, and the `.gitignore` files
-    ///    whose mtime is newer than `gitignores_since` (unix seconds; the
+    ///    edited after `gitignores_since` ([`gitignores_newer_than`](Self::gitignores_newer_than); unix seconds; the
     ///    previous run's start), to [`gitignore_changed`](Self::gitignore_changed);
     /// 3. runs the [`ReconcileMode::Plain`] reconcile over `subtrees`.
     pub(crate) fn rescan_subtrees(
@@ -1256,12 +1431,40 @@ impl PluginRegistry {
         watcher: &crate::watcher::ProjectWatcher,
         gitignores_since: i64,
     ) {
+        self.reload_and_reconcile(conn, ReconcileScope::Rescan(subtrees), watcher, gitignores_since);
+    }
+
+    /// [`rescan_subtrees`](Self::rescan_subtrees) of the whole project with
+    /// [`ReconcileScope::Starved`]: run on the watcher's consumer thread when
+    /// its starvation watchdog finds the event stream silent while the
+    /// project may change. Deferred un-ignored files ([`GITIGNORE_REINDEX_GUARD`])
+    /// are left out, as in every plain reconcile. Returns how many things
+    /// it changed: files deleted or reindexed (a created file only once it is
+    /// indexed), plus the `.gitignore` files and links
+    /// it passed on.
+    pub(crate) fn starvation_sweep(
+        &self,
+        conn: &IndexStore,
+        watcher: &crate::watcher::ProjectWatcher,
+        gitignores_since: i64,
+    ) -> usize {
+        self.reload_and_reconcile(conn, ReconcileScope::Starved, watcher, gitignores_since)
+    }
+
+    fn reload_and_reconcile(
+        &self,
+        conn: &IndexStore,
+        scope: ReconcileScope<'_>,
+        watcher: &crate::watcher::ProjectWatcher,
+        gitignores_since: i64,
+    ) -> usize {
         let links = watcher.reload_ignores();
         let gitignores = self.gitignores_newer_than(gitignores_since);
         if !gitignores.is_empty() || !links.is_empty() {
             self.gitignore_changed(conn, &gitignores, &links);
         }
-        self.reconcile_since_index(conn, ReconcileMode::Plain, ReconcileScope::Rescan(subtrees));
+        let (_, changed) = self.reconcile_counted(conn, ReconcileMode::Plain, scope);
+        changed + gitignores.len() + links.len()
     }
 
     /// At daemon start on an indexed project, brings every file
@@ -1277,16 +1480,20 @@ impl PluginRegistry {
     /// language's own `exclude_dirs` is never statted beyond the walk and
     /// never hashed. The live side is every `indexed_files` baseline and
     /// `File` node. Routed in the watcher's batch order (ADR 0023):
-    /// - live, absent on disk: a deletion, through
+    /// - live, absent on disk (or failing its stat): a deletion, through
     ///   [`route_settled_path`](Self::route_settled_path).
     /// - walked, not live: a creation, announced with the others
     ///   ([`announce_created`](Self::announce_created)), then reindexed.
-    /// - walked and live: [`ensure_fresh`](Self::ensure_fresh), whose stat
-    ///   fast path leaves an untouched file unread, whose hash refreshes only
-    ///   the mtime of a touched one, and which records the new baseline after
-    ///   a reindex, so the next start finds it fresh.
+    /// - walked and live: statted against the baselines read once up front;
+    ///   a file whose mtime matches its baseline is fresh and skipped, as
+    ///   [`ensure_fresh`](Self::ensure_fresh)'s stat fast path would skip it.
+    ///   Any other (no baseline, another mtime; a failed stat when seeded)
+    ///   goes to `ensure_fresh`, whose hash refreshes only the mtime of a touched
+    ///   file, and which records the new baseline after a reindex, so the
+    ///   next start finds it fresh. No store lock is held across a stat.
     ///
-    /// Creations go through `ensure_fresh` too, for that baseline. A file
+    /// Creations go through `ensure_fresh` too, for that baseline; in `Plain`
+    /// mode a file deferred by the [`GITIGNORE_REINDEX_GUARD`] is not one. A file
     /// still on disk but no longer walked (a `.gitignore` edit) is left to
     /// [`recheck_gitignores_since_index`](Self::recheck_gitignores_since_index).
     /// Errors are logged per file; nothing here propagates.
@@ -1311,13 +1518,24 @@ impl PluginRegistry {
         mode: ReconcileMode,
         scope: ReconcileScope<'_>,
     ) -> BTreeMap<String, Vec<String>> {
+        self.reconcile_counted(conn, mode, scope).0
+    }
+
+    /// [`reconcile_since_index`](Self::reconcile_since_index), plus how many
+    /// files it deleted, created or reindexed.
+    fn reconcile_counted(
+        &self,
+        conn: &IndexStore,
+        mode: ReconcileMode,
+        scope: ReconcileScope<'_>,
+    ) -> (BTreeMap<String, Vec<String>>, usize) {
         let mut reparsed: BTreeMap<String, Vec<String>> = BTreeMap::new();
         match conn.with(schema::bulk_indexed_at_unix) {
             Ok(Some(_)) => {}
-            Ok(None) => return reparsed,
+            Ok(None) => return (reparsed, 0),
             Err(err) => {
                 crate::log_role!("could not read when the project was last walked: {err:#}");
-                return reparsed;
+                return (reparsed, 0);
             }
         }
         let started = std::time::Instant::now();
@@ -1328,12 +1546,18 @@ impl PluginRegistry {
                     "could not read the indexed files - changes made while no daemon \
                      ran are not reconciled: {err:#}"
                 );
-                return reparsed;
+                return (reparsed, 0);
             }
         };
+        // Without the baselines every walked file goes to `ensure_fresh`, as
+        // if none matched.
+        let recorded = conn.with(crate::storage::file_rows::recorded_mtimes).unwrap_or_else(|err| {
+            crate::log_role!("could not read the indexed files' mtimes - every file is checked: {err:#}");
+            HashMap::new()
+        });
         let pruned = self.discovered.excluded_by_every_language();
         let files: Box<dyn Iterator<Item = crate::project_walk::WalkedFile> + '_> = match scope {
-            ReconcileScope::Start => {
+            ReconcileScope::Start | ReconcileScope::Starved => {
                 Box::new(crate::project_walk::project_files(&self.project_root, &pruned))
             }
             ReconcileScope::Rescan(subtrees) => {
@@ -1350,24 +1574,58 @@ impl PluginRegistry {
             .map(|file| file.relative)
             .collect();
         let seeded = mode == ReconcileMode::Seeded;
+        let walked_set: HashSet<&String> = walked.iter().collect();
+        let unwalked_live: Vec<String> =
+            live.iter().filter(|file_path| !walked_set.contains(file_path)).cloned().collect();
+        drop(walked_set);
+        let (known, mut created): (Vec<String>, Vec<String>) =
+            walked.into_iter().partition(|file_path| live.contains(file_path));
+        if !seeded {
+            // A plain walk sees the files an over-guard `.gitignore` change
+            // un-ignored as created; the guard keeps them out of the index.
+            let deferred = self.deferred_unignores.lock().unwrap();
+            if !deferred.is_empty() {
+                created.retain(|file_path| !Self::is_deferred_unignore(&deferred, file_path));
+            }
+        }
+        // The stat pass, outside any lock: which walked live files may have
+        // changed, and which are gone since the walk.
+        let mut stale_known = Vec::new();
+        let mut vanished = Vec::new();
+        for file_path in known {
+            match fs::metadata(self.project_root.join(&file_path)) {
+                Ok(metadata) => {
+                    let fresh = crate::fsutil::mtime_millis(&metadata)
+                        .ok()
+                        .is_some_and(|mtime| recorded.get(&file_path) == Some(&mtime));
+                    if !fresh {
+                        stale_known.push(file_path);
+                    }
+                }
+                // Any failed stat (EACCES too) is a deletion.
+                Err(_) if !seeded => vanished.push(file_path),
+                // `ensure_fresh` stats it again and logs why it fails.
+                Err(_) => stale_known.push(file_path),
+            }
+        }
+        let fresh_known =
+            (live.len() - unwalked_live.len()).saturating_sub(stale_known.len() + vanished.len());
         // Seeded: the live side is the main checkout's, so a file it indexed
         // and this worktree does not walk is gone here even when it is on
         // disk. Every such file is retired without its plugin: routing would
         // reparse one still on disk, and would start a language server for
         // the semantic pass after one that is not.
         let (deleted, unwalked): (Vec<String>, Vec<String>) = if seeded {
-            let walked_set: HashSet<&String> = walked.iter().collect();
-            (Vec::new(), live.iter().filter(|file_path| !walked_set.contains(file_path)).cloned().collect())
+            (Vec::new(), unwalked_live)
         } else {
-            let deleted = live
-                .iter()
-                .filter(|file_path| !self.project_root.join(file_path).exists())
-                .cloned()
+            let deleted = vanished
+                .into_iter()
+                .chain(
+                    unwalked_live.into_iter().filter(|file_path| !self.project_root.join(file_path).exists()),
+                )
                 .collect();
             (deleted, Vec::new())
         };
-        let (known, created): (Vec<String>, Vec<String>) =
-            walked.into_iter().partition(|file_path| live.contains(file_path));
 
         for file_path in &deleted {
             self.route_settled_path(conn, file_path.clone());
@@ -1384,7 +1642,7 @@ impl PluginRegistry {
         let semantic_languages: HashSet<String> =
             if seeded { self.semantic_pass_languages().into_iter().collect() } else { HashSet::new() };
         let mut reindexed = 0usize;
-        for file_path in created.iter().chain(&known) {
+        for file_path in created.iter().chain(&stale_known) {
             match self.ensure_fresh_with(conn, file_path, seeded) {
                 Ok(Some(outcome)) if outcome.reindexed() => {
                     reindexed += 1;
@@ -1408,9 +1666,16 @@ impl PluginRegistry {
                 crate::log_role!("could not record {language}'s reparsed files as semantic-pending: {err:#}");
             }
         }
+        // `reindexed` already counts the created files that became live; a
+        // created file that did not (a failed language) changed nothing.
+        let changed = deleted.len() + unwalked.len() + reindexed;
+        if scope == ReconcileScope::Starved && changed == 0 {
+            return (reparsed, 0);
+        }
         let trigger = match scope {
             ReconcileScope::Start if seeded => " of the seeded index".to_string(),
             ReconcileScope::Start => String::new(),
+            ReconcileScope::Starved => " after the watcher's event stream went silent".to_string(),
             ReconcileScope::Rescan(subtrees) => format!(
                 " after a dropped-event rescan of {}",
                 subtrees
@@ -1422,14 +1687,14 @@ impl PluginRegistry {
         };
         crate::log_role!(
             "reconciled {} files{} with the disk in {} ms: {} deleted, {} created, {} reindexed",
-            known.len() + created.len() + deleted.len() + unwalked.len(),
+            fresh_known + stale_known.len() + created.len() + deleted.len() + unwalked.len(),
             trigger,
             started.elapsed().as_millis(),
             deleted.len() + unwalked.len(),
             created.len(),
             reindexed
         );
-        reparsed
+        (reparsed, changed)
     }
 
     /// Removes `file_path`'s rows from the index without asking its plugin,

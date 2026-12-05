@@ -10,7 +10,12 @@ and reports delta = candidate - base of:
   cw_abs  = absent-answer pages whose top row clears the floor / absent pages
 Floors are fixed per arm (--floors d6: each arm's own D6 refit at equal false
 alarm, q5.fit_floors on the full arm; shipped: the structured floors of
-similarity.rs), not refitted per resample. The pooled row resamples within
+similarity.rs; matched: flat {language: floor} JSONs, --floors-json for the
+candidate (gm697_floor_refit.py --match-base-run --floors-out) and
+--base-floors-json for the base, default the shipped floors), not refitted per
+resample. Run mode also reports each arm's held-out NL MRR (`nl_mrr`: mean
+reciprocal rank of the authored held-out positives, 0 when the gold is not
+ranked). The pooled row resamples within
 each language (stratified) and pools the counts. Percentile 95% interval,
 default seed 398 and 10,000 resamples (variants.toml). Needs numpy.
 
@@ -22,7 +27,8 @@ Resamples where a metric's denominator is empty (rate NaN, dropped by nanpercent
 stderr line and "nan_resamples" in --out.
 
 usage: gm452_paired_bootstrap.py --base-run <runs/base> --run <runs/candidate>
-           --eval-dir eval/embedding/v2 [--floors d6|shipped] [--out out.json]
+           --eval-dir eval/embedding/v2 [--floors d6|shipped|matched [--base-floors-json F] --floors-json F]
+           [--out out.json]
 """
 import argparse
 import json
@@ -42,8 +48,25 @@ LANGS = G.LANGS
 METRICS = ("misled", "cw_pos", "cw_abs")
 
 
-def arm_floors(outs, kind):
+def arm_floors(outs, kind, floors_json=None):
+    if kind == "matched":
+        return flat_floors(floors_json) if floors_json else sfr.structured_floors()
     return sfr.structured_floors() if kind == "shipped" else q5.fit_floors(outs)[0]
+
+
+def flat_floors(path):
+    """A flat {language: floor} JSON covering every language."""
+    d = {k: float(v) for k, v in json.loads(Path(path).read_text()).items()}
+    if set(d) != set(LANGS):
+        sys.exit(f"STOP: {path}: floors for {sorted(d)}, not {list(LANGS)}")
+    return d
+
+
+def nl_mrr(outs):
+    """Mean reciprocal rank of the authored held-out positives (unranked gold: 0)."""
+    rr = [1.0 / o["rank"] if o["rank"] else 0.0 for o in outs
+          if o["positive"] and not o["mechanical"] and o["held_out"]]
+    return sum(rr) / len(rr) if rr else None
 
 
 def indicators(outs, floors, pop):
@@ -133,7 +156,9 @@ def main():
     ap.add_argument("--stack", help="stack mode: candidate per-query JSONL")
     ap.add_argument("--base-arm", default="F4")
     ap.add_argument("--stack-arm", default="F4")
-    ap.add_argument("--floors", choices=["d6", "shipped"], default="d6")
+    ap.add_argument("--floors", choices=["d6", "shipped", "matched"], default="d6")
+    ap.add_argument("--floors-json", help="--floors matched: the candidate's flat {language: floor} JSON")
+    ap.add_argument("--base-floors-json", help="--floors matched: the base's (default: the shipped floors)")
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--resamples", type=int, default=RESAMPLES)
     ap.add_argument("--out")
@@ -150,10 +175,14 @@ def main():
     else:
         if not (a.base_run and a.run and a.eval_dir):
             ap.error("--base-run, --run and --eval-dir are required (or --base-stack and --stack)")
+        if a.floors == "matched" and not a.floors_json:
+            ap.error("--floors matched needs --floors-json")
         bo, co = G.load(a.base_run, a.eval_dir), G.load(a.run, a.eval_dir)
-        bf, cf = arm_floors(bo, a.floors), arm_floors(co, a.floors)
-        res = {"seed": a.seed, "resamples": a.resamples, "floors_kind": a.floors, "base_floors": bf, "cand_floors": cf, "rows": {}}
-        print(f"floors {a.floors}: base {bf} candidate {cf}")
+        bf, cf = arm_floors(bo, a.floors, a.base_floors_json), arm_floors(co, a.floors, a.floors_json)
+        res = {"seed": a.seed, "resamples": a.resamples, "floors_kind": a.floors, "base_floors": bf, "cand_floors": cf,
+               "nl_mrr": {"base": nl_mrr(bo), "cand": nl_mrr(co)}, "rows": {}}
+        print(f"floors {a.floors}: base {bf} candidate {cf}; held-out NL MRR base {res['nl_mrr']['base']} "
+              f"candidate {res['nl_mrr']['cand']}")
         get = lambda pop: (indicators(bo, bf, pop), indicators(co, cf, pop))
     print("| population | language | n paired | d misled (pts) | d CW pos (pts) | d CW absent (pts) |")
     print("|---|---|---|---|---|---|")

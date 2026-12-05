@@ -50,7 +50,11 @@ use anyhow::{Context, Result};
 use crate::control::lock::{self, DaemonLock};
 use crate::daemon;
 use crate::daemon::build_stamp::{self, Vintage};
-use crate::embedding::rerank::{OutcomeRecord, RerankModelState, RerankOutcome};
+use crate::embedding::pipeline::{resolve_model, ResolvedModel, StandIn};
+use crate::embedding::rerank::{
+    OutcomeRecord, RerankModelState, RerankOutcome, RerankVariant, RERANK_MODEL_DIR_ENV,
+};
+use crate::embedding::EmbedVariant;
 use crate::gc::last_used::{self, LastUsed};
 use crate::gc::warning;
 use crate::index_health::{index_status, language_retries, language_section, semantic_pass_lines};
@@ -234,6 +238,10 @@ pub struct Report {
     /// the live daemon's (see [`live_progress`]).
     pub progress: Option<ProgressSnapshot>,
     pub languages: LanguagesReport,
+    /// The embedding model this shell's settings resolve for the project, as
+    /// the daemon resolves it at its start; `None` when the project's config
+    /// cannot be read.
+    pub embedding_model: Option<ResolvedModel>,
     pub rerank_model: RerankStatus,
 }
 
@@ -244,13 +252,50 @@ pub enum RerankStatus {
     /// under the daemon's environment, which may differ from this shell's.
     Daemon(OutcomeRecord),
     /// No outcome from a live daemon (none running, or no `search_code` call
-    /// has resolved it yet): the model on disk under this shell's environment.
-    OnDisk { daemon_alive: bool, state: RerankModelState },
+    /// has resolved it yet): the selected variant's model on disk under this
+    /// shell's environment, over the cosines of the embedding variant that
+    /// loads. `unpublished` is the variant a setting asked for, `variant`
+    /// its stand-in: the asked variant is not published, or, when it is,
+    /// has no beta fitted over that embedding's cosines.
+    OnDisk {
+        daemon_alive: bool,
+        variant: RerankVariant,
+        unpublished: Option<RerankVariant>,
+        state: RerankModelState,
+    },
 }
 
-/// The live daemon's [`OutcomeRecord`] in `state_dir`, else the on-disk check.
-/// A record whose `pid` is not the live daemon's is a leftover and ignored.
-fn rerank_status(core: CoreState, state_dir: &Path) -> RerankStatus {
+/// The embedding model for `project_root` under this shell's environment:
+/// the selection ([`crate::config::embedding::embed_model_settings`]) and
+/// its stand-in ([`resolve_model`]), without the resolution's log lines.
+fn embedding_status(project_root: &Path) -> Option<ResolvedModel> {
+    let config = crate::config::read_project_config(project_root).ok()?;
+    let settings = crate::config::embedding::embed_model_settings_with(&config.embedding, |_| {});
+    Some(resolve_model(&settings, |_| {}))
+}
+
+/// `model`'s name, and the variant it stands in for and why.
+fn describe_embedding(model: Option<&ResolvedModel>) -> String {
+    let Some(model) = model else {
+        return "unknown (the project's config.toml cannot be read)".to_string();
+    };
+    match model.stand_in {
+        None => model.name.clone(),
+        Some(StandIn::Unpublished(selected)) => {
+            format!("{} (stand-in for {selected}: not published)", model.name)
+        }
+        Some(StandIn::NotFetched(selected)) => format!(
+            "{} (stand-in for {selected}: not fetched - run `g-mesh model fetch`, then restart the \
+             daemon (`g-mesh stop`))",
+            model.name
+        ),
+    }
+}
+
+/// The live daemon's [`OutcomeRecord`] in `state_dir`, else the on-disk check
+/// over `embed`'s cosines. A record whose `pid` is not the live daemon's is a
+/// leftover and ignored.
+fn rerank_status(core: CoreState, state_dir: &Path, embed: EmbedVariant) -> RerankStatus {
     let live_pid = match core {
         CoreState::Running { pid } | CoreState::NotAccepting { pid } | CoreState::Wedged { pid } => Some(pid),
         CoreState::NotRunning => None,
@@ -259,10 +304,15 @@ fn rerank_status(core: CoreState, state_dir: &Path) -> RerankStatus {
         .filter(|record| Some(record.pid) == live_pid)
     {
         Some(record) => RerankStatus::Daemon(record),
-        None => RerankStatus::OnDisk {
-            daemon_alive: live_pid.is_some(),
-            state: RerankModelState::of(crate::config::embedding::rerank_settings()),
-        },
+        None => {
+            let settings = crate::config::embedding::rerank_settings(embed);
+            RerankStatus::OnDisk {
+                daemon_alive: live_pid.is_some(),
+                variant: settings.variant,
+                unpublished: settings.unpublished,
+                state: RerankModelState::of(settings),
+            }
+        }
     }
 }
 
@@ -356,6 +406,8 @@ pub fn collect(project_root: &Path, mode: Mode) -> Result<Report> {
     } else {
         BTreeMap::new()
     };
+    let embedding_model = embedding_status(project_root);
+    let embed = embedding_model.as_ref().and_then(|model| model.variant).unwrap_or(EmbedVariant::DEFAULT);
     Ok(Report {
         mode,
         project_id,
@@ -370,7 +422,8 @@ pub fn collect(project_root: &Path, mode: Mode) -> Result<Report> {
         front,
         progress: crate::indexing_status::read_progress(&sd),
         languages: LanguagesReport { section, installed, retries },
-        rerank_model: rerank_status(core, &state_dir),
+        rerank_model: rerank_status(core, &state_dir, embed),
+        embedding_model,
         project_root: project_root.to_path_buf(),
         state_dir,
     })
@@ -481,6 +534,7 @@ pub fn render(report: &Report) -> String {
         }
     }
     let _ = writeln!(out, "  last used:       {}", describe_last_used(report.last_used.as_ref()));
+    let _ = writeln!(out, "  embedding model: {}", describe_embedding(report.embedding_model.as_ref()));
     let _ = writeln!(out, "  rerank model:    {}", describe_rerank(&report.rerank_model));
 
     let index = &report.index;
@@ -811,38 +865,128 @@ fn percent(done: u64, total: u64) -> f64 {
     done as f64 * 100.0 / total as f64
 }
 
+const RERANK_DISABLED: &str = "disabled ([rerank] enabled = false or G_MESH_RERANK=off)";
+
 fn describe_rerank(status: &RerankStatus) -> String {
-    const DISABLED: &str = "disabled ([rerank] enabled = false or G_MESH_RERANK=off)";
     match status {
-        RerankStatus::Daemon(record) => match record.outcome {
-            RerankOutcome::Loaded => "loaded".to_string(),
-            RerankOutcome::Off => DISABLED.to_string(),
-            RerankOutcome::Absent => {
-                "missing - search_code ranks by embedding similarity only; run `g-mesh model \
-                                      fetch`, then restart the daemon (`g-mesh stop`)"
-                    .to_string()
-            }
-            RerankOutcome::Failed => match &record.dir {
-                Some(dir) => format!(
-                    "failed to load (see the daemon log) - search_code ranks by embedding similarity only; \
-                     delete {}, run `g-mesh model fetch`, then restart the daemon (`g-mesh stop`)",
-                    dir.display()
+        RerankStatus::Daemon(record) => {
+            let said = describe_outcome(record);
+            let line = match (record.outcome, record.variant) {
+                (RerankOutcome::Loaded, Some(variant)) if record.fallback => format!(
+                    "{said}: model {variant}, the fallback for the default {}, which is not fetched - \
+                     run `g-mesh model fetch`, then restart the daemon (`g-mesh stop`)",
+                    RerankVariant::DEFAULT
                 ),
-                None => {
-                    "failed to load (see the daemon log) - search_code ranks by embedding similarity only"
-                        .to_string()
+                (RerankOutcome::Loaded, Some(variant)) => format!("{said}: model {}", variant_words(variant)),
+                (RerankOutcome::Absent | RerankOutcome::Failed, Some(variant)) => {
+                    format!("{said}; model {}", variant_words(variant))
                 }
-            },
-        },
-        RerankStatus::OnDisk { daemon_alive, state } => {
+                _ => said,
+            };
+            if record.unfitted {
+                with_unfitted_note(line, record.unpublished, record.variant)
+            } else {
+                with_unpublished_note(line, record.unpublished, record.variant)
+            }
+        }
+        RerankStatus::OnDisk { daemon_alive, variant, unpublished, state } => {
             let lead = if *daemon_alive { "not loaded yet" } else { "no daemon running" };
             let on_disk = match state {
-                RerankModelState::Present => "present (file sizes only; the daemon checks sha256)",
-                RerankModelState::Missing => "missing - run `g-mesh model fetch`",
-                RerankModelState::Disabled => DISABLED,
+                RerankModelState::Present => {
+                    "present (file sizes only; the daemon checks sha256)".to_string()
+                }
+                RerankModelState::Fallback(fallback) => format!(
+                    "missing, {fallback} present - the daemon ranks with {fallback} until `g-mesh \
+                     model fetch` adds this model"
+                ),
+                RerankModelState::Missing if !variant.published() => {
+                    format!("missing - {}", unpublished_advice())
+                }
+                RerankModelState::Missing => "missing - run `g-mesh model fetch`".to_string(),
+                RerankModelState::Disabled => RERANK_DISABLED.to_string(),
             };
-            format!("{lead}; on disk: {on_disk}")
+            let line = format!("{lead}; on disk: {on_disk}; model {}", variant_words(*variant));
+            // A published variant is stood in for only when its beta is unfitted.
+            if unpublished.is_some_and(RerankVariant::published) {
+                with_unfitted_note(line, *unpublished, Some(*variant))
+            } else {
+                with_unpublished_note(line, *unpublished, Some(*variant))
+            }
         }
+    }
+}
+
+/// `variant`'s name, marked when it is not published: it is then loaded only
+/// as a measurement setup.
+fn variant_words(variant: RerankVariant) -> String {
+    if variant.published() {
+        variant.to_string()
+    } else {
+        format!(
+            "{variant} (not published yet; loaded only with {} and {} set)",
+            RERANK_MODEL_DIR_ENV,
+            crate::knobs::RERANK_BETA.name
+        )
+    }
+}
+
+fn unpublished_advice() -> String {
+    format!("`g-mesh model fetch` cannot add a model that is not published; put its files in {RERANK_MODEL_DIR_ENV}")
+}
+
+/// `line`, followed by why `stand_in` is used when the asked-for variant is
+/// not published.
+fn with_unpublished_note(
+    line: String,
+    unpublished: Option<RerankVariant>,
+    stand_in: Option<RerankVariant>,
+) -> String {
+    match (unpublished, stand_in) {
+        (Some(asked), Some(stand_in)) => format!(
+            "{line} ({asked} is not published yet, so {stand_in} stands in at its own beta; {} applies \
+             to {asked} only)",
+            crate::knobs::RERANK_BETA.name
+        ),
+        _ => line,
+    }
+}
+
+/// `line`, followed by why `stand_in` is used when the asked-for variant
+/// has no beta fitted over the loaded embedding's cosines.
+fn with_unfitted_note(line: String, asked: Option<RerankVariant>, stand_in: Option<RerankVariant>) -> String {
+    match (asked, stand_in) {
+        (Some(asked), Some(stand_in)) => format!(
+            "{line} ({asked} has no blend weight fitted over the loaded embedding's cosines, so {stand_in} \
+             stands in at its own beta; set {} to measure {asked})",
+            crate::knobs::RERANK_BETA.name
+        ),
+        _ => line,
+    }
+}
+
+/// The daemon's outcome in words, without the variant.
+fn describe_outcome(record: &OutcomeRecord) -> String {
+    let unpublished = record.variant.is_some_and(|variant| !variant.published());
+    match record.outcome {
+        RerankOutcome::Loaded => "loaded".to_string(),
+        RerankOutcome::Off => RERANK_DISABLED.to_string(),
+        RerankOutcome::Absent if unpublished => {
+            format!("missing - search_code ranks by embedding similarity only; {}", unpublished_advice())
+        }
+        RerankOutcome::Absent => {
+            "missing - search_code ranks by embedding similarity only; run `g-mesh model \
+                                      fetch`, then restart the daemon (`g-mesh stop`)"
+                .to_string()
+        }
+        RerankOutcome::Failed => match &record.dir {
+            Some(dir) if !unpublished => format!(
+                "failed to load (see the daemon log) - search_code ranks by embedding similarity only; \
+                     delete {}, run `g-mesh model fetch`, then restart the daemon (`g-mesh stop`)",
+                dir.display()
+            ),
+            _ => "failed to load (see the daemon log) - search_code ranks by embedding similarity only"
+                .to_string(),
+        },
     }
 }
 

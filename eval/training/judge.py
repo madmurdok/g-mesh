@@ -94,12 +94,16 @@ def target_block(i, tkey, qs, cands, nodes):
             f"Queries of t{i} ({len(qs)}):\n{qtext}\n\nCandidates of t{i} ({len(cands)}):\n\n{ctext}")
 
 
-def build_requests(rows, nodes, prompt, model=MODEL, effort=EFFORT, per_request=PER_REQUEST):
+def build_requests(rows, nodes, prompt, model=MODEL, effort=EFFORT, per_request=PER_REQUEST, per_row=False,
+                   prefix="judge"):
     """Requests of up to `per_request` targets of one repo each, in row order;
     targets without candidates are left out. `targets[i]` is the pack's
-    target `t = i + 1`."""
+    target `t = i + 1`. per_row (absent rows): every row is its own target
+    block with its one query, even when rows share a target (a donor target
+    posed against several repos), and packs are numbered 1, 2, ... per repo."""
     by_repo = defaultdict(list)
-    for tkey, qs in by_target(rows).items():
+    units = [(r["target"], [r]) for r in rows] if per_row else by_target(rows).items()
+    for tkey, qs in units:
         if qs[0]["negatives"]:
             by_repo[qs[0]["repo"]].append((tkey, qs))
     out = []
@@ -110,9 +114,9 @@ def build_requests(rows, nodes, prompt, model=MODEL, effort=EFFORT, per_request=
                       "candidates": [c["key"] for c in qs[0]["negatives"]]} for tkey, qs in group]
             body = "\n\n---\n\n".join(target_block(k, tkey, qs, qs[0]["negatives"], nodes)
                                        for k, (tkey, qs) in enumerate(group, 1))
-            n = int(group[0][1][0]["id"].split("-")[-2])
+            n = i // per_request + 1 if per_row else int(group[0][1][0]["id"].split("-")[-2])
             out.append({
-                "custom_id": custom_id("judge", repo, n),
+                "custom_id": custom_id(prefix, repo, n),
                 "targets": packs,
                 "params": {
                     "model": model,

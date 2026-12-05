@@ -4,7 +4,7 @@ Run: <gm703 venv>/bin/python -m unittest discover -s eval/embedding/gm703 -p 'te
 
 The export tests use a 2-layer random-init NomicBERT of the pinned config. They
 need the pinned revision's *code and config* from the local HF cache
-(g-mesh-data/gm703/hf; a few KB), never the 547 MB weights, and skip with a
+($GMESH_DATA/gm703/hf; a few KB), never the 547 MB weights, and skip with a
 message when the cache or torch/onnx is missing. Offline: nothing is downloaded.
 """
 
@@ -17,8 +17,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parents[1]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
-os.environ.setdefault("HF_HOME", str(Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm703/hf"))
+os.environ.setdefault("HF_HOME", str(gmesh_data.root() / "gm703" / "hf"))
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 

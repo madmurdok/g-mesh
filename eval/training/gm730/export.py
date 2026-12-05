@@ -16,8 +16,11 @@
   `model_quint8_avx2.onnx`: per output channel s = maxabs / 127,
   q = rint(w / s) + 127, zero point 127 (ORT's own symmetric uint8 uses zero
   point 128 and scale 2 maxabs / 255, so it never matches).
-- `parity_embed` / `parity_ce` (C-P): torch vs exported ONNX, mean-pooled cosine
-  distance or logit difference.
+- `parity_embed` / `parity_ce` (C-P): torch vs exported ONNX, cosine distance of the
+  model's pooled vectors (POOLING: CLS for cre, mean otherwise) or logit difference.
+- cre (CodeRankEmbed, NomicBert): `load_torch` runs its remote code only after
+  gm703's custom-code sha256 check; `export_dir` traces it with gm703's `export_onnx`
+  (rotary tables pre-built to 2048 positions) on the CPU.
 - `compare_quantized` (C-R): op counts, quantised weights matched by node,
   multisets of the non-float initializers and of the scales, byte for byte.
 - `ours_vs_official` (recorded with C-R, not gating): our base export through the
@@ -42,17 +45,21 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import snapshots as S  # noqa: E402
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py, on sys.path via snapshots)
 
 OPSET = 17
 MAX_TOKENS = 512
 # truncation of the parity checks: the eval's max_tokens of the model's row (jina 1024), else MAX_TOKENS
-PARITY_TOKENS = {"jina": 1024, "gte": 512, "l6": MAX_TOKENS}
+PARITY_TOKENS = {"jina": 1024, "gte": 512, "l6": MAX_TOKENS, "cre": 1024}
 # model -> (snapshot name, kind, ONNX input names, ONNX output name)
 MODELS = {
     "jina": ("jina", "embed", ["input_ids", "attention_mask"], "last_hidden_state"),
     "gte": ("gte-small", "embed", ["input_ids", "attention_mask", "token_type_ids"], "last_hidden_state"),
     "l6": ("l6", "ce", ["input_ids", "attention_mask", "token_type_ids"], "logits"),
+    "cre": ("cre", "embed", ["input_ids", "attention_mask"], "last_hidden_state"),
 }
+# embedder -> pooling of its vectors; a model not listed is mean-pooled
+POOLING = {"cre": "cls"}
 TOKENIZER_FILES = ("tokenizer.json", "config.json")
 RECIPES = {
     "jina": {"weight_type": "QInt8", "per_channel": True, "reduce_range": True, "extra": {}, "closed_form": False},
@@ -73,6 +80,24 @@ def sha256_file(p):
     return S.sha256_file(p)
 
 
+def cre_module():
+    """eval/embedding/gm703/export_coderankembed.py, loaded by path (QUERY_PREFIX,
+    verify_custom_code, prebuild_rotary, export_onnx)."""
+    import importlib.util
+    name = "gm703_export_coderankembed"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, HERE.parents[1] / "embedding" / "gm703" /
+                                                      "export_coderankembed.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def pooling(model):
+    return POOLING.get(model, "mean")
+
+
 # ---- torch side ------------------------------------------------------------------
 def load_torch(model, snap_dir=None):
     """The base model of `model` from its snapshot, fp32, eval mode, offline."""
@@ -80,6 +105,10 @@ def load_torch(model, snap_dir=None):
     from transformers import AutoModel, AutoModelForSequenceClassification
     snap, kind, _, _ = MODELS[model]
     d = str(snap_dir or S.path_of(snap))
+    if model == "cre":
+        cre_module().verify_custom_code(d)
+        return AutoModel.from_pretrained(d, trust_remote_code=True, add_pooling_layer=False,
+                                         torch_dtype=torch.float32).eval()
     cls = AutoModelForSequenceClassification if kind == "ce" else AutoModel
     return cls.from_pretrained(d, trust_remote_code=(model == "jina"), torch_dtype=torch.float32).eval()
 
@@ -142,12 +171,17 @@ def copy_tokenizer(snap_dir, out_dir, files=TOKENIZER_FILES):
 
 
 def export_dir(torch_model, model, out_dir, snap_dir=None):
-    """out_dir/model.onnx + tokenizer files; returns {file: sha256}."""
+    """out_dir/model.onnx + tokenizer files; returns {file: sha256}. cre: gm703's export_onnx,
+    which traces on the CPU, so torch_model is moved to the CPU (in place) first."""
     snap, kind, names, output = MODELS[model]
     snap_dir = Path(snap_dir or S.path_of(snap))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    files = {"model.onnx": export_onnx(torch_model, kind, names, output, out_dir / "model.onnx")}
+    if model == "cre":
+        cre_module().export_onnx(torch_model.cpu(), out_dir / "model.onnx")
+        files = {"model.onnx": sha256_file(out_dir / "model.onnx")}
+    else:
+        files = {"model.onnx": export_onnx(torch_model, kind, names, output, out_dir / "model.onnx")}
     files.update(copy_tokenizer(snap_dir, out_dir))
     return files
 
@@ -338,10 +372,19 @@ def mean_pool(h, mask):
     return (h.astype(np.float64) * m).sum(1) / np.maximum(m.sum(1), 1.0)
 
 
-def max_cos_dist(fa, fb, tok, texts, batch=16):
+def cls_pool(h, mask):
+    """The first ([CLS]) position's vector; the mask is unused (right padding)."""
+    return h[:, 0].astype(np.float64)
+
+
+def pool(h, mask, how="mean"):
+    return {"mean": mean_pool, "cls": cls_pool}[how](h, mask)
+
+
+def max_cos_dist(fa, fb, tok, texts, batch=16, how="mean"):
     worst = 0.0
     for feed in batches(tok, texts, batch):
-        a, b = mean_pool(fa(feed), feed["attention_mask"]), mean_pool(fb(feed), feed["attention_mask"])
+        a, b = pool(fa(feed), feed["attention_mask"], how), pool(fb(feed), feed["attention_mask"], how)
         cos = (a * b).sum(1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
         worst = max(worst, float((1.0 - cos).max()))
     return worst
@@ -355,9 +398,13 @@ def max_logit_diff(fa, fb, tok, pairs, batch=16):
 
 
 def parity_embed(torch_model, model_name, onnx_path, tok, texts, batch=16):
-    """C-P for an embedder: max cosine distance of mean-pooled torch vs ONNX vectors."""
-    d = max_cos_dist(torch_forward(torch_model, model_name), ort_forward(ort_session(onnx_path)), tok, texts, batch)
-    return {"check": "C-P", "n": len(texts), "maxCosDist": d, "tol": TOL_EMBED, "pass": d <= TOL_EMBED}
+    """C-P for an embedder: max cosine distance of torch vs ONNX vectors, pooled as the
+    model's vectors are (pooling(model_name)). A mean-pooled result has no "pooling" key."""
+    how = pooling(model_name)
+    d = max_cos_dist(torch_forward(torch_model, model_name), ort_forward(ort_session(onnx_path)), tok, texts, batch,
+                     how)
+    res = {"check": "C-P", "n": len(texts), "maxCosDist": d, "tol": TOL_EMBED, "pass": d <= TOL_EMBED}
+    return res if how == "mean" else dict(res, pooling=how)
 
 
 def parity_ce(torch_model, onnx_path, tok, pairs, batch=16):
@@ -385,7 +432,7 @@ def plant_row(src, dst, factor=1.01):
 
 # ---- C-R inputs ---------------------------------------------------------------------
 def gm456_root():
-    return Path(os.environ.get("GM456_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm456"))
+    return gmesh_data.subdir("gm456", "GM456_DATA")
 
 
 def default_texts(n):
@@ -483,7 +530,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("recipe-control", help="C-R on the laptop")
-    r.add_argument("--model", required=True, choices=sorted(MODELS))
+    # cre's int8 recipe is gm736's (eval/embedding/gm736/recipe.py), not a RECIPES entry
+    r.add_argument("--model", required=True, choices=sorted(m for m in MODELS if m != "cre"))
     r.add_argument("--n", type=int, default=1000)
     r.add_argument("--out", type=Path, default=S.data_root() / "cr")
     r.add_argument("--plant", choices=sorted(PLANTS), help="C-F: quantise with this flag flipped (must fail); skips the export")

@@ -239,13 +239,22 @@ g-mesh model status   # where the weights are expected, and whether they're ther
 ```
 
 `model fetch` also downloads the cross-encoder `search_code` reranks with
-(see "Tools exposed"): `cross-encoder/ms-marco-MiniLM-L6-v2` at revision
+(see "Tools exposed"), the selected *variant* ([ADR 0044](docs/adr/0044-qat-reranker-variant.md)):
+`l6` (the default), `cross-encoder/ms-marco-MiniLM-L6-v2` at revision
 `233902d25c440f23af6f7d6e94d2946bac0bee0a`, its dynamic-int8 export
-(`onnx/model_quint8_avx2.onnx`, 23 MB, saved as `model.onnx`; an
-older fp32 `model.onnx` is replaced), checked against a pinned SHA-256 like the
-embedding model, and again by the daemon when it loads it. `--no-rerank` skips
-it; `G_MESH_RERANK_MODEL_DIR` puts it elsewhere (`G_MESH_MODEL_DIR` names the
-embedding model's own directory, so it cannot also hold this one). Without it
+(`onnx/model_quint8_avx2.onnx`, 23 MB, saved as `model.onnx`; an older fp32
+`model.onnx` is replaced), into `~/.g-mesh/models/ms-marco-MiniLM-L6-v2`,
+checked against a pinned SHA-256 like the embedding model, and again by the
+daemon when it loads it. The other variant, `qat` (the same model trained
+further on code search pairs), is not published yet: selecting it with
+`[rerank] model = "qat"` in `~/.g-mesh/config.toml` or
+`G_MESH_RERANK_MODEL=qat` keeps ranking with `l6` at `l6`'s own blend weight,
+and the daemon log and `g-mesh status` say so. `G_MESH_RERANK_BETA` replaces
+the blend weight of the variant actually loaded, never of a stand-in.
+`--no-rerank` skips the rerank model; `G_MESH_RERANK_MODEL_DIR` puts the
+selected variant elsewhere
+(`G_MESH_MODEL_DIR` names the embedding model's own directory, so it cannot
+also hold this one). Without it
 `search_code` keeps the embedding order, says so once in the daemon log, and
 adds a `hint` to one first page per daemon; `g-mesh status` shows it as
 `rerank model: missing`. A model whose files are there but fail to load (a
@@ -256,6 +265,22 @@ embedding model. **If you fetched models before 3.18.0, run `g-mesh
 model fetch` again after upgrading** (then restart the daemon with `g-mesh
 stop`): releases before it did not download the rerank model, and an upgrade
 does not fetch it for you.
+
+`G_MESH_EMBED_MODEL` (or `[embedding] model`) selects the embedding model:
+`jina` (the default) or `cre`, a code-search fine-tune of CodeRankEmbed
+([ADR 0045](docs/adr/0045-embedding-model-variant.md)). `cre` is not published
+yet, so selecting it keeps `jina`; each model has its own floors and rerank
+blend weight, and an index is re-embedded when the model changes. Model names
+are matched ignoring case, and an alias names its model: a config that says
+`model = "jina"`, `"cre"` or `"Jina-Embeddings-V2-Base-Code"` now selects that
+pinned model in its own directory, where it used to name a custom model under
+`~/.g-mesh/models/<that name>`. An unknown `G_MESH_EMBED_MODEL` is ignored with
+one log line, and the project's `[embedding] model` applies. `g-mesh init`
+writes no `[embedding] model` into `config.toml`, and `g-mesh config` writes one
+only when you answer its prompt; the `model = "jina-embeddings-v2-base-code"`
+line older releases' `init` wrote there is removed once per project, so a
+project that never chose a model follows the default. A model line written
+after that, the default's name included, is your choice and is kept.
 
 **If you are comparing two indexes, point `G_MESH_MODEL_DIR` at an empty
 directory in both arms.** Embedding generation, not indexing, dominates a
@@ -279,8 +304,11 @@ fetched the fp32 weights before, run `g-mesh model fetch` again: it replaces a
 `model.onnx` of the wrong size, the daemon will not load the old one, and
 every stored vector is re-embedded once in the background. Each
 file is checked against a pinned SHA-256 and only then moved into place, so an
-interrupted download leaves a `.partial` you can delete, never a truncated
-`model.onnx` that loads as garbage. Pass `--dir`, or set `G_MESH_MODEL_DIR`, to
+interrupted download never leaves a truncated `model.onnx` that loads as
+garbage. Each fetch downloads to a `.partial` of its own, so concurrent
+fetches into one directory do not disturb each other; a fetch that was killed
+leaves its partial behind, and the next `g-mesh model fetch` deletes any
+partial of the same file untouched for an hour. Pass `--dir`, or set `G_MESH_MODEL_DIR`, to
 put it elsewhere; the command and the loader share one resolution function, and
 now pass it the same model name too — they used to share the function and hand
 it different arguments, which is a way of disagreeing that sharing a function
@@ -433,8 +461,9 @@ Oniguruma, tree-sitter grammars) for that target.
    silently. It verifies the crate
    version (core's and every release-versioned member's, plus each
    workspace plugin's own version rule), working tree and
-   branch state, runs `scripts/test-sections.sh check`, waits for (or
-   requires) a green full `ci.yml` run on the release tip (dispatch it with
+   branch state, waits for (or
+   requires) a green full `ci.yml` run on the release tip whose "Test sections
+   cover the whole suite" step succeeded (dispatch it with
    `gh workflow run ci.yml --ref release-<version>`; `--ci-timeout <min>`,
    default 90), runs no test suite itself, and creates an annotated
    `v<version>` tag locally — it does not push by default, since pushing the
