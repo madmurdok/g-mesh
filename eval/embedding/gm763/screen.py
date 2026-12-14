@@ -111,7 +111,8 @@ MODELS = {
     },
 }
 
-# role: "gated" arms enter the go rule; T-x-ws is control C4 on `base`'s model and prompt.
+# role: "gated" arms enter the go rule; T-x-ws is control C4 on `base`'s model and prompt
+# (`encode --c4-base <arm>` moves it to another gated arm).
 ARMS = {
     "T-q06": {"model": "qwen3-0.6b", "prompt": QWEN_CODE, "role": "gated"},
     "T-q06-web": {"model": "qwen3-0.6b", "prompt": QWEN_WEB, "role": "informational"},
@@ -494,9 +495,20 @@ def read_vectors(path, dim):
     return v.reshape(-1, dim)
 
 
+def arm_spec(name, c4_base=None):
+    """ARMS[name]; for T-x-ws with c4_base, the base arm's model and prompt with words
+    shuffled, so C4 can run on any gated arm's model."""
+    arm = dict(ARMS[name])
+    if c4_base:
+        if name != "T-x-ws" or ARMS[c4_base]["role"] != "gated":
+            raise Stop(f"--c4-base {c4_base}: only for --arm T-x-ws, with a gated base arm")
+        arm.update(model=ARMS[c4_base]["model"], prompt=ARMS[c4_base]["prompt"], base=c4_base)
+    return arm
+
+
 def encode_main(a):
     import torch
-    arm = ARMS[a.arm]
+    arm = arm_spec(a.arm, a.c4_base)
     key = arm["model"]
     m = MODELS[key]
     prep = Path(a.prep or os.environ.get("GM763_PREP") or data_root() / "prep")
@@ -508,6 +520,8 @@ def encode_main(a):
     cfg = {"arm": a.arm, "repo": m["repo"], "revision": m["revision"], "prompt": arm["prompt"],
            "wordsShuffled": bool(arm.get("words_shuffled")), "maxTokens": MAX_TOKENS, "dtype": dtype_name,
            "prepManifestSha256": sha256_file(prep / "manifest.json"), "limit": a.limit}
+    if arm.get("base"):
+        cfg["c4Base"] = arm["base"]
     cfg_sha = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
     info = {"config": cfg, "configSha256": cfg_sha, "device": str(device), "torch": torch.__version__,
             "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else None,
@@ -538,10 +552,16 @@ def encode_main(a):
         qlen = [len(x) for x in tok(qtexts, truncation=True, max_length=MAX_TOKENS)["input_ids"]]
         work[corpus] = {"ntexts": ntexts, "qtexts": qtexts, "nlen": nlen, "qlen": qlen,
                         "truncated": sum(f > MAX_TOKENS for f in nfull)}
-    total_padded = sum(sum(len(b) * max(w[k][i] for i in b)
-                           for b in plan_batches(w[k], a.batch_tokens, a.max_rows))
-                       for w in work.values() for k in ("nlen", "qlen"))
-    info["paddedTokens"] = total_padded
+    ckpt = out / "checkpoint.pt"
+    done = load_checkpoint(ckpt, cfg_sha)
+    if done:
+        log(f"resumed: {sorted(done)} done")
+    padded = {c: sum(sum(len(b) * max(w[k][i] for i in b) for b in plan_batches(w[k], a.batch_tokens, a.max_rows))
+                     for k in ("nlen", "qlen")) for c, w in work.items()}
+    # The ETA covers only what this attempt encodes: corpora in the checkpoint are skipped.
+    total_padded = sum(v for c, v in padded.items() if c not in done)
+    info["paddedTokens"] = sum(padded.values())
+    info["paddedTokensThisAttempt"] = total_padded
     info["realTokens"] = sum(sum(w["nlen"]) + sum(w["qlen"]) for w in work.values())
 
     t0 = time.monotonic()
@@ -550,10 +570,6 @@ def encode_main(a):
     eos = tok.eos_token_id
     last_ids = {}
 
-    ckpt = out / "checkpoint.pt"
-    done = load_checkpoint(ckpt, cfg_sha)
-    if done:
-        log(f"resumed: {sorted(done)} done")
     t_enc, padded_done, probed = time.monotonic(), 0, False
 
     def run(texts, lengths):
@@ -785,8 +801,12 @@ def arm_metrics(outs, refs):
         dl = {}
         for label, keep in (("nl", nl), ("name", name)):
             r10 = paired(ref, outs, keep, R.hit10)
-            dl[label] = {"r10Pts": pts(R.bootstrap(r10)), "mrrPts": pts(R.bootstrap(paired(ref, outs, keep, R.rr))),
-                         "perLangR10Pts": {l: round(sum(v) / len(v) * 100, 2) for l, v in sorted(r10.items())}}
+            b10, bmrr = R.bootstrap(r10), R.bootstrap(paired(ref, outs, keep, R.rr))
+            per = {l: sum(v) / len(v) for l, v in sorted(r10.items())}
+            # "raw" (fractions, unrounded) is what go_rule reads; the *Pts fields are display only.
+            dl[label] = {"r10Pts": pts(b10), "mrrPts": pts(bmrr),
+                         "perLangR10Pts": {l: round(x * 100, 2) for l, x in per.items()},
+                         "raw": {"r10": b10, "mrr": bmrr, "perLangR10": per}}
         m["deltas"][rname] = dl
     floors = R.fit_floors(list(outs.values()))
     m["floors"] = floors
@@ -797,18 +817,20 @@ def arm_metrics(outs, refs):
 
 
 def go_rule(d):
-    """G1-G4 of design section 4 on one gated arm's deltas vs CRE-ft fp32, in points:
-    d = {"nl": {"r10Pts": [point, lo, hi], "mrrPts": [...], "perLangR10Pts": {lang: pts}},
-         "name": {"r10Pts": [...]}}. Outcome: go (all four), borderline (G1 point clears
-    +3.0 but its lower bound does not, G2-G4 pass), no-go."""
-    g1 = d["nl"]["r10Pts"][1] >= G1_LO * 100 - 1e-9
-    g2 = d["nl"]["mrrPts"][1] > 0.0
-    g3 = all(v >= G3_POINT * 100 - 1e-9 for v in d["nl"]["perLangR10Pts"].values())
-    g4 = d["name"]["r10Pts"][1] >= G4_LO * 100 - 1e-9
+    """G1-G4 of design section 4 on one gated arm's deltas vs CRE-ft fp32, decided on the
+    unrounded fractions in d[...]["raw"]:
+    d = {"nl": {"raw": {"r10": (point, lo, hi), "mrr": (...), "perLangR10": {lang: delta}}},
+         "name": {"raw": {"r10": (...)}}}. Outcome: go (all four), borderline (G1 point clears
+    +3.0 pts but its lower bound does not, G2-G4 pass), no-go."""
+    nl_, nm = d["nl"]["raw"], d["name"]["raw"]
+    g1 = nl_["r10"][1] >= G1_LO - EPS
+    g2 = nl_["mrr"][1] > 0.0
+    g3 = all(v >= G3_POINT - EPS for v in nl_["perLangR10"].values())
+    g4 = nm["r10"][1] >= G4_LO - EPS
     clauses = {"G1": g1, "G2": g2, "G3": g3, "G4": g4}
     if all(clauses.values()):
         outcome_ = "go"
-    elif not g1 and g2 and g3 and g4 and d["nl"]["r10Pts"][0] >= G1_LO * 100 - 1e-9:
+    elif not g1 and g2 and g3 and g4 and nl_["r10"][0] >= G1_LO - EPS:
         outcome_ = "borderline"
     else:
         outcome_ = "no-go"
@@ -827,6 +849,15 @@ def verdict(arms, validity):
         return {"decision": "go", "teacher": max(go)[1]}
     border = sorted(n for n, a in arms.items() if a["outcome"] == "borderline")
     return {"decision": "no-go", "teacher": None, "borderline": border}
+
+
+def c4_gate(v, c4):
+    """A go whose teacher's model has not passed C4 becomes go-pending-c4: no step 2 until
+    `encode --arm T-x-ws --c4-base <teacher>` has run and passed."""
+    if v["decision"] != "go":
+        return v
+    on_model = bool(c4.get("applies")) and ARMS[v["teacher"]]["model"] == ARMS[c4["base"]]["model"]
+    return dict(v, c4OnTeacherModel=on_model, decision="go" if on_model else "go-pending-c4")
 
 
 def load_encoded(enc_dir):
@@ -935,7 +966,7 @@ def score_main(a):
 
     rnd = R.bootstrap(groups(refs["random"], nl, R.hit10))[0]
     if "T-x-ws" in encoded:
-        base = ARMS["T-x-ws"]["base"]
+        base = encoded["T-x-ws"]["info"]["config"].get("c4Base", ARMS["T-x-ws"]["base"])
         if base not in encoded:
             raise Stop(f"C4: T-x-ws is scored without its base arm {base}")
         xr = R.bootstrap(groups(encoded["T-x-ws"]["outs"], nl, R.hit10))[0]
@@ -946,9 +977,7 @@ def score_main(a):
         validity["C4"] = {"applies": False, "pass": True, "why": "no T-x-ws run (laptop route)", "randomR10": rnd}
     report["validity"] = validity
     report["verdict"] = verdict(arms, validity)
-    if report["verdict"]["decision"] == "go" and validity["C4"].get("applies"):
-        report["verdict"]["c4OnTeacherModel"] = (ARMS[report["verdict"]["teacher"]]["model"]
-                                                 == ARMS[validity["C4"]["base"]]["model"])
+    report["verdict"] = c4_gate(report["verdict"], validity["C4"])
     report["seconds"] = round(time.monotonic() - t0, 1)
     write_json(out / "report.json", report)
     (out / "summary.txt").write_text(summary_text(report))
@@ -997,6 +1026,9 @@ def parse(argv=None):
     e.add_argument("--limit", type=int, help="first N nodes and queries per corpus (smoke)")
     e.add_argument("--batch-tokens", type=int, default=16384, help="padded tokens per forward pass")
     e.add_argument("--max-rows", type=int, default=128)
+    e.add_argument("--c4-base", choices=sorted(a for a, v in ARMS.items() if v["role"] == "gated"),
+                   help="T-x-ws only: shuffle the words under this gated arm's model and prompt "
+                        "(default: ARMS['T-x-ws']['base'])")
     e.add_argument("--drop-snapshot", action="store_true", help="delete the snapshot after encoding")
     c = sub.add_parser("c0")
     c.add_argument("--model", required=True, choices=sorted(MODELS))
