@@ -17,9 +17,16 @@ CW pos, CW absent), the exact ranking/verdict split of the CW-pos delta, the per
 feasible set, the "stack-matched misled" refit with a 5-fold out-of-fold estimate, and paired stratified
 bootstrap intervals (gm452's draw order, seed 761). Controls D1-D7 (design section 6) stop the run (exit 2).
 
+Round 2 (design docs/design/GM-761-round2.md sections 7-8): with --cand-run the arms N (candidate int8, CE l6) and Nq
+(qat CE) join, each with a FIT-tuned beta and floors = rule 3.5 refit on all of FIT starting from name_fit(candidate);
+with --shuf-run the arm S (shuffled control, l6) joins for G4. `round_gates` reads G0-G4 off the finished result.
+
   python3 gm761_d6_diag.py --work <v2 work> --out-dir <dir> [--arms J40,F,...] [--resamples 10000]
       [--base-cre-cache-dir <work>/rerank_cache_gm761]
-Writes <out-dir>/diag.json, diag.md and floors_refit.json (arm F refit on all of FIT, flat {lang: floor}).
+      [--cand-run runs/<run> --cand-l6-cache-dir <dir> --cand-qat-cache-dir <dir>] [--shuf-run runs/<run> --shuf-l6-cache-dir <dir>]
+Writes <out-dir>/diag.json, diag.md and floors_refit.json (arm F refit on all of FIT, flat {lang: floor}); with N / Nq
+also floors_refit_N.json, floors_refit_Nq.json, beta_N.json, beta_Nq.json, round_gate.json. Exit 0 pass, 3 go-only
+failure, 1 other gate failure, 2 stopped by a control.
 """
 import argparse
 import json
@@ -54,7 +61,7 @@ D3_TOL = 1e-12
 REPO = HERE.parents[1]
 
 RUNS = {"jina": "runs/jina-v2-base-code-int8-structured", "cre": "runs/gm737-cre-full-int8sq-structured",
-        "base": "runs/coderankembed-int8sq-structured"}
+        "base": "runs/coderankembed-int8sq-structured", "cand": None, "shuf": None}
 ARMS = {
     "J40": dict(run="jina", ce="l6", beta=S.BETA, floors="shipped"),
     "J20": dict(run="jina", ce="l6", beta=R.SHIPPED_CE["l6"]["betas"]["jina"], floors="shipped"),
@@ -62,7 +69,15 @@ ARMS = {
     "Fq": dict(run="cre", ce="qat", beta=R.SHIPPED_CE["qat"]["betas"]["cre"], floors="cre"),
     "B": dict(run="base", ce="l6", beta="fit", floors="name_fit"),
     "Fm": dict(run="cre", ce="l6", beta=R.SHIPPED_CE["l6"]["betas"]["cre"], floors="matched"),
+    "N": dict(run="cand", ce="l6", beta="fit", floors="name_fit"),
+    "Nq": dict(run="cand", ce="qat", beta="fit", floors="name_fit"),
+    "S": dict(run="shuf", ce="l6", beta="fit", floors="name_fit"),
 }
+BASE_ARMS = ("J40", "J20", "F", "Fq", "B", "Fm")
+ROUND_ARMS = ("N", "Nq")
+REFIT_ARMS = ("F", "Fq", "B") + ROUND_ARMS
+G2_POOLED_LO, G2_LANG_POINT, G3_SHARE = -0.01, -0.02, 0.5
+G3_LANGS = ("go", "rust")
 RATIO = ("top1", "r10", "mrr", "emb1", "win30", "misled", "cw_pos", "cw_abs")
 METRICS = RATIO + ("auc_pos", "auc_abs")
 
@@ -554,6 +569,54 @@ def decide(res):
     return out
 
 
+def round_gates(res):
+    """Design 7: G0-G4 of the candidate, read off a finished result. Every missing input is a failed gate.
+    exit: 0 all pass; 3 only go cells fail (G1 R2/go, R5/go; G3 go); 1 anything else."""
+    items = {}  # id -> ok, flat so the exit rule reads one list
+
+    def put(gid, ok, **detail):
+        items[gid] = dict(ok=bool(ok), **detail)
+
+    ctl = res.get("controls", {})
+    for k in ("D1", "D2", "D3", "D4", "D5", "D6", "D7", "gm452_run_agrees"):
+        put(f"G0/{k}", ctl.get(k, {}).get("ok") is True)
+    d6 = ctl.get("D6", {}).get("shown_top_differs", {})
+    for k in ("N vs F", "Nq vs N"):
+        put(f"G0/D6/{k}", d6.get(k, 0) > 0)
+    for view in ("N-refit-insample", "N-oof", "Nq-refit-insample", "Nq-oof"):
+        g = res.get("gates", {}).get(view)
+        if not g:
+            put(f"G1/{view}", False, why="missing")
+            continue
+        for cell, v in g.items():
+            put(f"G1/{view}/{cell}", v["ok"], value=v["value"], bound=v["bound"])
+    nf = res.get("pairs_N_vs_F", {})
+    d = nf.get("NL/pooled", {}).get("delta", {}).get("r10")
+    put("G2/pooled", d is not None and d["lo"] >= G2_POOLED_LO - EPS, lo=None if d is None else d["lo"], bound=G2_POOLED_LO)
+    for l in LANGS:
+        d = nf.get(f"NL/{l}", {}).get("delta", {}).get("r10")
+        put(f"G2/{l}", d is not None and d["point"] >= G2_LANG_POINT - EPS, point=None if d is None else d["point"],
+            bound=G2_LANG_POINT)
+    bf = res.get("pairs_B_vs_F", {})
+    for l in G3_LANGS:
+        n = nf.get(f"NAME/{l}", {}).get("delta", {}).get("top1")
+        b = bf.get(f"NAME/{l}", {}).get("delta", {}).get("top1")
+        bar = None if b is None else G3_SHARE * b["point"]
+        ok = n is not None and bar is not None and n["lo"] > 0 and n["point"] >= bar - EPS
+        put(f"G3/{l}", ok, lo=None if n is None else n["lo"], point=None if n is None else n["point"], bar=bar)
+    sb = res.get("pairs_S_vs_B", {})
+    for pop in POPS:
+        d = sb.get(f"{pop}/pooled", {}).get("delta", {}).get("top1")
+        put(f"G4/{pop}", d is not None and d["lo"] <= 0, lo=None if d is None else d["lo"])
+    failing = sorted(k for k, v in items.items() if not v["ok"])
+    go_only = bool(failing) and all(
+        k in ("G1/%s/%s/go" % (v, c) for v in ("N-refit-insample", "N-oof", "Nq-refit-insample", "Nq-oof")
+              for c in ("R2", "R5")) or k == "G3/go" for k in failing)
+    code = 0 if not failing else 3 if go_only else 1
+    verdict = {0: "pass: TEST run", 3: "go-only failure: Go specialist, no TEST run", 1: "fail: report, owner question"}[code]
+    return dict(exit=code, verdict=verdict, failing=failing, items=items)
+
+
 # ---- output ---------------------------------------------------------------------------------------
 def pts(x):
     return "n/a" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{100 * x:+.1f}"
@@ -585,6 +648,10 @@ def markdown(res):
     blocks = [(f"{a} vs J40", p) for a, p in res["pairs_vs_J40"].items()]
     if res.get("pairs_B_vs_F"):
         blocks.append(("B vs F (forgetting)", res["pairs_B_vs_F"]))
+    if res.get("pairs_N_vs_F"):
+        blocks.append(("N vs F (G2, G3)", res["pairs_N_vs_F"]))
+    if res.get("pairs_S_vs_B"):
+        blocks.append(("S vs B (G4)", res["pairs_S_vs_B"]))
     for title, p in blocks:
         L += [f"## {title}", "", "| cell | n | " + " | ".join(show) + " |", "|---|---|" + "---|" * len(show)]
         for k, v in p.items():
@@ -624,22 +691,43 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
-    ap.add_argument("--arms", default=",".join(ARMS), help=f"comma list of {list(ARMS)}; J40 is required")
+    ap.add_argument("--arms", default=None, help=f"comma list of {list(ARMS)}; J40 is required; default: the six "
+                    f"{list(BASE_ARMS)}, plus N,Nq with --cand-run and S with --shuf-run")
     ap.add_argument("--resamples", type=int, default=RESAMPLES)
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--l6-cache-dir", type=Path, help="default <work>/rerank_cache_gm700_rust")
     ap.add_argument("--qat-cache-dir", type=Path, help="default <work>/rerank_cache_gm741_qat")
     ap.add_argument("--base-cre-cache-dir", type=Path, help="l6 cache with base CRE's windows (default <work>/rerank_cache_gm761)")
+    ap.add_argument("--cand-run", help="run dir (under --work) of the candidate int8 for arms N and Nq")
+    ap.add_argument("--cand-l6-cache-dir", type=Path, help="default <work>/rerank_cache_gm761r2_l6")
+    ap.add_argument("--cand-qat-cache-dir", type=Path, help="default <work>/rerank_cache_gm761r2_qat")
+    ap.add_argument("--shuf-run", help="run dir (under --work) of the shuffled control int8 for arm S")
+    ap.add_argument("--shuf-l6-cache-dir", type=Path, help="default <work>/rerank_cache_gm761r2_shuf_l6")
     a = ap.parse_args(argv)
+    if a.arms is None:
+        a.arms = ",".join(BASE_ARMS + (ROUND_ARMS if a.cand_run else ()) + (("S",) if a.shuf_run else ()))
     a.arms = [x.strip() for x in a.arms.split(",") if x.strip()]
     bad = [x for x in a.arms if x not in ARMS]
     if bad or "J40" not in a.arms:
         ap.error(f"--arms: unknown {bad}" if bad else "--arms must include J40")
     if "Fm" in a.arms and "F" not in a.arms:
         ap.error("--arms: Fm needs F")
+    if set(a.arms) & set(ROUND_ARMS) and not a.cand_run:
+        ap.error("--arms: N and Nq need --cand-run")
+    if "S" in a.arms and not a.shuf_run:
+        ap.error("--arms: S needs --shuf-run")
+    if "S" in a.arms and "B" not in a.arms:
+        ap.error("--arms: S needs B")
+    if set(a.arms) & set(ROUND_ARMS) and not {"F", "B"} <= set(a.arms):
+        ap.error("--arms: N and Nq need F and B (G2, G3)")
+    if "Nq" in a.arms and "N" not in a.arms:
+        ap.error("--arms: Nq needs N")
     a.l6_cache_dir = a.l6_cache_dir or a.work / "rerank_cache_gm700_rust"
     a.qat_cache_dir = a.qat_cache_dir or a.work / "rerank_cache_gm741_qat"
     a.base_cre_cache_dir = a.base_cre_cache_dir or a.work / "rerank_cache_gm761"
+    a.cand_l6_cache_dir = a.cand_l6_cache_dir or a.work / "rerank_cache_gm761r2_l6"
+    a.cand_qat_cache_dir = a.cand_qat_cache_dir or a.work / "rerank_cache_gm761r2_qat"
+    a.shuf_l6_cache_dir = a.shuf_l6_cache_dir or a.work / "rerank_cache_gm761r2_shuf_l6"
     return a
 
 
@@ -652,6 +740,7 @@ def stop(res, out_dir, msg):
 
 def main(argv=None):
     a = parse_args(argv)
+    RUNS["cand"], RUNS["shuf"] = a.cand_run, a.shuf_run
     a.out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     res = {"seed": a.seed, "resamples": a.resamples, "arms": a.arms, "loadavg_start": os.getloadavg(),
@@ -666,6 +755,11 @@ def main(argv=None):
     cache = {"l6": a.l6_cache_dir, "qat": a.qat_cache_dir}
     if "B" in a.arms and not a.base_cre_cache_dir.is_dir():
         stop(res, a.out_dir, f"arm B needs base CRE's l6 cache: {a.base_cre_cache_dir} is not a directory")
+    run_cache = {("cand", "l6"): a.cand_l6_cache_dir, ("cand", "qat"): a.cand_qat_cache_dir,
+                 ("shuf", "l6"): a.shuf_l6_cache_dir, ("base", "l6"): a.base_cre_cache_dir}
+    for (r_, c_), d_ in run_cache.items():
+        if any(ARMS[n]["run"] == r_ and ARMS[n]["ce"] == c_ for n in a.arms) and not d_.is_dir():
+            stop(res, a.out_dir, f"arms of run {r_}/{c_} need the cache {d_}, which is not a directory")
 
     arms, d2 = {}, {}
     groups = {}
@@ -674,7 +768,7 @@ def main(argv=None):
         groups.setdefault((sp["run"], sp["ce"]), []).append(name)
     for (run, ce), names in groups.items():
         t = time.monotonic()
-        cs, sc, flags, meta = setup(a.work, run, ce, a.base_cre_cache_dir if run == "base" else cache[ce])
+        cs, sc, flags, meta = setup(a.work, run, ce, run_cache.get((run, ce), cache[ce]))
         for name in names:
             sp = ARMS[name]
             if name == "Fm":
@@ -735,22 +829,23 @@ def main(argv=None):
     if not ctl["D5"]["ok"]:
         stop(res, a.out_dir, "D5: J40 refit against itself changes name misled")
     d6 = {}
-    for x, y in (("F", "J40"), ("B", "F"), ("Fq", "F")):
+    d6_pairs = (("F", "J40"), ("B", "F"), ("Fq", "F"), ("N", "F"), ("Nq", "N"))
+    for x, y in d6_pairs:
         if x in arms and y in arms:
             d6[f"{x} vs {y}"] = top_differ(arms[x], arms[y])
     ctl["D6"] = dict(ok=all(v > 0 for v in d6.values()), shown_top_differs=d6,
-                     skipped=[f"{x} vs {y}" for x, y in (("F", "J40"), ("B", "F"), ("Fq", "F")) if f"{x} vs {y}" not in d6])
+                     skipped=[f"{x} vs {y}" for x, y in d6_pairs if f"{x} vs {y}" not in d6])
     if not ctl["D6"]["ok"]:
         stop(res, a.out_dir, "D6: two arms show the same top on every FIT query")
 
     # sweep and refit (points), out-of-fold arms
     res["sweep"], res["refit"], paired_arms = {}, {}, {}
     for name, arm in arms.items():
-        if name == "J40":
+        if name in ("J40", "S"):
             continue
         pp = Paired(j40, arm)
         res["sweep"][name] = sweep(pp, arm.floors)
-        if name in ("F", "Fq", "B"):
+        if name in REFIT_ARMS:
             try:
                 full = refit(pp, arm.floors)
                 oarm, fits, _ = oof(pp, arm.floors, a.seed)
@@ -766,15 +861,19 @@ def main(argv=None):
     gm452_check = []
     res["levels"] = {n: levels(x) for n, x in arms.items()}
     res["pairs_vs_J40"] = {}
-    order = [n for n in ("J20", "F", "Fq", "B", "Fm") if n in paired_arms] + \
+    order = [n for n in ("J20", "F", "Fq", "B", "Fm", "N", "Nq") if n in paired_arms] + \
         [n for n in paired_arms if n.endswith("-oof") or n.endswith("-insample")]
     for n in order:
         res["pairs_vs_J40"][n] = pair(j40, paired_arms[n], a.resamples, a.seed, gm452_check)
     if "B" in arms and "F" in arms:
         res["pairs_B_vs_F"] = pair(arms["F"], arms["B"], a.resamples, a.seed, gm452_check)
+    if "N" in arms and "F" in arms:
+        res["pairs_N_vs_F"] = pair(arms["F"], arms["N"], a.resamples, a.seed, gm452_check)
+    if "S" in arms and "B" in arms:
+        res["pairs_S_vs_B"] = pair(arms["B"], arms["S"], a.resamples, a.seed, gm452_check)
     res["timing_s"]["bootstrap"] = round(time.monotonic() - t0, 1)
-    d3 = max(v["d3_max_abs_diff"] for p in list(res["pairs_vs_J40"].values()) + [res.get("pairs_B_vs_F", {})]
-             for v in p.values())
+    extra = [res[k] for k in ("pairs_B_vs_F", "pairs_N_vs_F", "pairs_S_vs_B") if k in res]
+    d3 = max(v["d3_max_abs_diff"] for p in list(res["pairs_vs_J40"].values()) + extra for v in p.values())
     ctl["D3"] = dict(ok=bool(d3 <= D3_TOL), max_abs_diff=d3)
     ctl["gm452_run_agrees"] = dict(ok=bool(not gm452_check or max(gm452_check) <= 1e-12),
                                    max_abs_diff=max(gm452_check) if gm452_check else None, cells=len(gm452_check))
@@ -794,8 +893,21 @@ def main(argv=None):
     (a.out_dir / "diag.md").write_text(markdown(json.loads(json.dumps(res, default=jdefault))))
     if "F" in res["refit"]:
         (a.out_dir / "floors_refit.json").write_text(json.dumps(res["refit"]["F"]["floors"], indent=1) + "\n")
+    for n in ROUND_ARMS:
+        if n in res["refit"]:
+            (a.out_dir / f"floors_refit_{n}.json").write_text(json.dumps(res["refit"][n]["floors"], indent=1) + "\n")
+            (a.out_dir / f"beta_{n}.json").write_text(json.dumps(
+                dict(beta=arms[n].beta, tuned=arms[n].meta.get("beta_tuned")), indent=1, default=jdefault) + "\n")
+    code = 0
+    if "N" in arms:
+        rg = round_gates(res)
+        (a.out_dir / "round_gate.json").write_text(json.dumps(rg, indent=1, default=jdefault) + "\n")
+        code = rg["exit"]
     print(json.dumps({"controls": {k: v.get("ok") for k, v in ctl.items()}, "decision": res["decision"].get("branch"),
-                      "timing_s": res["timing_s"]}, default=jdefault))
+                      "timing_s": res["timing_s"],
+                      "round_gate": rg["verdict"] if "N" in arms else None}, default=jdefault))
+    if code:
+        sys.exit(code)
 
 
 if __name__ == "__main__":
