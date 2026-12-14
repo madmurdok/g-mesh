@@ -40,20 +40,20 @@ root `*.safetensors` siblings), `https://huggingface.co/<id>/resolve/main/config
 `.../1_Pooling/config.json`, `.../config_sentence_transformers.json` and
 `README.md`. Raw responses: `<scratchpad>/gm763/hf/`.
 
-| | Qwen3-Embedding-0.6B | nomic-embed-code |
-|---|---|---|
-| URL | https://huggingface.co/Qwen/Qwen3-Embedding-0.6B | https://huggingface.co/nomic-ai/nomic-embed-code |
-| revision (API `sha`) | `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` | `11114029805cee545ef111d5144b623787462a52` |
-| licence (exact string) | `apache-2.0` | `apache-2.0` |
-| parameters | 595,776,512 (BF16) | 7,070,619,136 (F32) |
-| weights on disk | 1,191,586,416 B (bf16 safetensors); repo 1,207,489,041 B | 28,282,512,976 B (fp32 safetensors); repo 28,298,426,837 B |
-| architecture | `Qwen3ForCausalLM`, 28 layers, hidden 1024 | `Qwen2Model`, 28 layers, hidden 3584; base `Qwen/Qwen2.5-Coder-7B-Instruct` |
-| embedding dim | 1024 (MRL, 32-1024 per card) | 3584 |
-| max sequence | card "32K"; config `max_position_embeddings` 32768 | config `max_position_embeddings` 32768 (card states none) |
-| pooling | last token (`pooling_mode_lasttoken: true`), card loads the tokenizer with `padding_side='left'` | last token (`pooling_mode_lasttoken: true`) |
-| query prompt | card default `"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"`; card recommends task-tailored instructions; documents get none | `"Represent this query for searching relevant code: "` (same as CRE); documents get none |
-| software | card: `transformers>=4.51.0` | config written with transformers 4.45.2 |
-| card reference output | `[[0.7646, 0.1414], [0.1355, 0.6000]]` for its 2x2 example (control C0) | none printed |
+| | Qwen3-Embedding-0.6B | nomic-embed-code | Qwen3-Embedding-4B (arm T-q4, owner Q2) |
+|---|---|---|---|
+| URL | https://huggingface.co/Qwen/Qwen3-Embedding-0.6B | https://huggingface.co/nomic-ai/nomic-embed-code | https://huggingface.co/Qwen/Qwen3-Embedding-4B |
+| revision (API `sha`) | `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` | `11114029805cee545ef111d5144b623787462a52` | `5cf2132abc99cad020ac570b19d031efec650f2b` |
+| licence (exact string) | `apache-2.0` | `apache-2.0` | `apache-2.0` |
+| parameters | 595,776,512 (BF16) | 7,070,619,136 (F32) | 4,021,774,336 (BF16) |
+| weights on disk | 1,191,586,416 B (bf16 safetensors); repo 1,207,489,041 B | 28,282,512,976 B (fp32 safetensors); repo 28,298,426,837 B | 8,043,592,088 B (2 bf16 safetensors shards) |
+| architecture | `Qwen3ForCausalLM`, 28 layers, hidden 1024 | `Qwen2Model`, 28 layers, hidden 3584; base `Qwen/Qwen2.5-Coder-7B-Instruct` | `Qwen3ForCausalLM`, 36 layers, hidden 2560 |
+| embedding dim | 1024 (MRL, 32-1024 per card) | 3584 | 2560 (MRL, 32-2560 per card; `1_Pooling` `word_embedding_dimension` 2560) |
+| max sequence | card "32K"; config `max_position_embeddings` 32768 | config `max_position_embeddings` 32768 (card states none) | card "32k"; config `max_position_embeddings` 40960 |
+| pooling | last token (`pooling_mode_lasttoken: true`), card loads the tokenizer with `padding_side='left'` | last token (`pooling_mode_lasttoken: true`) | last token (`pooling_mode_lasttoken: true`), same card code as 0.6B |
+| query prompt | card default `"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"`; card recommends task-tailored instructions; documents get none | `"Represent this query for searching relevant code: "` (same as CRE); documents get none | card default as 0.6B; arm T-q4 uses T-q06's code-task prompt |
+| software | card: `transformers>=4.51.0` | config written with transformers 4.45.2 | card: `transformers>=4.51.0`; config written with 4.51.2 |
+| card reference output | `[[0.7646, 0.1414], [0.1355, 0.6000]]` for its 2x2 example (control C0) | none printed | `[[0.7534, 0.1147], [0.0320, 0.6258]]` (transformers example; C0) |
 
 Considered and not taken:
 
@@ -62,7 +62,6 @@ Considered and not taken:
 | `jinaai/jina-code-embeddings-0.5b` / `-1.5b` | `cc-by-nc-4.0` | non-commercial; outputs feed a shipped student |
 | `Salesforce/SFR-Embedding-Code-400M_R` | `cc-by-nc-4.0` | same |
 | `codesage/codesage-large-v2` | `apache-2.0` | nomic's card lists it below CodeRankEmbed-137M on CodeSearchNet in every language (e.g. Python 74.2 vs 78.4) |
-| `Qwen/Qwen3-Embedding-4B` | `apache-2.0`, 4,021,774,336 params, 8,043,592,088 B bf16 | optional arm, GPU only (Q2) |
 
 A prior worth stating: nomic's own card puts nomic-embed-code only a few
 points above CodeRankEmbed-137M on CodeSearchNet (Python 81.7 vs 78.4, Go 93.8
