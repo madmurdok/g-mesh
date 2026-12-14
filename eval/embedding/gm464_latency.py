@@ -412,6 +412,7 @@ def main_run():
         (OUT / "arms.jsonl").open("a").write(json.dumps(rec) + "\n")
     write_summary(recs)
     progress("done", len(arms), len(arms))
+    return sum("error" in r for r in recs)
 
 
 def write_summary(recs):
@@ -458,6 +459,6 @@ if __name__ == "__main__":
                 a = a[2:]
             else:
                 sys.exit(__doc__)
-        main_run()
+        sys.exit(1 if main_run() else 0)  # every arm's record is written before a failing exit
     else:
         sys.exit(__doc__)
