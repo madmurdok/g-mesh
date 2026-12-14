@@ -59,7 +59,8 @@ done
 GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
 GMESH_DATA="${GMESH_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
 GM703_DATA="${GM703_DATA:-$GMESH_DATA/gm703}"
-EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-eval-data/v2}"
+EVAL_DATA="${EVAL_DATA:-${GMESH_EVAL_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-eval-data}/v2}"  # default as in eval/gmesh_data.py
+EVAL_DATA="${EVAL_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
 PY="${PY:-$GM703_DATA/venv/bin/python}"
 BIN="${GMESH_BIN:-$REPO/target/release/g-mesh}"
 OUT="${OUT:-$GM703_DATA/measure}"
