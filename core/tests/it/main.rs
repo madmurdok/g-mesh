@@ -42,6 +42,7 @@ mod daemon_start_clears_dead_state;
 mod default_export_linking;
 mod dynamic_import_resolution;
 mod edit_timing_lines;
+mod embed_model_selection;
 mod embedding_generation_pipeline;
 mod embedding_peak_memory;
 mod files_created_python;

@@ -22,6 +22,9 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
+
 REPO = "nomic-ai/CodeRankEmbed"
 REVISION = "3c4b60807d71f79b43f3c4363786d9493691f8b1"
 # The repository's own code, run with trust_remote_code (design note, section 2).
@@ -42,7 +45,7 @@ HIDDEN = 768
 QUANTIZE_ARGS = {"weight_type": "QInt8", "per_channel": True, "reduce_range": True}
 # ORT's zero point for symmetric QUInt8 weights (WeightSymmetric), every channel.
 U8_ZERO_POINT = 128
-DEFAULT_OUT = Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm703/models"
+DEFAULT_OUT = gmesh_data.subdir("gm703", "GM703_DATA") / "models"
 
 
 def sha256(path):

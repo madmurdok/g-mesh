@@ -9,10 +9,12 @@ Run: python -m unittest discover -s eval/training/gm730 -p 'test_gm730_checks.py
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -178,6 +180,49 @@ class FamilyPricing(BudgetCase):
         self.assertIn("no planning price for GPU family g7", problems[0])
         problems, info = B.check(j, self.runs, 1.0, self.CFGF)
         self.assertEqual(problems, [])
+
+
+class RunsDir(BudgetCase):
+    """The default runs dir is config.toml's `$GMESH_DATA/gpu-runs`; a missing one is refused."""
+
+    def setUp(self):
+        super().setUp()
+        self.data = self.root / "data"
+        self.runs = self.data / "gpu-runs"
+        self.runs.mkdir(parents=True)
+        env = mock.patch.dict(os.environ, {"GMESH_DATA": str(self.data)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def main_default_runs(self, job):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = B.main(["check", "--job", str(job), "--usd-per-hour", str(RATE)])
+        return code, out.getvalue()
+
+    def test_the_default_runs_dir_under_the_data_root_is_read(self):
+        self.spend("gm730-rr-teacher-1", 1.0)
+        code, out = self.main_default_runs(self.job("gm730-rr-grid"))
+        self.assertEqual(code, 0, out)
+
+    def test_spend_in_the_default_runs_dir_is_counted(self):
+        self.spend("gm730-rr-teacher-1", B.ROUTE_CAP["rr"])
+        code, out = self.main_default_runs(self.job("gm730-rr-grid"))
+        self.assertEqual(code, B.REFUSED, out)
+        self.assertTrue(any(line.startswith("REFUSED: route rr") for line in out.splitlines()), out)
+
+    def test_a_missing_runs_dir_is_refused_not_counted_as_nothing_spent(self):
+        missing = self.root / "no-runs"
+        problems, info = B.check(self.job("gm730-rr-grid"), missing, RATE, CFG)
+        self.assertIsNone(info)
+        self.assertEqual(len(problems), 1)
+        self.assertIn(str(missing), problems[0])
+        self.assertEqual(self.main(self.job("gm730-rr-grid"))[0], 0)
+        want = str(self.runs.resolve())
+        self.runs.rmdir()
+        code, out = self.main_default_runs(self.job("gm730-rr-grid"))
+        self.assertEqual(code, B.REFUSED, out)
+        self.assertIn(f"{want}: no pulled-runs directory", out)
 
 
 def run_main(argv):

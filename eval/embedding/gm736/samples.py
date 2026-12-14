@@ -17,13 +17,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "gm703"))
+sys.path.append(str(HERE.parents[1]))
 
 import export_coderankembed as E  # noqa: E402
 import parity as P  # noqa: E402
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
 REPO = HERE.parents[2]
 CORPORA_TOML = REPO / "eval" / "training" / "corpora.toml"
-GM456 = Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm456"
+GM456 = gmesh_data.root() / "gm456"
 TOKENIZER = E.DEFAULT_OUT / "coderankembed-fp32" / "tokenizer.json"
 SEED = 736
 CALIB = HERE / "calib_sample.jsonl"
