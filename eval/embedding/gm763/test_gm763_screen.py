@@ -585,3 +585,75 @@ def test_encode_runs_through_when_the_projection_is_within_the_limit(tmp_path, m
     work, eval_dir, _ = make_world(tmp_path, monkeypatch, TWO_CORPORA, {"ca": 6, "cb": 6})
     prep = run_prep(tmp_path, work, eval_dir)
     assert S.encode_main(encode_args(prep, tmp_path / "enc", max_rows=1, eta_limit_minutes=10**6)) == 0
+
+
+# --- C4 rule in score_main ----------------------------------------------------------
+N_C4_NODES = 14
+
+
+def _arm_dir(tmp, arm, fit_ids, node_ids, hits):
+    """Encoded dir whose FIT query i ranks its expected node (node 0) first when hits[i],
+    else last (rank 14, outside the top 10)."""
+    d = Path(tmp) / f"enc-{arm}"
+    (d / "ca").mkdir(parents=True)
+    (d / "encode.json").write_text(json.dumps({
+        "config": {"arm": arm, "repo": "r", "revision": "v", "prompt": "p", "dtype": "float32",
+                   "wordsShuffled": False, "maxTokens": 1},
+        "dimension": N_C4_NODES, "c0": {"applies": False}}))
+    nv = np.eye(N_C4_NODES)
+    qv = np.zeros((len(fit_ids), N_C4_NODES))
+    for i, hit in enumerate(hits):
+        if hit:
+            qv[i, 0] = 1.0
+        else:
+            qv[i, N_C4_NODES - 1], qv[i, 0] = 1.0, -0.1
+    S.write_vectors(d / "ca" / "vectors.bin", nv)
+    S.write_vectors(d / "ca" / "query_vectors.bin", qv)
+    (d / "ca" / "node_ids.txt").write_text("".join(i + "\n" for i in node_ids))
+    (d / "ca" / "query_ids.txt").write_text("".join(i + "\n" for i in fit_ids))
+    return d
+
+
+def _c4_run(tmp_path, monkeypatch, base_hit, x_hit, random_hit, arms=("T-q06", "T-x-ws")):
+    work, eval_dir, info = make_world(tmp_path, monkeypatch, ["ca"], {"ca": N_C4_NODES})
+    prep = run_prep(tmp_path, work, eval_dir)
+    fit, ids = info["ca"]["fit"], info["ca"]["ids"]
+    monkeypatch.setattr(S, "c1", lambda *a: {"pass": True, "top10Unexcused": 0, "top10Swaps": 0,
+                                               "expectedRankDiffs": 0, "ours": {"nl": "", "name": ""}})
+    monkeypatch.setattr(S, "summary_line", lambda *a: "")
+    monkeypatch.setattr(S, "summary_text", lambda r: "")
+    monkeypatch.setattr(S, "go_rule", lambda d: {"clauses": {}, "outcome": "no-go"})  # no name queries here
+    labels, node_lang = S.load_labels(prep)
+
+    def stored(work_, arm, labels_, node_lang_):
+        return {q: {"id": q, "corpus": "ca", "language": labels_[q]["language"], "positive": True,
+                    "mechanical": False, "held_out": False, "rank": 1 if (arm != "random" or random_hit) else None,
+                    "top": 0.5, "top_language": "go"} for q in labels_}
+
+    monkeypatch.setattr(S, "stored_outcomes", stored)
+    hits = {"T-q06": base_hit, "T-x-ws": x_hit}
+    encs = [_arm_dir(tmp_path, a, fit, ids, [hits[a]] * len(fit)) for a in arms]
+    S.score_main(_score_args(prep, eval_dir, work, tmp_path, encs))
+    return json.loads((tmp_path / "score" / "report.json").read_text())["validity"]["C4"]
+
+
+def test_c4_passes_when_the_broken_arm_drops_more_than_c4_drop_and_random_is_low(tmp_path, monkeypatch):
+    c4 = _c4_run(tmp_path, monkeypatch, base_hit=True, x_hit=False, random_hit=False)
+    assert c4["xR10"] == 0.0 and c4["baseR10"] == 1.0 and c4["randomR10"] <= S.RANDOM_MAX
+    assert c4["base"] == "T-q06" and c4["pass"] is True
+
+
+def test_c4_fails_when_the_drop_is_too_small(tmp_path, monkeypatch):
+    c4 = _c4_run(tmp_path, monkeypatch, base_hit=True, x_hit=True, random_hit=False)
+    assert c4["baseR10"] - c4["xR10"] < S.C4_DROP and c4["pass"] is False
+
+
+def test_c4_fails_when_random_is_above_random_max(tmp_path, monkeypatch):
+    c4 = _c4_run(tmp_path, monkeypatch, base_hit=True, x_hit=False, random_hit=True)
+    assert c4["randomR10"] > S.RANDOM_MAX and c4["pass"] is False
+
+
+def test_score_stops_when_the_control_arm_is_scored_without_its_base(tmp_path, monkeypatch, capsys):
+    with pytest.raises(S.Stop):
+        _c4_run(tmp_path, monkeypatch, True, False, False, arms=("T-x-ws",))
+    assert "T-q06" in capsys.readouterr().err
