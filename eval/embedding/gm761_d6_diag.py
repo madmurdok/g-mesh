@@ -173,7 +173,8 @@ def load_arm(name, cs, sc, flags, beta, floors, meta):
                          hit10=o["rank"] is not None and o["rank"] <= 10, rr=R.rr(o),
                          cos1=float(o["top"]), clang=o["top_language"], emb1=bool(r["cos_right"]),
                          win30=any(nid in exp for nid, _ in c.lists[B.ST][o["id"]][:S.K]), top=tops[k]))
-    arm = Arm(name, recs, floors, beta, dict(meta, dropped=dropped, prose_vs_mechanical_disagree=len(disagree)))
+    fit_disagree = sum(1 for q in disagree if not G.name_held_out(q))
+    arm = Arm(name, recs, floors, beta, dict(meta, dropped=dropped, prose_vs_mechanical_disagree_fit=fit_disagree))
     pq = LV.per_query_rows({"F4": (f4, floors)})
     fit_only(pq)
     below = arm.below()
@@ -428,6 +429,8 @@ def refit(pp, floors, mask=None):
             m = misled_of(pp.cand, pp.ci, pp.cand.below(dict(floors, **{L: f}))[pp.ci], mk)
             if m <= target + EPS:
                 best = f
+        if best is None:
+            raise ControlFailed(f"rule 3.5: no floor in the grid reaches J40's name misled for {L}")
         out[L] = best
     return out
 
@@ -489,7 +492,20 @@ def d7_shuffle(arm, resamples, seed):
     p = cell_stats(sh, idx, sh.below(), one)["auc_pos"][0]
     W = draw_weights(sizes, np.random.default_rng(seed), max(resamples, 200))
     c = ci(p, cell_stats(sh, idx, sh.below(), W)["auc_pos"])
-    return dict(c, ok=bool(c["lo"] <= 0.5 <= c["hi"]))
+    # Under exchangeable labels E[AUC] = 0.5; the mean of 200 permutations must sit within 4 SE of it.
+    perm = []
+    for _ in range(200):
+        lab2 = arm.rank1.copy()
+        lab2[pos] = arm.rank1[pos][rng.permutation(len(pos))]
+        sh.rank1 = lab2
+        perm.append(cell_stats(sh, idx, sh.below(), one)["auc_pos"][0])
+    sh.rank1 = lab
+    perm = np.array(perm)
+    se = perm.std(ddof=1) / np.sqrt(len(perm))
+    ci_ok = bool(c["lo"] <= 0.5 <= c["hi"])
+    mean_ok = bool(abs(perm.mean() - 0.5) <= 4 * se)
+    return dict(c, perm_mean=float(perm.mean()), perm_se=float(se), ci_ok=ci_ok, mean_ok=mean_ok,
+                ok=ci_ok and mean_ok)
 
 
 def top_differ(a, b):
@@ -710,7 +726,10 @@ def main(argv=None):
         ctl["D4"] = dict(ok=None, skipped="arm F not run")
     j40 = arms["J40"]
     pp_self = Paired(j40, j40)
-    self_fl = refit(pp_self, j40.floors)
+    try:
+        self_fl = refit(pp_self, j40.floors)
+    except ControlFailed as e:
+        stop(res, a.out_dir, f"D5: {e}")
     d5 = pp_self.deltas(j40.below(self_fl)[pp_self.ci])
     ctl["D5"] = dict(ok=all(d5[f"R5/{l}"] == 0 for l in LANGS), refit=self_fl, dR5={l: d5[f"R5/{l}"] for l in LANGS})
     if not ctl["D5"]["ok"]:
@@ -732,8 +751,11 @@ def main(argv=None):
         pp = Paired(j40, arm)
         res["sweep"][name] = sweep(pp, arm.floors)
         if name in ("F", "Fq", "B"):
-            full = refit(pp, arm.floors)
-            oarm, fits, _ = oof(pp, arm.floors, a.seed)
+            try:
+                full = refit(pp, arm.floors)
+                oarm, fits, _ = oof(pp, arm.floors, a.seed)
+            except ControlFailed as e:
+                stop(res, a.out_dir, f"{name}: {e}")
             res["refit"][name] = dict(floors=full, fold_floors=fits)
             paired_arms[f"{name}-oof"] = oarm
             paired_arms[f"{name}-refit-insample"] = arm.view(f"{name}-refit", floors=full)
