@@ -1,0 +1,9 @@
+# GM-763 teacher screen (screen.py). transformers >= 4.51.0 for Qwen3 (the
+# Qwen3-Embedding cards); 4.57.6 is the newest 4.x and accepts torch >= 2.2,
+# so torch 2.2.2 (the last x86_64 macOS wheel) serves the laptop and the GPU.
+# Locks: requirements.txt (macOS x86_64), requirements-linux-cu121.txt (GPU).
+torch==2.2.2
+numpy==1.26.4
+transformers==4.57.6
+accelerate==1.15.0
+huggingface-hub
