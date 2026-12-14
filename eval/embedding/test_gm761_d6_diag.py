@@ -199,3 +199,29 @@ def test_cre_floors_parsed_from_source(tmp_path):
     p.write_text("const CRE_FLOORS: Floors = Floors { go: 0.38, python: 0.50, rust: 0.44, typescript: 0.48,"
                  " default: 0.40 };\nconst OTHER: Floors = Floors { go: 0.9 };")
     assert D.cre_floors(p) == ({"go": 0.38, "python": 0.50, "rust": 0.44, "typescript": 0.48}, 0.40)
+
+
+def test_oof_fit_of_each_fold_excludes_that_fold():
+    pp = fold_pp()
+    _, fits, fold = D.oof(pp, ALL_FLOORS)
+    for f in range(5):
+        assert fits[f] == D.refit(pp, ALL_FLOORS, fold != f)
+    full = D.refit(pp, ALL_FLOORS)
+    assert any(fit != full for fit in fits)
+
+
+def test_d7_reports_not_ok_when_the_labels_are_not_shuffled(monkeypatch):
+    class Identity:
+        def __init__(self, g):
+            self.g = g
+
+        def permutation(self, n):
+            return np.arange(n)
+
+        def __getattr__(self, k):
+            return getattr(self.g, k)
+
+    real = np.random.default_rng
+    monkeypatch.setattr(D.np.random, "default_rng", lambda s: Identity(real(s)))
+    r = D.d7_shuffle(d7_toy(True), 200, D.SEED)
+    assert r["point"] > 0.95 and not r["ci_ok"] and not r["ok"]
