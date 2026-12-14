@@ -679,7 +679,9 @@ def main():
                     help="floors of the arm: flat {lang: floor} JSON or a report_*.json (needs --floors-arm); "
                          "default today's similarity.rs floors")
     ap.add_argument("--floors-arm", help="arm key in the --floors-json report (gm697_floor_refit --report-arm)")
-    ap.add_argument("--beta", type=float, help=f"blend beta (default {S.BETA:g})")
+    ap.add_argument("--beta", type=float,
+                    help=f"blend beta (default {S.BETA:g}, the GM-699 setup; the shipped jina l6 beta is "
+                         f"{R.SHIPPED_CE['l6']['betas']['jina']:g})")
     ap.add_argument("--tune-beta-on-fit", action="store_true",
                     help="pick beta on the FIT half only (gm463_bakeoff.tune_beta), print it; excludes --beta")
     ap.add_argument("--ce", choices=sorted(R.SHIPPED_CE), default=R.DEFAULT_CE,
@@ -691,7 +693,7 @@ def main():
 
     if a.tune_beta_on_fit and a.beta is not None:
         sys.exit("STOP: --beta and --tune-beta-on-fit are exclusive")
-    if R.SHIPPED_CE[a.ce]["beta"] is None and a.beta is None and not a.tune_beta_on_fit:
+    if R.SHIPPED_CE[a.ce]["betas"]["jina"] is None and a.beta is None and not a.tune_beta_on_fit:
         sys.exit(f"STOP: --ce {a.ce} has no fitted beta; give --beta or --tune-beta-on-fit")
     cs, sc, flags, sha = G.setup(a.work, a.cache_dir, a.st_runs, a.ce)
     floors = load_floors(a.floors_json, a.floors_arm) if a.floors_json else SFR.structured_floors()

@@ -82,7 +82,13 @@ fn add_embedded_node(conn: &Connection, id: &str, seed: usize) {
         rusqlite::params![id],
     )
     .unwrap();
-    insert(conn, id, &opposed_vector(seed), "v1").unwrap();
+    insert(
+        conn,
+        id,
+        &opposed_vector(seed),
+        &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+    )
+    .unwrap();
 }
 
 /// A server over `vectors` stored vectors, in [`Phase::Embedding`] with

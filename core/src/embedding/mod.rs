@@ -27,9 +27,11 @@ pub mod settings;
 #[cfg(test)]
 mod swap_text_tests;
 pub(crate) mod text;
+pub mod variant;
 
 pub use model::{
     cosine_similarity, default_model_dir_from, EmbeddingModel, DEFAULT_MODEL_NAME, EMBEDDING_DIM,
 };
 pub use pipeline::{CacheSettings, EmbedStats, EmbeddingPipeline, EmbeddingSettings, ModelSettings};
 pub use rerank::{rerank_model_dir_from, RerankSettings, RerankVariant, Reranker};
+pub use variant::EmbedVariant;

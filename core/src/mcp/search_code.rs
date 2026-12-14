@@ -252,7 +252,8 @@ fn split_partial_cursor(cursor: &str) -> Option<(u64, &str)> {
     Some((stored.parse().ok()?, inner))
 }
 
-/// Ranks every embedded node against `query` and paginates the result.
+/// Ranks every node embedded under `version` against `query` and
+/// paginates the result.
 /// Split out from `handle` so tests can drive it with a small `page_size`
 /// without needing a page-size field on the public tool parameters - and,
 /// since the resolution ladder's semantic rung was added, so that rung asks
@@ -261,10 +262,11 @@ fn split_partial_cursor(cursor: &str) -> Option<(u64, &str)> {
 pub(super) fn search(
     conn: &Connection,
     query: &[f32],
+    version: &str,
     page_size: usize,
     cursor: Option<&str>,
 ) -> anyhow::Result<pagination::Page<SearchResult>> {
-    let page = search::by_vector(conn, &vectors::pack(query), page_size, cursor)?;
+    let page = search::by_vector(conn, &vectors::pack(query), version, page_size, cursor)?;
     Ok(pagination::Page {
         results: page.results.into_iter().map(SearchResult::from).collect(),
         has_more: page.has_more,
@@ -280,9 +282,10 @@ pub(super) fn search(
 pub(crate) fn top_k_for_eval(
     conn: &Connection,
     query: &[f32],
+    version: &str,
     k: usize,
 ) -> anyhow::Result<Vec<(String, f64)>> {
-    let page = search(conn, query, k, None)?;
+    let page = search(conn, query, version, k, None)?;
     Ok(page.results.into_iter().map(|row| (row.symbol_id, row.score)).collect())
 }
 
@@ -329,7 +332,7 @@ pub(super) fn handle(
     let conn = store.read();
     let partial_cursor_in = params.cursor.as_deref().and_then(split_partial_cursor);
     let stored = if coverage.is_some() || partial_cursor_in.is_some() {
-        vectors::count_embedded_nodes(&conn)
+        vectors::count_embedded_nodes(&conn, embedding.embedding_version())
             .map_err(|e| internal_error("failed to count stored vectors", e))?
     } else {
         0
@@ -363,19 +366,23 @@ pub(super) fn handle(
             page_size,
             project_root,
         ),
-        (None, Some(rerank_cursor)) => continue_rerank(&conn, &query_vector, page_size, rerank_cursor),
-        (None, None) => search(&conn, &query_vector, page_size, cursor).map(Ranked::plain),
+        (None, Some(rerank_cursor)) => {
+            continue_rerank(&conn, &query_vector, embedding.embedding_version(), page_size, rerank_cursor)
+        }
+        (None, None) => {
+            search(&conn, &query_vector, embedding.embedding_version(), page_size, cursor).map(Ranked::plain)
+        }
     }
     .map_err(|e| internal_error("failed to search code", e))?;
     let Ranked { page, judged } = ranked;
     let judged = judged.as_deref().unwrap_or(&page.results);
 
     let no_match = match coverage {
-        None => similarity::verdict(shapes, &params.query, cursor, judged),
-        Some(_) => similarity::partial_verdict(shapes, &params.query, cursor, judged),
+        None => similarity::verdict(embedding.variant(), shapes, &params.query, cursor, judged),
+        Some(_) => similarity::partial_verdict(embedding.variant(), shapes, &params.query, cursor, judged),
     };
     let low_similarity = match coverage {
-        None => similarity::low_similarity(shapes, &params.query, cursor, judged),
+        None => similarity::low_similarity(embedding.variant(), shapes, &params.query, cursor, judged),
         Some(_) => None,
     };
     let next_cursor = match coverage {
@@ -487,16 +494,17 @@ fn first_page_reranked(
     page_size: usize,
     project_root: Option<&Path>,
 ) -> anyhow::Result<Ranked> {
-    let mut window = search(conn, query_vector, page_size.max(rerank::WINDOW), None)?;
+    let version = embedding.embedding_version();
+    let mut window = search(conn, query_vector, version, page_size.max(rerank::WINDOW), None)?;
     let reranked = window.results.len().min(rerank::WINDOW);
     if reranked < 2 || rerank::confident(query, &window.results[0].qualified_name) {
-        return search(conn, query_vector, page_size, None).map(Ranked::plain);
+        return search(conn, query_vector, version, page_size, None).map(Ranked::plain);
     }
     let texts =
         window_texts(conn, &window.results[..reranked], project_root, &|text| scorer.count_tokens(text))?;
     let cosines: Vec<f64> = window.results[..reranked].iter().map(|row| row.score).collect();
     let Some(order) = embedding.reranker().order(scorer, query, &texts, &cosines) else {
-        return search(conn, query_vector, page_size, None).map(Ranked::plain);
+        return search(conn, query_vector, version, page_size, None).map(Ranked::plain);
     };
 
     let judged = window.results[..page_size.min(window.results.len())].to_vec();
@@ -571,11 +579,12 @@ fn ce_node(columns: &NodeTextColumns) -> CeNode<'_> {
 fn continue_rerank(
     conn: &Connection,
     query_vector: &[f32],
+    version: &str,
     page_size: usize,
     payload: &str,
 ) -> anyhow::Result<Ranked> {
     let RerankCursor { rest, after } = decode_rerank_cursor(payload)?;
-    let mut results = rows_by_id(conn, query_vector, &rest)?;
+    let mut results = rows_by_id(conn, query_vector, version, &rest)?;
     if results.len() > page_size {
         let remaining = results.split_off(page_size).into_iter().map(|row| row.symbol_id).collect();
         let next = rerank_cursor(&RerankCursor { rest: remaining, after });
@@ -592,7 +601,7 @@ fn continue_rerank(
             pagination::Page { results, has_more: true, next_cursor: Some(after), all_unresolved: false }
         }
         Some(after) => {
-            let tail = search(conn, query_vector, page_size - results.len(), Some(&after))?;
+            let tail = search(conn, query_vector, version, page_size - results.len(), Some(&after))?;
             results.extend(tail.results);
             pagination::Page { results, ..tail }
         }
@@ -600,10 +609,15 @@ fn continue_rerank(
     Ok(Ranked::plain(page))
 }
 
-/// The rows for `ids` that still have a vector, in `ids`' order, scored as
-/// [`search`] scores them.
-fn rows_by_id(conn: &Connection, query_vector: &[f32], ids: &[String]) -> anyhow::Result<Vec<SearchResult>> {
-    let hits = search::hits_by_id(conn, &vectors::pack(query_vector), ids)?;
+/// The rows for `ids` that still have a vector under `version`, in `ids`'
+/// order, scored as [`search`] scores them.
+fn rows_by_id(
+    conn: &Connection,
+    query_vector: &[f32],
+    version: &str,
+    ids: &[String],
+) -> anyhow::Result<Vec<SearchResult>> {
+    let hits = search::hits_by_id(conn, &vectors::pack(query_vector), version, ids)?;
     Ok(hits.into_iter().map(SearchResult::from).collect())
 }
 
@@ -690,7 +704,7 @@ mod tests {
         insert(&conn, "beta", &[0.0, 1.0, 0.0], "v1").unwrap();
         insert(&conn, "gamma", &[0.0, 0.0, 1.0], "v1").unwrap();
 
-        let page = search(&conn, &[0.9, 0.05, 0.05], 10, None).unwrap();
+        let page = search(&conn, &[0.9, 0.05, 0.05], "v1", 10, None).unwrap();
         assert_eq!(page.results.len(), 3);
         assert_eq!(page.results[0].symbol_id, "alpha");
         assert!(
@@ -710,7 +724,7 @@ mod tests {
         insert_node(&conn, "unembedded", "pkg::unembedded", "b.rs");
         insert(&conn, "embedded", &[1.0, 0.0, 0.0], "v1").unwrap();
 
-        let page = search(&conn, &[1.0, 0.0, 0.0], 10, None).unwrap();
+        let page = search(&conn, &[1.0, 0.0, 0.0], "v1", 10, None).unwrap();
         assert_eq!(page.results.len(), 1);
         assert_eq!(page.results[0].symbol_id, "embedded");
     }
@@ -718,7 +732,7 @@ mod tests {
     #[test]
     fn zero_matches_is_an_empty_page_not_an_error() {
         let conn = setup();
-        let page = search(&conn, &[1.0, 0.0, 0.0], 10, None).unwrap();
+        let page = search(&conn, &[1.0, 0.0, 0.0], "v1", 10, None).unwrap();
         assert!(page.results.is_empty());
         assert!(!page.has_more);
     }
@@ -736,7 +750,7 @@ mod tests {
         let mut seen = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let page = search(&conn, &[1.0, 0.0, 0.0], 2, cursor.as_deref()).unwrap();
+            let page = search(&conn, &[1.0, 0.0, 0.0], "v1", 2, cursor.as_deref()).unwrap();
             seen.extend(page.results.into_iter().map(|r| r.symbol_id));
             if !page.has_more {
                 break;
@@ -802,7 +816,7 @@ mod tests {
             insert(&conn, &id, &[1.0, i as f32 * 0.01, 0.0], "v1").unwrap();
         }
 
-        let page = search(&conn, &[1.0, 0.0, 0.0], 25, None).unwrap();
+        let page = search(&conn, &[1.0, 0.0, 0.0], "v1", 25, None).unwrap();
         assert_eq!(page.results.len(), 25, "all 25 must come back in one page");
         assert!(!page.has_more);
     }
@@ -830,16 +844,27 @@ mod tests {
         // side of typescript's floor, whatever the table says it is.
         insert(&conn, "ts", &[1.0, 0.0], "v1").unwrap();
 
-        let matched = search(&conn, &[1.0, 0.0], 10, None).unwrap();
-        let missed = search(&conn, &[0.0, 1.0], 10, None).unwrap();
+        let matched = search(&conn, &[1.0, 0.0], "v1", 10, None).unwrap();
+        let missed = search(&conn, &[0.0, 1.0], "v1", 10, None).unwrap();
 
         assert_eq!(
-            super::super::similarity::verdict(QueryShapes::shipped(), "readFile", None, &matched.results),
+            super::super::similarity::verdict(
+                crate::embedding::EmbedVariant::Jina,
+                QueryShapes::shipped(),
+                "readFile",
+                None,
+                &matched.results
+            ),
             None
         );
-        let verdict =
-            super::super::similarity::verdict(QueryShapes::shipped(), "readFile", None, &missed.results)
-                .expect("a page scoring 0.0 cannot be a match");
+        let verdict = super::super::similarity::verdict(
+            crate::embedding::EmbedVariant::Jina,
+            QueryShapes::shipped(),
+            "readFile",
+            None,
+            &missed.results,
+        )
+        .expect("a page scoring 0.0 cannot be a match");
         let body: serde_json::Value = serde_json::from_str(
             &serde_json::to_string(&SearchPage {
                 results: missed.results,
@@ -879,11 +904,22 @@ mod tests {
         let conn = setup();
         insert_node_in(&conn, "ts", "typescript");
         insert(&conn, "ts", &[1.0, 0.0], "v1").unwrap();
-        let missed = search(&conn, &[0.0, 1.0], 10, None).unwrap();
+        let missed = search(&conn, &[0.0, 1.0], "v1", 10, None).unwrap();
 
-        let no_match = similarity::verdict(QueryShapes::shipped(), "reads a file", None, &missed.results);
-        let low_similarity =
-            similarity::low_similarity(QueryShapes::shipped(), "reads a file", None, &missed.results);
+        let no_match = similarity::verdict(
+            crate::embedding::EmbedVariant::Jina,
+            QueryShapes::shipped(),
+            "reads a file",
+            None,
+            &missed.results,
+        );
+        let low_similarity = similarity::low_similarity(
+            crate::embedding::EmbedVariant::Jina,
+            QueryShapes::shipped(),
+            "reads a file",
+            None,
+            &missed.results,
+        );
         let body: serde_json::Value = serde_json::from_str(
             &serde_json::to_string(&SearchPage {
                 results: missed.results,
@@ -930,23 +966,31 @@ mod tests {
             // pages scores far under typescript's floor.
             insert(&conn, &id, &[0.01 * (i as f32) + 0.01, 1.0, 0.0], "v1").unwrap();
         }
-        let first = search(&conn, &[1.0, 0.0, 0.0], 2, None).unwrap();
+        let first = search(&conn, &[1.0, 0.0, 0.0], "v1", 2, None).unwrap();
         assert!(first.has_more, "the fixture must produce a second page");
         let cursor = first.next_cursor.clone().unwrap();
-        let second = search(&conn, &[1.0, 0.0, 0.0], 2, Some(&cursor)).unwrap();
+        let second = search(&conn, &[1.0, 0.0, 0.0], "v1", 2, Some(&cursor)).unwrap();
         assert!(
-            second.results.iter().all(|r| r.score < super::super::similarity::floor("typescript")),
+            second.results.iter().all(|r| r.score
+                < super::super::similarity::floor(crate::embedding::EmbedVariant::Jina, "typescript")),
             "the fixture must put the whole continuation under the floor: {:?}",
             second.results.iter().map(|r| r.score).collect::<Vec<_>>()
         );
 
         assert!(
-            super::super::similarity::verdict(QueryShapes::shipped(), "readFile", None, &first.results)
-                .is_some(),
+            super::super::similarity::verdict(
+                crate::embedding::EmbedVariant::Jina,
+                QueryShapes::shipped(),
+                "readFile",
+                None,
+                &first.results
+            )
+            .is_some(),
             "the control: the first page of this same search is a no"
         );
         assert_eq!(
             super::super::similarity::verdict(
+                crate::embedding::EmbedVariant::Jina,
                 QueryShapes::shipped(),
                 "readFile",
                 Some(&cursor),
@@ -956,12 +1000,19 @@ mod tests {
             "a continuation is never judged"
         );
         assert!(
-            similarity::low_similarity(QueryShapes::shipped(), "reads a file", None, &first.results)
-                .is_some(),
+            similarity::low_similarity(
+                crate::embedding::EmbedVariant::Jina,
+                QueryShapes::shipped(),
+                "reads a file",
+                None,
+                &first.results
+            )
+            .is_some(),
             "prose control"
         );
         assert_eq!(
             similarity::low_similarity(
+                crate::embedding::EmbedVariant::Jina,
                 QueryShapes::shipped(),
                 "reads a file",
                 Some(&cursor),
@@ -1062,7 +1113,7 @@ mod tests {
         insert(&conn, "alpha", &[1.0, 0.0, 0.0], "v1").unwrap();
         insert(&conn, "semantic", &[0.9, 0.1, 0.0], "v1").unwrap();
         let ids = |conn: &Connection| -> Vec<String> {
-            search(conn, &[1.0, 0.0, 0.0], 10, None)
+            search(conn, &[1.0, 0.0, 0.0], "v1", 10, None)
                 .unwrap()
                 .results
                 .into_iter()
@@ -1079,5 +1130,57 @@ mod tests {
             let found = crate::graph::queries::find_by_qualified_name(conn, "crate::semantic", None).unwrap();
             assert_eq!(found.len(), 1, "find_definition's lookup still finds it");
         });
+    }
+
+    /// Two nodes, `near` stored under `other` and nearer the query `[1, 0,
+    /// 0]` than `far`, stored under `mine`.
+    fn two_versions() -> Connection {
+        let conn = setup();
+        insert_node(&conn, "near", "pkg::near", "a.rs");
+        insert_node(&conn, "far", "pkg::far", "b.rs");
+        insert(&conn, "near", &[1.0, 0.0, 0.0], "other").unwrap();
+        insert(&conn, "far", &[0.6, 0.8, 0.0], "mine").unwrap();
+        conn
+    }
+
+    fn ids_of(results: &[SearchResult]) -> Vec<&str> {
+        results.iter().map(|r| r.symbol_id.as_str()).collect()
+    }
+
+    /// A vector another model made is never ranked against this model's
+    /// query, however near it scores: two models' cosines do not compare.
+    ///
+    /// *Control:* drop `WHERE v.embeddingVersion = ?2` from
+    /// `graph::search::by_vector` -> `near` leads the `mine` page.
+    #[test]
+    fn a_vector_from_another_embedding_version_is_never_ranked() {
+        let conn = two_versions();
+        assert_eq!(ids_of(&search(&conn, &[1.0, 0.0, 0.0], "mine", 10, None).unwrap().results), ["far"]);
+        assert_eq!(ids_of(&search(&conn, &[1.0, 0.0, 0.0], "other", 10, None).unwrap().results), ["near"]);
+    }
+
+    /// A rerank continuation re-reads its window by id under the same
+    /// version: an id whose vector another model made is skipped.
+    ///
+    /// *Control:* drop `AND v.embeddingVersion = ?3` from
+    /// `graph::search::hits_by_id` -> `near` comes back.
+    #[test]
+    fn rows_by_id_skip_a_vector_from_another_embedding_version() {
+        let conn = two_versions();
+        let ids = ["near".to_string(), "far".to_string()];
+        assert_eq!(ids_of(&rows_by_id(&conn, &[1.0, 0.0, 0.0], "mine", &ids).unwrap()), ["far"]);
+        assert_eq!(ids_of(&rows_by_id(&conn, &[1.0, 0.0, 0.0], "other", &ids).unwrap()), ["near"]);
+    }
+
+    /// The stored-vector count a partial page's cursor carries counts only
+    /// the vectors the search ranks from.
+    ///
+    /// *Control:* drop the `WHERE` from `vectors::count_embedded_nodes` ->
+    /// both rows count.
+    #[test]
+    fn the_embedded_count_is_of_this_embedding_version_only() {
+        let conn = two_versions();
+        assert_eq!(vectors::count_embedded_nodes(&conn, "mine").unwrap(), 1);
+        assert_eq!(vectors::count_embedded_nodes(&conn, "absent").unwrap(), 0);
     }
 }

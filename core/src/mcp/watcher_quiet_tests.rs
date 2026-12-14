@@ -50,7 +50,13 @@ fn fixture() -> Connection {
     upsert_node(&mut conn, NodeRecord::new("Stat", "Function", "Stat", "Stat", "fs.go", "go")).unwrap();
     upsert_node(&mut conn, NodeRecord::new("dup_x", "Function", "dup", "x::dup", "x.rs", "rust")).unwrap();
     upsert_node(&mut conn, NodeRecord::new("dup_y", "Function", "dup", "y::dup", "y.rs", "rust")).unwrap();
-    insert(&conn, "run", &vec![1.0; EMBEDDING_DIM], "v1").unwrap();
+    insert(
+        &conn,
+        "run",
+        &vec![1.0; EMBEDDING_DIM],
+        &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+    )
+    .unwrap();
     conn
 }
 

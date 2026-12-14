@@ -51,23 +51,23 @@ device = "cuda"
 [[data]]
 name = "gm730-windows"
 env = "GM730_WINDOWS"
-local_root = "~/Projects/ClaudeProjects/g-mesh-data/gm730/windows"
+local_root = "$GMESH_DATA/gm730/windows"
 include = ["train/*", "dev/*"]
 
 [[data]]
 name = "gm456-v0.4-full-gm730"
 env = "GM456_DATA"
-local_root = "~/Projects/ClaudeProjects/g-mesh-data/gm456"
+local_root = "$GMESH_DATA/gm456"
 include = ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]
 
 [[data]]
 name = "gm730-teacher"
 env = "GM730_TEACHER"
-local_root = "~/Projects/ClaudeProjects/g-mesh-data/gm730/teacher"
+local_root = "$GMESH_DATA/gm730/teacher"
 include = ["*"]
 
 [[data]]
 name = "gm730-hf-gte-small"
 env = "GM730_HF"
-local_root = "~/Projects/ClaudeProjects/g-mesh-data/gm730/hf"
+local_root = "$GMESH_DATA/gm730/hf"
 include = ["gte-small@17e1f347d17fe144873b1201da91788898c639cd/*"]

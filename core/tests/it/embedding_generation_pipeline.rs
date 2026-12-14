@@ -206,7 +206,7 @@ fn indexing_a_fixture_file_embeds_its_documented_symbols() {
     // sqlite-vec's packed format: 4 bytes per f32 dimension.
     assert_eq!(embedding_len, (g_mesh::embedding::EMBEDDING_DIM as i64) * 4);
     // The default model's version names its pinned int8 weights and the text form.
-    assert_eq!(version, format!("{}+int8+structured", g_mesh::config::EmbeddingConfig::default().model));
+    assert_eq!(version, format!("{}+int8+structured", g_mesh::embedding::DEFAULT_MODEL_NAME));
 }
 
 /// The backfill pass's own summary agrees with the rows it wrote: the
@@ -245,7 +245,7 @@ fn a_walk_that_embeds_anything_records_the_active_model_in_meta() {
 
     let recorded: Option<String> =
         conn.query_row("SELECT embedding_model FROM meta WHERE id = 1", [], |row| row.get(0)).unwrap();
-    let expected = format!("{}+int8+structured", g_mesh::config::EmbeddingConfig::default().model);
+    let expected = format!("{}+int8+structured", g_mesh::embedding::DEFAULT_MODEL_NAME);
     assert_eq!(recorded.as_deref(), Some(expected.as_str()));
 }
 

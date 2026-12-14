@@ -20,12 +20,15 @@ pub(crate) struct VectorHit {
     pub(crate) score: f64,
 }
 
-/// Ranks every embedded node against `query` (packed as `vectors.embedding`
-/// stores it), best first, one keyset page of `page_size` at a time. A node
-/// with no `vectors` row never appears.
+/// Ranks every node embedded under `version` against `query` (packed as
+/// `vectors.embedding` stores it), best first, one keyset page of
+/// `page_size` at a time. A node with no `vectors` row, or with one another
+/// model made, never appears: cosines from two models' spaces do not rank
+/// together.
 pub(crate) fn by_vector(
     conn: &Connection,
     query: &[u8],
+    version: &str,
     page_size: usize,
     cursor: Option<&str>,
 ) -> Result<pagination::Page<VectorHit>> {
@@ -36,8 +39,9 @@ pub(crate) fn by_vector(
     let base_sql = "SELECT v.nodeId AS id, n.qualifiedName, n.kind, n.filePath, n.startLine, n.startCol, \
                      n.language, \
                      (1.0 - vec_distance_cosine(v.embedding, ?1)) AS score \
-                     FROM vectors v JOIN nodes n ON n.id = v.nodeId";
-    let params: Vec<&dyn rusqlite::ToSql> = vec![&query];
+                     FROM vectors v JOIN nodes n ON n.id = v.nodeId \
+                     WHERE v.embeddingVersion = ?2";
+    let params: Vec<&dyn rusqlite::ToSql> = vec![&query, &version];
 
     pagination::paginate_by_score(conn, base_sql, &params, page_size, cursor, |row| {
         let score: f64 = row.get("score")?;
@@ -59,9 +63,14 @@ pub(crate) fn by_vector(
     })
 }
 
-/// The hits for `ids` that still have a vector, in `ids`' order, scored as
-/// [`by_vector`] scores them.
-pub(crate) fn hits_by_id(conn: &Connection, query: &[u8], ids: &[String]) -> Result<Vec<VectorHit>> {
+/// The hits for `ids` that still have a vector under `version`, in `ids`'
+/// order, scored as [`by_vector`] scores them.
+pub(crate) fn hits_by_id(
+    conn: &Connection,
+    query: &[u8],
+    version: &str,
+    ids: &[String],
+) -> Result<Vec<VectorHit>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -69,11 +78,11 @@ pub(crate) fn hits_by_id(conn: &Connection, query: &[u8], ids: &[String]) -> Res
         "SELECT v.nodeId AS id, n.qualifiedName, n.kind, n.filePath, n.startLine, n.startCol, n.language, \
                (1.0 - vec_distance_cosine(v.embedding, ?1)) AS score \
                FROM vectors v JOIN nodes n ON n.id = v.nodeId \
-               WHERE v.nodeId IN (SELECT value FROM json_each(?2))";
+               WHERE v.nodeId IN (SELECT value FROM json_each(?2)) AND v.embeddingVersion = ?3";
     let ids_json = serde_json::to_string(ids)?;
     let mut statement = conn.prepare(sql)?;
     let mut found: HashMap<String, VectorHit> = statement
-        .query_map(rusqlite::params![query, ids_json], |row| {
+        .query_map(rusqlite::params![query, ids_json, version], |row| {
             let id: String = row.get("id")?;
             Ok((
                 id.clone(),

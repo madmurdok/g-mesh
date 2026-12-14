@@ -1,0 +1,58 @@
+# GM-738 job jabs-grid: the pre-registered dev grid, one step per config
+# (alpha 0, no teacher; written by make_jobs.py).
+name = "gm738-jabs-grid"
+requirements = "eval/training/gm730/requirements-linux-cu121.txt"
+smoke = true
+max_minutes = 240
+max_minutes_scope = "job"
+checkpoint_minutes = 10
+grace_seconds = 30
+max_attempts = 5
+
+[[steps]]
+name = "abs-l0"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "grid", "--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0", "--absent-dir", "$GM738_ABSENT", "--absent-weight", "0", "--job-steps", "4", "--eta-limit-minutes", "210"]
+device = "cuda"
+
+[[steps]]
+name = "abs-l0.5"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "grid", "--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0", "--absent-dir", "$GM738_ABSENT", "--absent-weight", "0.5", "--select", "absent", "--job-steps", "3", "--eta-limit-minutes", "210"]
+device = "cuda"
+
+[[steps]]
+name = "abs-l2"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "grid", "--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0", "--absent-dir", "$GM738_ABSENT", "--absent-weight", "2", "--select", "absent", "--job-steps", "2", "--eta-limit-minutes", "210"]
+device = "cuda"
+
+[[steps]]
+name = "abs-l8"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "grid", "--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0", "--absent-dir", "$GM738_ABSENT", "--absent-weight", "8", "--select", "absent", "--job-steps", "1", "--eta-limit-minutes", "210"]
+device = "cuda"
+
+[[data]]
+name = "gm730-windows"
+env = "GM730_WINDOWS"
+local_root = "$GMESH_DATA/gm730/windows"
+include = ["train/*", "dev/*"]
+
+[[data]]
+name = "gm456-v0.4-full-gm730"
+env = "GM456_DATA"
+local_root = "$GMESH_DATA/gm456"
+include = ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]
+
+[[data]]
+name = "gm738-absent-v1"
+env = "GM738_ABSENT"
+local_root = "$GMESH_DATA/gm738/absent-v1"
+include = ["train.jsonl", "dev.jsonl", "manifest.json"]
+
+[[data]]
+name = "gm730-hf-jina"
+env = "GM730_HF"
+local_root = "$GMESH_DATA/gm730/hf"
+include = ["jina-embeddings-v2-base-code@516f4baf13dec4ddddda8631e019b5737c8bc250/*"]

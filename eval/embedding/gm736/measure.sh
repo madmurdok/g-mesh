@@ -23,8 +23,10 @@ if [ -z "${GM736_CAFFEINATED:-}" ]; then
     GM736_CAFFEINATED=1 exec caffeinate -i -s bash "$0" "$@"
 fi
 
-GM736_DATA="${GM736_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm736}"
-GM703_DATA="${GM703_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-data/gm703}"
+GMESH_DATA="${GMESH_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data}"  # the data root; default as in eval/gmesh_data.py
+GMESH_DATA="${GMESH_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
+GM736_DATA="${GM736_DATA:-$GMESH_DATA/gm736}"
+GM703_DATA="${GM703_DATA:-$GMESH_DATA/gm703}"
 EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/g-mesh-eval-data/v2}"
 PY="${PY:-$GM703_DATA/venv/bin/python}"
 BIN="${GMESH_BIN:-$REPO/target/release/g-mesh}"

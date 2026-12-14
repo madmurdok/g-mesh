@@ -22,8 +22,8 @@ with the real tokenizer, scores them with the real model and compares logits
 and order.
 
 --ce picks the shipped cross-encoder (rerank_eval.SHIPPED_CE; default l6, the
-weights above) and --beta the blend's beta (default the choice's fitted one; a
-choice with none needs it). The model.onnx sha256 must be the choice's pin.
+weights above) and --beta the blend's beta (default the choice's fitted beta over jina
+cosines, the embedding of the runs read; a choice with none needs it). The model.onnx sha256 must be the choice's pin.
 
 The fixture must tell its controls apart, so this script refuses to write it
 unless the order differs from F4 under beta = 80 and under the structured
@@ -79,11 +79,11 @@ def main():
     ap.add_argument("--st-runs", type=Path, help="int8-structured runs root (default <work>/runs-gm465/<ST>)")
     ap.add_argument("--out", type=Path, default=HERE.parents[1] / "core/src/embedding/testdata/rerank_parity.json")
     ap.add_argument("--ce", choices=sorted(R.SHIPPED_CE), default=R.DEFAULT_CE)
-    ap.add_argument("--beta", type=float, help="blend beta (default the --ce choice's fitted beta)")
+    ap.add_argument("--beta", type=float, help="blend beta (default the --ce choice's fitted jina beta)")
     a = ap.parse_args()
     # rerank_eval scores the shipped quint8 arms one pair per run (core's CHUNK = 1)
     ce_arm = R.SHIPPED_CE[a.ce]["py"]
-    beta = a.beta if a.beta is not None else R.SHIPPED_CE[a.ce]["beta"]
+    beta = a.beta if a.beta is not None else R.SHIPPED_CE[a.ce]["betas"]["jina"]
     if beta is None:
         sys.exit(f"STOP: --ce {a.ce} has no fitted beta; give --beta")
     R.check_shipped_ce(a.work, a.ce)

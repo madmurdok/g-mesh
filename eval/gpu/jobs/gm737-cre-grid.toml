@@ -1,0 +1,40 @@
+# GM-737 job cre-grid: the pre-registered dev grid, one step per config
+# (alpha 0, no teacher; written by make_jobs.py).
+name = "gm737-cre-grid"
+requirements = "eval/training/gm730/requirements-linux-cu121.txt"
+smoke = true
+max_minutes = 140
+max_minutes_scope = "job"
+checkpoint_minutes = 10
+grace_seconds = 30
+max_attempts = 5
+
+[[steps]]
+name = "full-lr1e-5-a0"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "grid", "--model", "cre", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0", "--job-steps", "2", "--eta-limit-minutes", "125"]
+device = "cuda"
+
+[[steps]]
+name = "full-lr2e-5-a0"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "grid", "--model", "cre", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--mode", "full", "--lr", "2e-5", "--tau", "0.05", "--alpha", "0", "--job-steps", "1", "--eta-limit-minutes", "125"]
+device = "cuda"
+
+[[data]]
+name = "gm730-windows"
+env = "GM730_WINDOWS"
+local_root = "$GMESH_DATA/gm730/windows"
+include = ["train/*", "dev/*"]
+
+[[data]]
+name = "gm456-v0.4-full-gm730"
+env = "GM456_DATA"
+local_root = "$GMESH_DATA/gm456"
+include = ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]
+
+[[data]]
+name = "gm730-hf-cre"
+env = "GM730_HF"
+local_root = "$GMESH_DATA/gm730/hf"
+include = ["CodeRankEmbed@3c4b60807d71f79b43f3c4363786d9493691f8b1/*"]
