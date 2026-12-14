@@ -42,6 +42,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -226,6 +227,42 @@ def env_for(arm):
     return env
 
 
+# embeddingVersion of each variant's vectors (core/src/embedding/variant.rs)
+EMBED_VERSIONS = {"jina": "jina-embeddings-v2-base-code+int8+structured",
+                  "cre": "g-mesh-coderankembed-ft+int8sq+structured"}
+
+
+def stored_versions():
+    """{embeddingVersion: row count} over the vectors of every project in H."""
+    out = {}
+    for d in state_dirs():
+        db = d / "index.db"
+        if not db.exists():
+            continue
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            for v, n in con.execute("SELECT embeddingVersion, count(*) FROM vectors GROUP BY 1"):
+                out[v] = out.get(v, 0) + n
+        finally:
+            con.close()
+    return out
+
+
+def check_config(arm, outcomes, versions):
+    """Raises when the daemon did not run the arm's configuration: the rerank
+    outcome must be `off` for rerank-off arms and `loaded` otherwise, and an
+    embedder arm's vectors must all carry that embedder's embeddingVersion
+    (an unpublished variant stands in with jina)."""
+    kinds = [json.loads(o).get("outcome") for o in outcomes]
+    want = "off" if arm == "off" or (arm in EMBED_ARMS and EMBED_ARMS[arm][1]) else "loaded"
+    if not kinds or any(k != want for k in kinds):
+        raise RuntimeError(f"rerank outcome {kinds} does not match arm {arm} (want {want})")
+    if arm in EMBED_ARMS:
+        want_v = EMBED_VERSIONS[EMBED_ARMS[arm][0]]
+        if not versions or set(versions) != {want_v}:
+            raise RuntimeError(f"embeddingVersion {versions} does not match arm {arm} (want only {want_v})")
+
+
 def rss_kb(pid):
     """Resident set size of pid in KiB (`ps -o rss=`), None when gone."""
     out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
@@ -340,6 +377,8 @@ def run_arm(arm, label):
         rec["top1_qn"] = top1
         rec["outcome_file"] = [(d / "rerank.outcome").read_text().strip()
                                for d in state_dirs() if (d / "rerank.outcome").exists()]
+        rec["embedding_versions"] = stored_versions()
+        check_config(arm, rec["outcome_file"], rec["embedding_versions"])
         cpu0, w0 = cpu_seconds(dpid), time.time()
         rss = [rss_kb(dpid)]  # GM-741/S14: after warm-up, then after each timed pass
         samples = []
@@ -409,7 +448,8 @@ def main_run():
             rec = json.loads(lines[-1])
         rec["time_p"] = tp
         recs.append(rec)
-        (OUT / "arms.jsonl").open("a").write(json.dumps(rec) + "\n")
+        with (OUT / "arms.jsonl").open("a") as f:
+            f.write(json.dumps(rec) + "\n")
     write_summary(recs)
     progress("done", len(arms), len(arms))
     return sum("error" in r for r in recs)
