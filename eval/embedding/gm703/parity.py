@@ -24,10 +24,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export_coderankembed as E  # noqa: E402
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
+
 HERE = Path(__file__).resolve().parent
 SAMPLE = HERE / "parity_sample.jsonl"
 V2 = HERE.parent / "v2"
-WORK = Path.home() / "Projects/ClaudeProjects/g-mesh-eval-data/v2/work"
+WORK = gmesh_data.eval_root() / "v2/work"
 CORPORA = ["gin", "py-requests", "ripgrep", "g-mesh", "excalidraw", "task-tracker-mcp"]
 SEED = 703
 MAX_TOKENS = 1024
