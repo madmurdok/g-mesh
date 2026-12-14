@@ -4,12 +4,15 @@ after writing every arm's record.
 Run: python3 -I eval/embedding/test_gm464_latency.py
 """
 
+import importlib.util
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +39,123 @@ def fake_run(fail_arms):
         return SimpleNamespace(returncode=0, stdout=json.dumps(rec) + "\n",
                                stderr="real 1.00\nuser 0.50\nsys 0.10\n")
     return run
+
+VARIANT_RS = HERE.parent.parent / "core" / "src" / "embedding" / "variant.rs"
+
+
+def load_driver():
+    spec = importlib.util.spec_from_file_location("gm464_latency_under_test", DRIVER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def outcome(kind):
+    return json.dumps({"outcome": kind})
+
+
+class CheckConfigTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_driver()
+        # the version strings the Rust unit test pins for each variant
+        rs = VARIANT_RS.read_text()
+        cls.jina = re.search(r'EmbedVariant::Jina\.embedding_version\(\), "([^"]+)"', rs).group(1)
+        cls.cre = re.search(r'EmbedVariant::Cre\.embedding_version\(\), "([^"]+)"', rs).group(1)
+
+    def test_driver_versions_match_variant_rs(self):
+        self.assertEqual(self.mod.EMBED_VERSIONS, {"jina": self.jina, "cre": self.cre})
+
+    def test_off_arm_with_loaded_outcome_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.mod.check_config("off", [outcome("loaded")], {})
+
+    def test_rerank_arm_with_off_or_missing_outcome_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.mod.check_config("t4", [outcome("off")], {})
+        with self.assertRaises(RuntimeError):
+            self.mod.check_config("t4", [], {})
+
+    def test_cre_arm_with_jina_or_mixed_versions_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.mod.check_config("cre", [outcome("loaded")], {self.jina: 5})
+        with self.assertRaises(RuntimeError):
+            self.mod.check_config("cre", [outcome("loaded")], {self.cre: 3, self.jina: 2})
+        with self.assertRaises(RuntimeError):
+            self.mod.check_config("cre", [outcome("loaded")], {})
+
+    def test_matching_configurations_pass(self):
+        self.mod.check_config("off", [outcome("off")], {})
+        self.mod.check_config("t4", [outcome("loaded")], {})
+        self.mod.check_config("jina", [outcome("loaded")], {self.jina: 5})
+        self.mod.check_config("cre", [outcome("loaded")], {self.cre: 5})
+        self.mod.check_config("cre-off", [outcome("off")], {self.cre: 5})
+
+
+class FakeShim:
+    def __init__(self, *a, **k):
+        pass
+
+    def request(self, method, params):
+        return {"result": {}}
+
+    notify = lambda self, *a, **k: None
+    call = request
+    close = lambda self: None
+
+
+class FallbackEndToEndTest(unittest.TestCase):
+    """An arm whose daemon fell back (rerank outcome `off` on a rerank arm) errors the run."""
+
+    def test_fallback_arm_exits_one_and_other_arm_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            state = tmp / "state"
+            state.mkdir()
+            (state / "daemon.pid").write_text("123")
+            (state / "index.phase").write_text("ready")
+            env = {"OUT": str(tmp / "out"), "ARMS": "t4 t1", "PROGRESS": str(tmp / "p.txt")}
+            with mock.patch.dict(os.environ, env):
+                mod = load_driver()
+                kinds = {"t4": "off", "t1": "loaded"}  # t4 reports a fallback
+
+                def run(cmd, **kw):
+                    arm, label = cmd[-2], cmd[-1]
+                    (state / "rerank.outcome").write_text(outcome(kinds[arm]))
+                    try:
+                        rec = mod.run_arm(arm, label)
+                    except RuntimeError as e:
+                        return SimpleNamespace(returncode=1, stdout="", stderr=str(e))
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(rec) + "\n", stderr="")
+
+                patches = [
+                    mock.patch.object(mod, "queries", lambda: ["q1", "q2"]),
+                    mock.patch.object(mod, "state_dirs", lambda: [state]),
+                    mock.patch.object(mod, "stop_daemon", lambda b, e: ([], [])),
+                    mock.patch.object(mod, "Shim", FakeShim),
+                    mock.patch.object(mod, "timed", lambda shim, q: (time.sleep(0.02), (1.0, {}))[1]),
+                    mock.patch.object(mod, "gate", lambda: {"gate": "open", "waited_s": 0}),
+                    mock.patch.object(mod, "cpu_seconds", lambda pid: 1.0),
+                    mock.patch.object(mod, "rss_kb", lambda pid: 1),
+                    mock.patch.object(mod, "PASSES", 1),
+                    mock.patch.object(mod, "uptime", lambda: "up"),
+                    mock.patch.object(mod, "therm", lambda: "n"),
+                    mock.patch.object(mod, "load1", lambda: 0.5),
+                ]
+                for p in patches:
+                    p.start()
+                try:
+                    with mock.patch.object(sys, "argv", [str(DRIVER), "run"]), \
+                            mock.patch.object(subprocess, "run", run), \
+                            mock.patch.object(mod.subprocess, "run", run):
+                        with self.assertRaises(SystemExit) as cm:
+                            runpy.run_path(str(DRIVER), run_name="__main__")
+                finally:
+                    mock.patch.stopall()
+            self.assertEqual(cm.exception.code, 1)
+            recs = [json.loads(l) for l in (tmp / "out" / "arms.jsonl").read_text().splitlines()]
+            self.assertEqual([("error" in r) for r in recs], [True, False])
+            self.assertIn("rerank outcome", recs[0]["error"])
 
 
 class RunExitTest(unittest.TestCase):
