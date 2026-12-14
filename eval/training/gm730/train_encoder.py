@@ -26,6 +26,11 @@ decay; --bf16 autocasts the training forward (dev vectors are fp32).
 
 --mode lora: peft LoRA of rank --rank on --lora-targets (module names),
 lora_alpha = 2 * rank, no dropout; only the adapters train and are checkpointed.
+jina's default targets are its six Linear names; --model cre needs --lora-targets given
+explicitly, a subset of NomicBert's CRE_LORA_TARGETS (jina's names match nothing there).
+A final run's export merges the adapters (merge_and_unload) before the weights, the ONNX
+and C-P, and its weights/model.safetensors then holds every parameter of the merged
+model, as a full fine-tune's does.
 
 --grad-checkpoint: non-reentrant activation checkpointing of every encoder layer
 (grad_checkpoint): a training forward keeps only each layer's input and the layer is
@@ -79,6 +84,18 @@ steps: this process's elapsed time, the load and epoch-0 dev time again for each
 of the job, --epochs dev evaluations at the epoch-0 dev time and --export-minutes (the CPU
 export, C-P and Q0 of one step) for this step and each later one.
 
+GM-761 name rows (docs/design/GM-761-round2.md, section 4; off by default, and then the
+config sha256 is the one before them): --names-dir DIR (train.jsonl, dev.jsonl,
+manifest.json of gm761/names.py; sha256s checked). Train rows (a bare name, the nodes
+carrying it as positives, mechanical hard negatives) get the query prefix and join the
+train queries; under --control shuffled their labels are deranged among the name rows by
+the same gm436 data.shuffle_pairs. Dev rows stay apart (`names_dev`): each epoch's dev
+eval ranks them over the dev nodes of their own repo, recorded as nameMrr / nameTop1 in the
+history; the NL dev MRR is over the NL dev queries alone. --select name: among epochs >= 1
+with dev MRR >= --mrr-ref - --mrr-band the highest nameMrr, ties to the higher MRR, then
+the earlier epoch (trainlib.select_epoch "name"); needs --names-dir and --mrr-ref, chosen
+online like --select absent, with the best-MRR epoch as the fallback when none is in the band.
+
 --stage qat (--model cre only; GM-737 section 5, Q3): quantization-aware self-distillation of
 a fine-tuned CRE. The trainable parameters of --init-weights (a final run's
 weights/model.safetensors; $VARs expanded) are loaded after their trainlib.params_sha256 is
@@ -96,7 +113,8 @@ elapsed time and --export-minutes to the job ETA.
 
 usage: train_encoder.py --model jina|gte-small|cre --stage grid|final --lr X --tau X --alpha X --out DIR
                         [--mode full|lora --rank R --lora-targets a,b] [--control shuffled]
-                        [--grad-checkpoint] [--absent-dir DIR --absent-weight L --select absent] [options]
+                        [--grad-checkpoint] [--absent-dir DIR --absent-weight L --select absent]
+                        [--names-dir DIR --select name --mrr-ref X] [options]
        train_encoder.py --model cre --stage qat --init-weights F --init-sha256 H --steps N --lr X --out DIR [options]
 """
 
@@ -126,6 +144,9 @@ Q0_WEIGHTS = "s7"
 QAT_MSE_WEIGHT = 0.1
 # argparse dests of --stage qat, dropped from other stages' args so their config is unchanged
 QAT_ARGS = ("init_weights", "init_sha256", "steps", "export_minutes")
+# --mode lora targets: jina's six Linear names (the default) and NomicBert's five (cre, given explicitly)
+JINA_LORA_TARGETS = "query,key,value,dense,up_gated_layer,down_layer"
+CRE_LORA_TARGETS = ("Wqkv", "out_proj", "fc11", "fc12", "fc2")
 
 
 def pooling_of(model_name):
@@ -147,9 +168,13 @@ def load_model(model_name, a, device):
     if a.mode == "lora":
         from peft import LoraConfig, get_peft_model
         cfg = LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.0, bias="none",
-                         target_modules=[t for t in a.lora_targets.split(",") if t])
+                         target_modules=lora_targets(a))
         m = get_peft_model(m, cfg)
     return m.to(device)
+
+
+def lora_targets(a):
+    return [t for t in a.lora_targets.split(",") if t]
 
 
 def encoder_layers(model):
@@ -239,12 +264,64 @@ class Data:
         self.absent_train, self.absent_dev, self.absent_info = [], [], None
         if a.absent_dir:
             self.load_absent(a)
+        self.names_dev, self.names_info = [], None
+        if getattr(a, "names_dir", None):
+            self.load_names(a)
+
+    def load_names(self, a):
+        """Name rows of --names-dir: files checked against manifest.json's sha256s; rows
+        prefixed like the NL queries. Train rows (labels deranged among themselves under
+        --control shuffled) are appended to train_q after the same text checks; dev rows
+        go to names_dev, kept only for repos with dev nodes. train_q's NL rows and dev_q
+        are unchanged."""
+        root = absent_path(a.names_dir, "--names-dir")
+        man = json.loads((root / "manifest.json").read_text())
+        rows = {}
+        for split in ("train", "dev"):
+            f = root / f"{split}.jsonl"
+            want = man["files"][f.name]
+            got = L.S.sha256_file(f)
+            if got != want:
+                raise SystemExit(f"{f}: sha256 {got} != manifest.json's {want}")
+            rows[split] = [{"id": r["id"], "split": r["split"], "repo": r["repo"], "language": r["language"],
+                            "target": r["target"], "text": r["text"], "positives": list(r["positives"]),
+                            "answersAlso": list(r.get("answersAlso") or []),
+                            "negatives": [n["key"] for n in r.get("negatives") or []]} for r in L.read_jsonl(f)]
+        train_repos = set(a.train_repos) if a.train_repos else None
+        train = L.subset_by_repo(rows["train"], train_repos)
+        if a.control == "shuffled":
+            train = D.shuffle_pairs(train, a.seed)
+        dropped = {"noGoldText": 0, "negativesWithoutText": 0, "devRowsWithoutNodes": 0}
+        added = []
+        for q in train:
+            gold = q.get("labelsOf", q["target"])
+            if gold not in self.texts:
+                dropped["noGoldText"] += 1
+                continue
+            n0 = len(q["negatives"])
+            q = dict(q, gold=gold, text=self.query_prefix + q["text"],
+                     negatives=[k for k in q["negatives"] if k in self.texts])
+            dropped["negativesWithoutText"] += n0 - len(q["negatives"])
+            added.append(q)
+        if not added:
+            raise SystemExit(f"{root}: no train name rows left")
+        self.train_q = self.train_q + added
+        dev_repos = {t["repo"] for t in self.dev_nodes}
+        for q in rows["dev"]:
+            if q["repo"] not in dev_repos:
+                dropped["devRowsWithoutNodes"] += 1
+                continue
+            self.names_dev.append(dict(q, text=self.query_prefix + q["text"]))
+        if not self.names_dev:
+            raise SystemExit(f"{root}: no dev name rows left")
+        self.names_info = {"manifestSha256": L.S.sha256_file(root / "manifest.json"),
+                           "train": len(added), "dev": len(self.names_dev), "dropped": dropped}
 
     def load_absent(self, a):
         """Absent rows of --absent-dir: files checked against manifest.json's sha256s; train
         candidates without a text dropped (a row left with none is dropped); dev rows kept
         only for repos with dev nodes (subset runs)."""
-        root = absent_path(a.absent_dir)
+        root = absent_path(a.absent_dir, "--absent-dir")
         man = json.loads((root / "manifest.json").read_text())
         rows = {}
         for split in ("train", "dev"):
@@ -291,12 +368,13 @@ class Data:
         return [(i, self.absent_train[i]) for i in idx]
 
 
-def absent_path(arg):
-    """--absent-dir with `~` and `$VAR` expanded; the config keeps the unexpanded text."""
+def absent_path(arg, flag="--absent-dir"):
+    """A data directory flag's value with `~` and `$VAR` expanded; the config keeps the
+    unexpanded text."""
     import os
     p = os.path.expandvars(os.path.expanduser(arg))
     if "$" in p:
-        raise SystemExit(f"--absent-dir {arg}: an environment variable is not set")
+        raise SystemExit(f"{flag} {arg}: an environment variable is not set")
     return Path(p)
 
 
@@ -437,15 +515,36 @@ def dev_rank(qmat, nmat, data):
 
 def dev_eval(model, toks, data, device, a, absent=False):
     """Dev ranks; with `absent`, (ranks, dev_absent's CW-absent) and the absent rows embedded too."""
+    ev, cw, _ = dev_eval_all(model, toks, data, device, a, absent=absent, names=False)
+    return (ev, cw) if absent else ev
+
+
+def dev_eval_all(model, toks, data, device, a, absent=False, names=False):
+    """(NL dev ranks, dev CW-absent or None, dev name metrics or None) from one embedding
+    of the dev nodes; the absent and name rows are embedded only when asked."""
     import contextlib
     model.eval()
     f = embed_fn(model, contextlib.nullcontext(), pooling_of(a.model))
     qmat = embed_all(f, toks[0], [q["text"] for q in data.dev_q], a.eval_batch, device)
     nmat = embed_all(f, toks[1], [t["structured"] for t in data.dev_nodes], a.eval_batch, device)
     amat = embed_all(f, toks[0], [r["text"] for r in data.absent_dev], a.eval_batch, device) if absent else None
+    mmat = embed_all(f, toks[0], [r["text"] for r in data.names_dev], a.eval_batch, device) if names else None
     model.train()
     ev = dev_rank(qmat, nmat, data)
-    return (ev, dev_absent(qmat, nmat, amat, ev, data)) if absent else ev
+    cw = dev_absent(qmat, nmat, amat, ev, data) if absent else None
+    return ev, cw, (dev_names(mmat, nmat, data) if names else None)
+
+
+def dev_names(mmat, nmat, data):
+    """{nameMrr, nameTop1, nameN} of the dev name rows, each ranked over the dev nodes of
+    its own repo (ties to the earlier node, as dev_rank)."""
+    nrows = [{"repo": t["repo"], "key": t["key"]} for t in data.dev_nodes]
+    ev, missing = DM.repo_eval(None, data.names_dev, [{"key": r["id"]} for r in data.names_dev], mmat, nrows, nmat)
+    if missing:
+        raise SystemExit(f"{len(missing)} dev name rows without vectors")
+    ranks = np.asarray([r for *_, r in ev], float)
+    return {"nameMrr": L.summarize(ev)["mrr"], "nameTop1": float((ranks == 1).mean()) if len(ranks) else 0.0,
+            "nameN": len(ev)}
 
 
 def dev_absent(qmat, nmat, amat, ev, data):
@@ -584,6 +683,9 @@ def export_final(model, base_mrr, best_mrr, toks, data, a, out):
     snap = L.S.path_of(snap_name)
     if a.mode == "lora":
         model = model.merge_and_unload()
+        # peft froze the base: every merged parameter is part of the exported weights
+        for p in model.parameters():
+            p.requires_grad_(True)
     grad_checkpoint(model, on=False)
     model.eval()
     weights = save_weights(model, out) if key == "cre" else None
@@ -815,9 +917,13 @@ def run(a, argv):
     device = L.setup_torch(a)
     if a.absent_dir:
         route = "jabs"
+    elif a.names_dir and a.model == "cre":
+        route = "cre2"
     name, grid_args = L.grid_identity(route, argv, out)
     data = Data(a)
     absent = bool(a.absent_dir)
+    names = bool(a.names_dir)
+    online = a.select in ("absent", "name")
     toks = (L.tokenizer(L.S.path_of(snap), a.max_len_query), L.tokenizer(L.S.path_of(snap), a.max_len_doc))
     model = load_model(a.model, a, device)
     if a.grad_checkpoint:
@@ -834,6 +940,9 @@ def run(a, argv):
     if absent:
         L.progress(f"{out}: absent rows {data.absent_info['train']} train / {data.absent_info['dev']} dev, "
                    f"lambda {a.absent_weight}, select {a.select}; dropped {data.absent_info['dropped']}")
+    if names:
+        L.progress(f"{out}: name rows {data.names_info['train']} train (in the train queries) / "
+                   f"{data.names_info['dev']} dev, select {a.select}; dropped {data.names_info['dropped']}")
     gl = toks[1].encode_batch([data.texts[q["gold"]] for q in data.train_q])
     lengths = [len(e.ids) for e in gl]
 
@@ -846,18 +955,22 @@ def run(a, argv):
             L.progress(f"{out}: resumed at epoch {st['epoch']} step {st['step']}")
         else:
             t = time.monotonic()
-            ev0, cw0 = dev_eval(model, toks, data, device, a, absent=True) if absent else (dev_eval(model, toks, data, device, a), None)
+            ev0, cw0, nm0 = dev_eval_all(model, toks, data, device, a, absent=absent, names=names)
             m0 = L.summarize(ev0)
             st = {"epoch": 1, "step": 0, "globalStep": 0, "baseEvals": ev0, "bestEvals": ev0, "bestEpoch": 0,
-                  "best": m0["mrr"], "history": [{"epoch": 0, **m0, **cw_fields(cw0), "devSeconds": time.monotonic() - t}],
+                  "best": m0["mrr"], "history": [{"epoch": 0, **m0, **cw_fields(cw0), **(nm0 or {}),
+                                                  "devSeconds": time.monotonic() - t}],
                   "bestParams": L.trainable_state(model) if a.stage == "final" else None, "losses": [],
                   "docsPerStep": [], "trainSeconds": 0.0, "done": False}
             if absent:
                 st.update(epochEvals={0: ev0}, devAbsent={0: cw0}, absLosses=[], absHistory=[])
-            if a.stage == "final" and a.select == "absent":
+            elif names:
+                st.update(epochEvals={0: ev0})
+            if a.stage == "final" and online:
                 # J's best-MRR epoch and params, the export when no epoch lands in the MRR band
                 st.update(mrrBest=m0["mrr"], mrrEpoch=0, mrrParams=st["bestParams"])
-            L.progress(f"{out}: epoch 0 dev MRR {m0['mrr']:.4f} r@10 {m0['recall@10']:.4f}")
+            L.progress(f"{out}: epoch 0 dev MRR {m0['mrr']:.4f} r@10 {m0['recall@10']:.4f}"
+                       + (f" name MRR {nm0['nameMrr']:.4f} top-1 {nm0['nameTop1']:.4f}" if nm0 else ""))
         t_run = time.monotonic()
         extra = None
         if a.model == "cre" and a.stage == "final":
@@ -884,9 +997,9 @@ def run(a, argv):
                 probe.tick(st["globalStep"])
                 ck.at_step(st["globalStep"], state)
             t = time.monotonic()
-            ev, cw = dev_eval(model, toks, data, device, a, absent=True) if absent else (dev_eval(model, toks, data, device, a), None)
+            ev, cw, nm = dev_eval_all(model, toks, data, device, a, absent=absent, names=names)
             m = L.summarize(ev)
-            st["history"].append({"epoch": epoch, **m, **cw_fields(cw),
+            st["history"].append({"epoch": epoch, **m, **cw_fields(cw), **(nm or {}),
                                   "loss": float(np.mean(st["losses"])) if st["losses"] else None,
                                   **({"absLoss": float(np.mean(st["absLosses"])) if st["absLosses"] else None}
                                      if absent else {}),
@@ -894,9 +1007,11 @@ def run(a, argv):
             if absent:
                 st["epochEvals"][epoch], st["devAbsent"][epoch] = ev, cw
                 st["absLosses"] = []
-            if a.select == "absent":
+            elif names:
+                st["epochEvals"][epoch] = ev
+            if online:
                 # with a fixed --mrr-ref each epoch's eligibility is final, so the choice is online
-                sel = L.select_epoch(st["history"], "absent", a.mrr_band, a.mrr_ref)
+                sel = L.select_epoch(st["history"], a.select, a.mrr_band, a.mrr_ref)
                 if sel == epoch:
                     st.update(best=m["mrr"], bestEpoch=epoch, bestEvals=ev)
                     if a.stage == "final":
@@ -915,12 +1030,12 @@ def run(a, argv):
         st["trainSeconds"] += time.monotonic() - t_run
 
     sel_info = None
-    if a.select == "absent":
+    if online:
         # without --mrr-ref the band's reference is only known at the end
         # the band check is a recorded verdict (selection.inBand, read by gm738_go_rule.py
         # --final-result), never a stop: a final run always exports and writes its metrics
-        sel = L.select_epoch(st["history"], "absent", a.mrr_band, a.mrr_ref)
-        sel_info = {"rule": "absent", "band": a.mrr_band, "ref": a.mrr_ref, "inBand": sel is not None}
+        sel = L.select_epoch(st["history"], a.select, a.mrr_band, a.mrr_ref)
+        sel_info = {"rule": a.select, "band": a.mrr_band, "ref": a.mrr_ref, "inBand": sel is not None}
         if sel is None:
             sel = L.select_epoch(st["history"], "mrr")
             sel_info["fallback"] = "no epoch >= 1 in the MRR band; best MRR"
@@ -946,6 +1061,9 @@ def run(a, argv):
             "checkpointBytes": (out / "checkpoint.pt").stat().st_size}
     if absent:
         info["absent"] = dict(data.absent_info, devAbsent={str(k): v for k, v in sorted(st["devAbsent"].items())})
+    if names:
+        info["names"] = dict(data.names_info, history=[{k: h.get(k) for k in ("epoch", "mrr", "nameMrr", "nameTop1", "nameN")}
+                                                       for h in st["history"]])
     if sel_info is not None:
         info["selection"] = sel_info
     ok = True
@@ -983,7 +1101,8 @@ def parse(argv):
     ap.add_argument("--control", choices=["none", "shuffled"], default="none")
     ap.add_argument("--mode", choices=["full", "lora"], default="full")
     ap.add_argument("--rank", type=int, default=16)
-    ap.add_argument("--lora-targets", default="query,key,value,dense,up_gated_layer,down_layer")
+    ap.add_argument("--lora-targets", help=f"module names, comma-separated (default for jina: {JINA_LORA_TARGETS}; "
+                    f"cre: required, a subset of {','.join(CRE_LORA_TARGETS)})")
     ap.add_argument("--lr", type=float, required=True)
     ap.add_argument("--tau", type=float, default=0.05)
     ap.add_argument("--tau-t", dest="tau_t", type=float, default=1.0, help="teacher temperature of the KL term")
@@ -1010,9 +1129,11 @@ def parse(argv):
     ap.add_argument("--absent-per-step", type=int, default=8, help="absent rows per step")
     ap.add_argument("--absent-docs", type=int, default=7, help="judged candidates per absent row per step")
     ap.add_argument("--absent-tau", type=float, default=0.05, help="tau_p of the absent term")
-    ap.add_argument("--select", choices=["mrr", "absent"], default="mrr", help="epoch selection rule")
-    ap.add_argument("--mrr-band", type=float, default=0.010, help="--select absent: MRR band below the reference")
-    ap.add_argument("--mrr-ref", type=float, help="--select absent: the band's reference MRR (default: the run's best)")
+    ap.add_argument("--names-dir", help="gm761/names.py output (train.jsonl, dev.jsonl, manifest.json); $VARs expanded")
+    ap.add_argument("--select", choices=["mrr", "absent", "name"], default="mrr", help="epoch selection rule")
+    ap.add_argument("--mrr-band", type=float, default=0.010, help="--select absent|name: MRR band below the reference")
+    ap.add_argument("--mrr-ref", type=float,
+                    help="--select absent|name: the band's reference MRR (absent: default the run's best; name: required)")
     q = ap.add_argument_group("--stage qat")
     q.add_argument("--init-weights", help="safetensors of the trainable parameters the qat run starts from; $VARs expanded")
     q.add_argument("--init-sha256", help="refuse --init-weights unless trainlib.params_sha256 of it is this")
@@ -1022,6 +1143,10 @@ def parse(argv):
                         "not part of the config")
     L.add_common_args(ap)
     a = ap.parse_args(argv)
+    lora_explicit = a.lora_targets is not None
+    if not lora_explicit:
+        # the stored default keeps every earlier config (and its sha256) unchanged
+        a.lora_targets = JINA_LORA_TARGETS
     if a.stage == "qat":
         if a.model != "cre":
             ap.error("--stage qat is route cre's only")
@@ -1029,22 +1154,33 @@ def parse(argv):
             ap.error("--stage qat needs --init-weights, --init-sha256 and --steps >= 1")
         if a.bf16:
             ap.error("--stage qat trains in fp32 (bf16 would blur the quantisation grid); drop --bf16")
-        if a.control != "none" or a.mode != "full" or a.absent_dir:
-            ap.error("--stage qat has no control, LoRA or absent term")
+        if a.control != "none" or a.mode != "full" or a.absent_dir or a.names_dir:
+            ap.error("--stage qat has no control, LoRA, absent term or name rows")
     else:
         # a grid / final config (and its sha) does not depend on the qat options;
         # --export-minutes stays for cre's final stage (its S2 probe)
         for k in QAT_ARGS:
             if not (k == "export_minutes" and a.model == "cre" and a.stage == "final"):
                 delattr(a, k)
-    if a.mode == "lora" and a.model != "jina":
-        ap.error("--mode lora is route J's (jina) only")
+    if a.mode == "lora" and a.model == "cre":
+        if not lora_explicit:
+            ap.error(f"--mode lora --model cre needs --lora-targets, a subset of {','.join(CRE_LORA_TARGETS)} "
+                     "(jina's default names match no NomicBert module)")
+        bad = [t for t in lora_targets(a) if t not in CRE_LORA_TARGETS]
+        if bad or not lora_targets(a):
+            ap.error(f"--lora-targets {a.lora_targets}: {bad or 'none'} not NomicBert's ({','.join(CRE_LORA_TARGETS)})")
+    elif a.mode == "lora" and a.model != "jina":
+        ap.error("--mode lora is jina's and cre's only")
     if (a.absent_weight > 0 or a.select == "absent") and not a.absent_dir:
         ap.error("--absent-weight > 0 and --select absent need --absent-dir")
     if a.absent_weight < 0 or a.absent_per_step < 1 or a.absent_docs < 1 or a.absent_tau <= 0:
         ap.error("--absent-weight >= 0, --absent-per-step >= 1, --absent-docs >= 1, --absent-tau > 0")
     if a.stage == "final" and a.select == "absent" and a.mrr_ref is None:
         ap.error("a final stage with --select absent needs --mrr-ref (the epoch is chosen online)")
+    if a.select == "name" and (not a.names_dir or a.mrr_ref is None):
+        ap.error("--select name needs --names-dir and --mrr-ref")
+    if a.names_dir and a.absent_dir:
+        ap.error("--names-dir and --absent-dir are not combined")
     return a
 
 

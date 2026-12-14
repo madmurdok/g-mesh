@@ -58,6 +58,41 @@ def checkout_words(corpus):
     return words
 
 
+IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+
+
+def mechanical_candidates(rows, language):
+    """(candidates, names) of one snapshot's node rows (mappings with kind, name,
+    qualifiedName, filePath, signature, docComment, language). names: {name: [every
+    embeddable row carrying it]}, in row order. candidates: one row per name, the first
+    in row order, of the embeddable, non-test Function/Type/Variable declarations in
+    `language` whose name has >= 4 characters, is an identifier and is carried by at
+    most three embeddable rows."""
+    names = {}
+    for r in rows:
+        if embeddable(r["docComment"], r["signature"]):
+            names.setdefault(r["name"], []).append(r)
+    picked = [
+        r
+        for r in rows
+        if r["language"] == language
+        and r["kind"] in ("Function", "Type", "Variable")
+        and embeddable(r["docComment"], r["signature"])
+        and not TEST_PATH.search(r["filePath"])
+        and not TEST_QNAME.search(r["qualifiedName"])
+        and len(r["name"]) >= 4
+        and IDENT.fullmatch(r["name"])
+        and len(names[r["name"]]) <= 3
+    ]
+    # One query per name: the first sampled declaration stands for all.
+    seen, unique = set(), []
+    for r in picked:
+        if r["name"] not in seen:
+            seen.add(r["name"])
+            unique.append(r)
+    return unique, names
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=150)
@@ -69,30 +104,7 @@ def main():
     candidates = {}
     mechanical_expected = {}
     for c, rs in rows.items():
-        names = {}
-        for r in rs:
-            if embeddable(r["docComment"], r["signature"]):
-                names.setdefault(r["name"], []).append(r)
-        candidates[c] = [
-            r
-            for r in rs
-            if r["language"] == LANGUAGE[c]
-            and r["kind"] in ("Function", "Type", "Variable")
-            and embeddable(r["docComment"], r["signature"])
-            and not TEST_PATH.search(r["filePath"])
-            and not TEST_QNAME.search(r["qualifiedName"])
-            and len(r["name"]) >= 4
-            and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", r["name"])
-            and len(names[r["name"]]) <= 3
-        ]
-        # One query per name: the first sampled declaration stands for all.
-        seen, unique = set(), []
-        for r in candidates[c]:
-            if r["name"] not in seen:
-                seen.add(r["name"])
-                unique.append(r)
-        candidates[c] = unique
-        mechanical_expected[c] = names
+        candidates[c], mechanical_expected[c] = mechanical_candidates(rs, LANGUAGE[c])
 
     for c in args.corpora:
         rng = random.Random(f"{args.seed}:{c}")
