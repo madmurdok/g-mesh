@@ -545,7 +545,13 @@ fn search_ctx(vectors: usize) -> (tempfile::TempDir, QueryCtx) {
             rusqlite::params![id],
         )
         .unwrap();
-        insert(&conn, &id, &opposed_vector(i), "v1").unwrap();
+        insert(
+            &conn,
+            &id,
+            &opposed_vector(i),
+            &crate::embedding::model::embedding_version(crate::embedding::DEFAULT_MODEL_NAME),
+        )
+        .unwrap();
     }
     let embedding = Arc::new(fake_pipeline(&dir.path().join("model"), None, &Counters::default()));
     let ctx = QueryCtx { embedding, ..QueryCtx::for_test(&Arc::new(IndexStore::new(conn))) };

@@ -62,6 +62,11 @@ BINS = {
     "base": Path(os.environ.get("BIN_BASE", "/private/tmp/claude-502/gm698s16/base")),
     "enr": Path(os.environ.get("BIN_ENR", "/private/tmp/claude-502/gm698s16/enr")),
 }
+# GM-759: embedder arms, one binary (BIN_NEW). An arm is <embedder>[-off]; the embedder is
+# chosen by G_MESH_EMBED_MODEL, its weights by EMBED_DIR_<EMBEDDER> (G_MESH_MODEL_DIR).
+EMBED_ARMS = {f"{e}{sfx}": (e, sfx == "-off") for e in ("jina", "cre") for sfx in ("", "-off")}
+for _a in EMBED_ARMS:
+    BINS[_a] = BINS["new"]
 RERANK_DIR = os.environ.get(
     "G_MESH_RERANK_MODEL_DIR",
     str(ROOT.parent / "g-mesh" / "eval" / "embedding" / "work" / "models" / "ms-marco-MiniLM-L6-v2"),
@@ -208,6 +213,14 @@ def env_for(arm):
         env["G_MESH_RERANK_MODEL_DIR"] = qat_dir
         if os.environ.get("QAT_BETA"):
             env["G_MESH_RERANK_BETA"] = os.environ["QAT_BETA"]
+    if arm in EMBED_ARMS:  # GM-759: embedder A/B; rerank is the shipped l6 at the variant's pinned beta
+        emb, off = EMBED_ARMS[arm]
+        env["G_MESH_EMBED_MODEL"] = emb
+        env["G_MESH_MODEL_DIR"] = os.environ["EMBED_DIR_" + emb.upper()]
+        env["G_MESH_RERANK_MODEL"] = "l6"
+        env.pop("G_MESH_RERANK_BETA", None)
+        if off:
+            env["G_MESH_RERANK"] = "off"
     if arm == "off":  # off runs the BIN_T4 binary (the caller points it at the new build)
         env["G_MESH_RERANK"] = "off"
     return env
@@ -300,11 +313,11 @@ def run_arm(arm, label):
             r = shim.call("get_file_outline", {"file_path": "core/src/main.rs"})
             if not r.get("result", {}).get("isError") and "error" not in r:
                 break
-            if time.time() - t > 3600:
+            if time.time() - t > float(os.environ.get("READY_TIMEOUT", "3600")):
                 raise RuntimeError("structural index never answered")
             time.sleep(5)
         while phase() != "ready":
-            if time.time() - t > 3600:
+            if time.time() - t > float(os.environ.get("READY_TIMEOUT", "3600")):
                 raise RuntimeError(f"index never ready (phase {phase()})")
             progress(f"{label} indexing phase={phase()}", 0, 1)
             time.sleep(3)
@@ -384,6 +397,8 @@ def main_run():
         label = f"{arm}#{n + 1}"
         progress(f"arm {label} start", n, len(arms))
         aenv = dict(env, H=str(H) + ("-base" if arm == "base" else "-new"))  # GM-700/S26: one home per binary
+        if arm in EMBED_ARMS:  # GM-759: one pre-embedded home per embedder, shared by its on/off arms
+            aenv["H"] = str(H) + "-" + EMBED_ARMS[arm][0]
         p = subprocess.run(["/usr/bin/time", "-p", sys.executable, __file__, "arm", arm, label],
                            env=aenv, capture_output=True, text=True)
         tp = dict(re.findall(r"^(real|user|sys)\s+([0-9.]+)", p.stderr, re.M))

@@ -152,13 +152,14 @@ pub(crate) fn nodes_with_vectors<'a>(
     Ok(found)
 }
 
-/// How many vectors belong to a node still in the graph: the set
-/// `graph::search` ranks from.
-pub fn count_embedded_nodes(conn: &Connection) -> Result<u64> {
-    let count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM vectors v JOIN nodes n ON n.id = v.nodeId", [], |row| {
-            row.get(0)
-        })?;
+/// How many vectors made under `version` belong to a node still in the
+/// graph: the set `graph::search` ranks from.
+pub fn count_embedded_nodes(conn: &Connection, version: &str) -> Result<u64> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM vectors v JOIN nodes n ON n.id = v.nodeId WHERE v.embeddingVersion = ?1",
+        [version],
+        |row| row.get(0),
+    )?;
     Ok(u64::try_from(count).unwrap_or(0))
 }
 

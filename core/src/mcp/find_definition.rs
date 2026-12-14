@@ -554,7 +554,14 @@ pub(crate) enum SemanticRung<'a> {
     Deferred { embedding: &'a EmbeddingPipeline, shapes: &'a QueryShapes, reached: Cell<Option<String>> },
     /// Second pass: `name`'s query vector, embedded with no lock held. `None`
     /// when the model could not embed it, which refuses as before.
-    Embedded { name: &'a str, query: Option<&'a [f32]>, shapes: &'a QueryShapes },
+    /// `embedding` is the pipeline that embedded it: its version picks the
+    /// comparable vectors and its variant the floors.
+    Embedded {
+        name: &'a str,
+        query: Option<&'a [f32]>,
+        embedding: &'a EmbeddingPipeline,
+        shapes: &'a QueryShapes,
+    },
 }
 
 impl<'a> SemanticRung<'a> {
@@ -942,19 +949,25 @@ fn by_semantic_neighbours(
             // A placeholder the driver discards for the second pass's answer.
             return None;
         }
-        SemanticRung::Embedded { name: embedded, query, .. } => {
+        SemanticRung::Embedded { name: embedded, query, embedding, .. } => {
             debug_assert_eq!(*embedded, name, "the second pass resolves the name the first one stopped at");
             if *embedded != name {
                 return None;
             }
-            (*query)?
+            ((*query)?, *embedding)
         }
     };
-    let page = super::search_code::search(conn, query, SEMANTIC_CANDIDATES, None).ok()?;
+    let (query, embedding) = query;
+    let page =
+        super::search_code::search(conn, query, embedding.embedding_version(), SEMANTIC_CANDIDATES, None)
+            .ok()?;
+    let variant = embedding.variant();
     let results: Vec<DefinitionCandidate> = page
         .results
         .into_iter()
-        .filter(|hit| hit.score >= similarity::floor(&hit.language) && !shapes.refuses(&hit.language, name))
+        .filter(|hit| {
+            hit.score >= similarity::floor(variant, &hit.language) && !shapes.refuses(&hit.language, name)
+        })
         .map(DefinitionCandidate::from)
         .collect();
     if results.is_empty() {

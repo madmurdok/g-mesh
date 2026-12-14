@@ -266,6 +266,22 @@ model fetch` again after upgrading** (then restart the daemon with `g-mesh
 stop`): releases before it did not download the rerank model, and an upgrade
 does not fetch it for you.
 
+`G_MESH_EMBED_MODEL` (or `[embedding] model`) selects the embedding model:
+`jina` (the default) or `cre`, a code-search fine-tune of CodeRankEmbed
+([ADR 0045](docs/adr/0045-embedding-model-variant.md)). `cre` is not published
+yet, so selecting it keeps `jina`; each model has its own floors and rerank
+blend weight, and an index is re-embedded when the model changes. Model names
+are matched ignoring case, and an alias names its model: a config that says
+`model = "jina"`, `"cre"` or `"Jina-Embeddings-V2-Base-Code"` now selects that
+pinned model in its own directory, where it used to name a custom model under
+`~/.g-mesh/models/<that name>`. An unknown `G_MESH_EMBED_MODEL` is ignored with
+one log line, and the project's `[embedding] model` applies. `g-mesh init`
+writes no `[embedding] model` into `config.toml`, and `g-mesh config` writes one
+only when you answer its prompt; the `model = "jina-embeddings-v2-base-code"`
+line older releases' `init` wrote there is removed once per project, so a
+project that never chose a model follows the default. A model line written
+after that, the default's name included, is your choice and is kept.
+
 **If you are comparing two indexes, point `G_MESH_MODEL_DIR` at an empty
 directory in both arms.** Embedding generation, not indexing, dominates a
 re-index: measured on go-gin (GM-372), 142.9s with the weights present against

@@ -84,19 +84,26 @@ def round_down_2(x):
     return math.floor(x * 100.0 + 1e-9) / 100.0
 
 
-def fit_floor_raw(scores):
+def fit_floor_raw(scores, rate=MAX_FALSE_ALARM):
     s = sorted(scores)
-    k = math.floor(MAX_FALSE_ALARM * len(s) + 1e-9)
+    k = math.floor(rate * len(s) + 1e-9)
     return s[min(k, len(s) - 1)], k, len(s)
 
 
-def fit_floors(outcomes):
+def fit_pool(outcomes):
+    """language -> top scores of the FIT pool: rank-1 positives, mechanical or not held out."""
     scores = {}
     for o in outcomes:
         in_fit = o["mechanical"] or not o["held_out"]
         if o["positive"] and in_fit and o["rank"] == 1 and o["top"] is not None:
             scores.setdefault(o["language"], []).append(o["top"])
-    raw = {l: fit_floor_raw(s) for l, s in scores.items()}
+    return scores
+
+
+def fit_floors(outcomes, rates=None):
+    """Per language the FIT pool cut at `rates[language]` (default MAX_FALSE_ALARM)."""
+    rates = rates or {}
+    raw = {l: fit_floor_raw(s, rates.get(l, MAX_FALSE_ALARM)) for l, s in fit_pool(outcomes).items()}
     return {l: round_down_2(r[0]) for l, r in raw.items()}, raw
 
 

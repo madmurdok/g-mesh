@@ -582,7 +582,9 @@ class MakeQatJob(QatWorld):
 
     def test_the_job_starts_from_the_init_export_and_loads_as_a_job(self):
         run = self.init_run()
-        with contextlib.redirect_stdout(io.StringIO()):
+        # A data root that does not hold the run, so the init root is written as an absolute path.
+        with mock.patch.dict(os.environ, {"GMESH_DATA": str(self.root / "data-root")}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             path = MJ.write("rr-qat", MJ.qat_job(run), self.root / "jobs")
         import gpu_train
         job = gpu_train.load_job(path)
