@@ -33,6 +33,7 @@ use tokenizers::TruncationParams;
 
 use crate::embedding::ce_text::split_words;
 use crate::embedding::model::{ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
+use crate::embedding::variant::{EmbedVariant, CRE_L6_BETA, CRE_QAT_BETA};
 
 /// Which cross-encoder reranks: `[rerank] model` in the global config or
 /// [`RERANK_MODEL_ENV`], `l6` by default (ADR 0044).
@@ -65,8 +66,25 @@ pub(crate) struct VariantSpec {
     pub(crate) tokenizer_size: u64,
     pub(crate) tokenizer_sha256: &'static str,
     /// The cosine's weight in the blend `logit + beta * cosine`, fitted
-    /// against this variant's logits.
-    pub(crate) beta: f64,
+    /// against this variant's logits and each embedding variant's cosines.
+    pub(crate) betas: Betas,
+}
+
+/// One rerank variant's blend weight per embedding variant whose cosines it
+/// blends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Betas {
+    pub(crate) jina: f64,
+    pub(crate) cre: f64,
+}
+
+impl Betas {
+    pub(crate) const fn of(&self, embed: EmbedVariant) -> f64 {
+        match embed {
+            EmbedVariant::Jina => self.jina,
+            EmbedVariant::Cre => self.cre,
+        }
+    }
 }
 
 /// Marks a `qat` pin that does not exist until the model is uploaded:
@@ -86,7 +104,7 @@ pub(crate) const QAT: VariantSpec = VariantSpec {
     onnx_sha256: "9eb66866978b8b7bf02e7f46cd6f005019151a1ebf03b65e0de4883ab44ea633",
     tokenizer_size: 711_396,
     tokenizer_sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
-    beta: UNFITTED_BETA,
+    betas: Betas { jina: UNFITTED_BETA, cre: CRE_QAT_BETA },
 };
 
 pub(crate) const L6: VariantSpec = VariantSpec {
@@ -99,7 +117,7 @@ pub(crate) const L6: VariantSpec = VariantSpec {
     onnx_sha256: "c80a8b34256ea453093d612e3ac48d3d965a0c0a48c7906709af8b8e28461bf9",
     tokenizer_size: 711_396,
     tokenizer_sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
-    beta: 40.0,
+    betas: Betas { jina: 20.0, cre: CRE_L6_BETA },
 };
 
 impl RerankVariant {
@@ -134,24 +152,35 @@ impl RerankVariant {
     }
 
     /// Whether the variant's pins are real: its repo and commit are not
-    /// [`UNPUBLISHED`] and its beta is not [`UNFITTED_BETA`]. An unpublished
+    /// [`UNPUBLISHED`], so `g-mesh model fetch` can add it. An unpublished
     /// variant is loaded only from [`RERANK_MODEL_DIR_ENV`] with
     /// `G_MESH_RERANK_BETA` set; otherwise its [`Self::fallback`] stands in.
+    /// Whether its beta is fitted depends on the embedding variant loaded:
+    /// [`Self::fitted_for`].
     pub fn published(self) -> bool {
         #[cfg(test)]
         if PRETEND_PUBLISHED.with(std::cell::Cell::get) {
             return true;
         }
-        self.spec().check_published().is_ok() && self.spec().beta.is_finite()
+        self.spec().check_published().is_ok()
     }
 
-    /// The blend weight, refused while it is [`UNFITTED_BETA`].
-    pub fn beta(self) -> Result<f64> {
-        let beta = self.spec().beta;
+    /// Whether the variant's beta over `embed`'s cosines is fitted (not
+    /// [`UNFITTED_BETA`]). A variant with a fallback and no fitted beta for
+    /// the loaded embedding stands in with the fallback unless
+    /// `G_MESH_RERANK_BETA` gives one.
+    pub fn fitted_for(self, embed: EmbedVariant) -> bool {
+        self.spec().betas.of(embed).is_finite()
+    }
+
+    /// The blend weight over `embed`'s cosines, refused while it is
+    /// [`UNFITTED_BETA`].
+    pub fn beta(self, embed: EmbedVariant) -> Result<f64> {
+        let beta = self.spec().betas.of(embed);
         if !beta.is_finite() {
             bail!(
-                "the {} rerank model's blend weight is not fitted yet; set {} to measure it, or \
-                 {}=l6",
+                "the {} rerank model's blend weight over {embed} cosines is not fitted yet; set {} to \
+                 measure it, or {}=l6",
                 self.name(),
                 crate::knobs::RERANK_BETA.name,
                 RERANK_MODEL_ENV
@@ -508,9 +537,12 @@ pub struct RerankSettings {
     /// `variant` itself is loaded; a fallback or a stand-in for an
     /// unpublished variant ranks at its own beta.
     pub beta_override: Option<f64>,
-    /// The variant a setting asked for that is not published
-    /// ([`RerankVariant::published`]); `variant` is its stand-in.
+    /// The variant a setting asked for that `variant` stands in for: not
+    /// published ([`RerankVariant::published`]), or, with `unfitted`, with
+    /// no beta fitted over the loaded embedding's cosines.
     pub unpublished: Option<RerankVariant>,
+    /// `unpublished` is stood in for because its beta is unfitted.
+    pub unfitted: bool,
 }
 
 impl RerankSettings {
@@ -524,6 +556,7 @@ impl RerankSettings {
             fallback_dir: None,
             beta_override: None,
             unpublished: None,
+            unfitted: false,
         }
     }
 
@@ -617,10 +650,15 @@ pub struct OutcomeRecord {
     /// True when `variant` is the fallback for a missing default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fallback: bool,
-    /// The unpublished variant a setting asked for; `variant` is its
-    /// stand-in.
+    /// The variant a setting asked for that `variant` stands in for: one
+    /// not published, or (with `unfitted`) one with no beta fitted over the
+    /// loaded embedding's cosines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<RerankVariant>,
+    /// True when `variant` stands in because the asked-for variant's beta
+    /// over the loaded embedding's cosines is not fitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfitted: bool,
 }
 
 impl OutcomeRecord {
@@ -663,6 +701,8 @@ pub struct Reranker {
     /// outside a daemon.
     outcome_file: OnceLock<PathBuf>,
     log: Log,
+    /// The embedding variant whose cosines are blended: it picks the beta.
+    embed: EmbedVariant,
 }
 
 impl Reranker {
@@ -680,6 +720,7 @@ impl Reranker {
                         fallback_dir: None,
                         beta_override: None,
                         unpublished: None,
+                        unfitted: false,
                     }
                 })
             }),
@@ -690,6 +731,7 @@ impl Reranker {
             missing_hint_sent: AtomicBool::new(false),
             outcome_file: OnceLock::new(),
             log: Box::new(|line| crate::log_line!("{line}")),
+            embed: EmbedVariant::DEFAULT,
         }
     }
 
@@ -703,12 +745,14 @@ impl Reranker {
                 fallback_dir: None,
                 beta_override: None,
                 unpublished: None,
+                unfitted: false,
             }),
             loader: Box::new(|_, _| bail!("off")),
             outcome: OnceLock::from(Outcome::Off),
             missing_hint_sent: AtomicBool::new(false),
             outcome_file: OnceLock::new(),
             log: Box::new(|_| {}),
+            embed: EmbedVariant::DEFAULT,
         }
     }
 
@@ -736,6 +780,7 @@ impl Reranker {
             missing_hint_sent: AtomicBool::new(false),
             outcome_file: OnceLock::new(),
             log: Box::new(log),
+            embed: EmbedVariant::DEFAULT,
         }
     }
 
@@ -748,6 +793,13 @@ impl Reranker {
             |dir, variant| Ok(Box::new(CrossEncoder::load(dir, variant)?) as Box<dyn Scorer>),
             log,
         )
+    }
+
+    /// This rerank blending over `embed`'s cosines, at `(embed, variant)`'s
+    /// beta. Set before the first call that resolves the rerank.
+    pub(crate) fn for_embed(mut self, embed: EmbedVariant) -> Self {
+        self.embed = embed;
+        self
     }
 
     /// The scorer, loading it on the first call. `None` when the rerank is
@@ -782,11 +834,30 @@ impl Reranker {
             let settings = (self.settings)();
             let selected = settings.variant;
             let unpublished = settings.unpublished;
-            let (outcome, variant, dir, fallback) = if settings.enabled {
+            let settled_unfitted = settings.unfitted;
+            let (outcome, variant, dir, fallback, unpublished, unfitted) = if settings.enabled {
                 let (variant, model_dir, fallback, beta_override) = settings.resolve_fallback();
+                // A beta set for `variant` keeps it; otherwise a variant with
+                // no beta fitted over the loaded embedding's cosines stands
+                // in with its fallback, from the fallback's own directory.
+                let (variant, model_dir, unpublished, unfitted) = match variant.fallback() {
+                    Some(stand_in) if beta_override.is_none() && !variant.fitted_for(self.embed) => {
+                        (stand_in, rerank_model_dir_from(None, stand_in), Some(variant), true)
+                    }
+                    _ => (variant, model_dir, unpublished, settled_unfitted),
+                };
                 let dir = model_dir.as_ref().ok().cloned();
                 let shown_dir = dir.as_deref().unwrap_or(Path::new("?")).display();
-                if let Some(asked) = unpublished {
+                if let (true, Some(asked)) = (unfitted, unpublished) {
+                    (self.log)(&format!(
+                        "{prefix}rerank model {asked} has no blend weight fitted over {embed} cosines - \
+                         search_code ranks with {variant} from {shown_dir} at {variant}'s own beta; set {} \
+                         to measure {asked}",
+                        crate::knobs::RERANK_BETA.name,
+                        embed = self.embed,
+                        prefix = crate::log::role_prefix()
+                    ));
+                } else if let Some(asked) = unpublished {
                     (self.log)(&format!(
                         "{prefix}rerank model {asked} is not published yet - search_code ranks with \
                          {variant} from {shown_dir} at {variant}'s own beta",
@@ -799,16 +870,22 @@ impl Reranker {
                         prefix = crate::log::role_prefix()
                     ));
                 }
-                let loaded = beta_override.map_or_else(|| variant.beta(), Ok).and_then(|beta| {
+                let loaded = beta_override.map_or_else(|| variant.beta(self.embed), Ok).and_then(|beta| {
                     model_dir.and_then(|dir| (self.loader)(&dir, variant)).map(|scorer| (scorer, beta))
                 });
                 let outcome = match loaded {
                     Ok((scorer, beta)) => Outcome::Loaded { scorer, beta },
                     Err(err) => {
-                        let advice = if variant.published() {
-                            "Run g-mesh model fetch to enable it."
+                        let advice = if beta_override.is_none() && !variant.fitted_for(self.embed) {
+                            format!(
+                                "Its blend weight over {} cosines is not fitted; set {} to measure it.",
+                                self.embed,
+                                crate::knobs::RERANK_BETA.name
+                            )
+                        } else if variant.published() {
+                            "Run g-mesh model fetch to enable it.".to_string()
                         } else {
-                            "It is not published yet, so g-mesh model fetch cannot add it."
+                            "It is not published yet, so g-mesh model fetch cannot add it.".to_string()
                         };
                         (self.log)(&format!(
                             "{prefix}rerank model {variant} is not available ({err:#}) - \
@@ -822,9 +899,9 @@ impl Reranker {
                         }
                     }
                 };
-                (outcome, Some(variant), dir, fallback)
+                (outcome, Some(variant), dir, fallback, unpublished, unfitted)
             } else {
-                (Outcome::Off, None, settings.model_dir.ok(), false)
+                (Outcome::Off, None, settings.model_dir.ok(), false, unpublished, false)
             };
             if let Some(path) = self.outcome_file.get() {
                 let record = OutcomeRecord {
@@ -834,6 +911,7 @@ impl Reranker {
                     variant,
                     fallback,
                     unpublished: variant.and(unpublished),
+                    unfitted,
                 };
                 let written = serde_json::to_string(&record)
                     .map_err(anyhow::Error::from)
@@ -898,7 +976,10 @@ mod tests {
 
     /// The variant `testdata/rerank_parity.json` was written from.
     const FIXTURE_VARIANT: RerankVariant = RerankVariant::L6;
-    const L6_BETA: f64 = L6.beta;
+    const L6_BETA: f64 = L6.betas.jina;
+
+    /// The weight the tie tests' exact arithmetic is written for.
+    const TIE_BETA: f64 = 40.0;
 
     #[derive(serde::Deserialize)]
     struct Fixture {
@@ -970,7 +1051,7 @@ mod tests {
     #[test]
     fn the_fixture_was_made_with_this_window_and_blend() {
         let fixture = fixture();
-        assert_eq!((fixture.k, fixture.beta), (WINDOW, FIXTURE_VARIANT.spec().beta));
+        assert_eq!((fixture.k, fixture.beta), (WINDOW, FIXTURE_VARIANT.spec().betas.jina));
         assert!(fixture.cases.len() >= 18);
     }
 
@@ -990,7 +1071,7 @@ mod tests {
     fn ties_keep_the_embedding_order() {
         // 0 + 40 * 0.5 == 10 + 40 * 0.25 == 20 exactly.
         let order =
-            blended_order(&[0.0, 10.0, 0.0, 10.0, -1.0], &[0.5, 0.25, 0.5, 0.25, 0.75], L6_BETA).unwrap();
+            blended_order(&[0.0, 10.0, 0.0, 10.0, -1.0], &[0.5, 0.25, 0.5, 0.25, 0.75], TIE_BETA).unwrap();
         assert_eq!(order, vec![4, 0, 1, 2, 3]);
     }
 
@@ -1008,7 +1089,7 @@ mod tests {
         // Three exact blend levels: 20, 30, 40 (logit 10k + 40 * 0.5).
         let logits: Vec<f32> = (0..WINDOW).map(|i| (i % 3) as f32 * 10.0).collect();
         let cosines = vec![0.5; WINDOW];
-        let order = blended_order(&logits, &cosines, L6_BETA).unwrap();
+        let order = blended_order(&logits, &cosines, TIE_BETA).unwrap();
         let expected: Vec<usize> =
             [2, 1, 0].iter().flat_map(|&level| (0..WINDOW).filter(move |i| i % 3 == level)).collect();
         assert_eq!(order, expected);
@@ -1247,6 +1328,7 @@ mod tests {
                 variant: Some(RerankVariant::L6),
                 fallback: false,
                 unpublished: None,
+                unfitted: false,
             })
         );
         std::fs::remove_file(&path).unwrap();
@@ -1279,6 +1361,7 @@ mod tests {
                 variant: None,
                 fallback: false,
                 unpublished: None,
+                unfitted: false,
             })
         );
         std::fs::write(&path, "not json").unwrap();
@@ -1375,10 +1458,10 @@ mod tests {
             }
             let cosines: Vec<f64> = case.rows.iter().map(|row| row.cosine).collect();
             let order =
-                ids_in(&case, &blended_order(&logits, &cosines, FIXTURE_VARIANT.spec().beta).unwrap());
+                ids_in(&case, &blended_order(&logits, &cosines, FIXTURE_VARIANT.spec().betas.jina).unwrap());
             let blend = |id: &str| {
                 let row = case.rows.iter().find(|row| row.id == id).unwrap();
-                row.logit + FIXTURE_VARIANT.spec().beta * row.cosine
+                row.logit + FIXTURE_VARIANT.spec().betas.jina * row.cosine
             };
             let position = |id: &str| order.iter().position(|other| other == id).unwrap();
             for (i, higher) in case.order.iter().enumerate() {

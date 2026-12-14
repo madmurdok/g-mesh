@@ -484,6 +484,40 @@ mod tests {
         assert_eq!(ids, vec!["embedded_by_fp32", "embedded_from_full_text"]);
     }
 
+    /// Under `cre`, a vector stored under jina's version is owed a re-embed
+    /// and one stored under CRE's own version is not.
+    #[test]
+    fn under_cre_a_jina_vector_is_a_candidate_and_a_cre_vector_is_not() {
+        use crate::embedding::EmbedVariant;
+        let mut conn = open_conn();
+        apply_diff(
+            &mut conn,
+            &Diff {
+                upsert_nodes: vec![
+                    node("embedded_by_jina", Some("does a thing"), None),
+                    node("embedded_by_cre", Some("does another thing"), None),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cre = EmbedVariant::Cre.embedding_version();
+        let zeros = [0.0; crate::embedding::EMBEDDING_DIM];
+        crate::storage::vectors::insert(
+            &conn,
+            "embedded_by_jina",
+            &zeros,
+            &EmbedVariant::Jina.embedding_version(),
+        )
+        .unwrap();
+        crate::storage::vectors::insert(&conn, "embedded_by_cre", &zeros, &cre).unwrap();
+
+        assert_eq!(count_candidates(&conn, &cre).unwrap(), 1);
+        let page = fetch_candidate_page(&conn, &cre, None, 256).unwrap();
+        let ids: Vec<&str> = page.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["embedded_by_jina"]);
+    }
+
     /// Keyset pagination visits each node exactly once across several pages,
     /// however small the page size - the shape a real pass runs at `PAGE_SIZE`
     /// (256), exercised here at 2 so a handful of rows already needs several

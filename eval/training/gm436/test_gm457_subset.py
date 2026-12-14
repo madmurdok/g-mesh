@@ -9,7 +9,7 @@ version has (FIXTURE_LACKS); those globs are skipped, and the test fails if
 the set of skipped globs changes. Needs torch (the GM-436 venv).
 
 Run (GM-436 venv, from the repo root):
-  ~/Projects/ClaudeProjects/g-mesh-data/gm436/venv/bin/python -m unittest discover \
+  ~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm436/venv/bin/python -m unittest discover \
       -s eval/training/gm436 -p 'test_gm457_*.py'
 """
 

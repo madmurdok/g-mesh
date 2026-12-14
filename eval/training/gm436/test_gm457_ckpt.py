@@ -10,7 +10,7 @@ next progress() call (right after an epoch's checkpoint), where it is killed
 by SIGTERM's default action; a fresh process resumes.
 
 Run (GM-436 venv, from the repo root):
-  ~/Projects/ClaudeProjects/g-mesh-data/gm436/venv/bin/python -m unittest discover \
+  ~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm436/venv/bin/python -m unittest discover \
       -s eval/training/gm436 -p 'test_gm457_*.py'
 """
 

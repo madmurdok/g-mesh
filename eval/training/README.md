@@ -15,8 +15,8 @@ repos that no eval set uses, for GM-436 and GM-452. The design is
 | `prompts/` | The generator and judge prompts (their sha256 go in the manifest) |
 | `work` | Symlink to `$GM456_DATA/work`, made by `setup_work.sh` (gitignored) |
 
-Data lives outside git, in `$GM456_DATA` (default
-`~/Projects/ClaudeProjects/g-mesh-data/gm456/`):
+Data lives outside git, in `$GM456_DATA` (default `$GMESH_DATA/gm456/`; `$GMESH_DATA`
+defaults to `~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data`, eval/gmesh_data.py):
 
 | path | what |
 |---|---|

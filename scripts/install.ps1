@@ -645,6 +645,7 @@ function Install-GMesh {
         Write-Host "the embedding model: g-mesh model fetch"
         Write-Host "Upgrading from a release before 3.18? Run g-mesh model fetch again: it adds"
         Write-Host "the rerank model search_code ranks with (g-mesh status shows whether it is there)."
+        Write-Host "G_MESH_EMBED_MODEL=cre selects the CodeRankEmbed fine-tune; it is not published yet, so jina stays."
         Write-Host ""
         if ($pathResult -eq 'added' -or $pathResult -eq 'present') {
             Write-Host "To uninstall: Remove-Item -Recurse -Force $InstallDir, and remove"

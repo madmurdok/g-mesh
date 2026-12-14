@@ -39,10 +39,12 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "gm436"))
 sys.path.insert(0, str(HERE.parent.parent / "embedding"))
+sys.path.append(str(HERE.parents[1]))
 import cache as K  # noqa: E402  (gm436; imports eval/training/common.py as K.C)
 import data as D  # noqa: E402
 import dev_metric as DM  # noqa: E402
 import gm462_ce_text as T  # noqa: E402
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
 C = K.C
 VARIANT = "jina-v2-base-code-int8-structured"
@@ -56,7 +58,7 @@ COLS = ("id", "kind", "nativeKind", "name", "qualifiedName", "filePath", "startL
 
 
 def data_root():
-    return Path(os.environ.get("GM730_DATA", Path.home() / "Projects/ClaudeProjects/g-mesh-data/gm730"))
+    return gmesh_data.subdir("gm730", "GM730_DATA")
 
 
 def sha256_file(p):

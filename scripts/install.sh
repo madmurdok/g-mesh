@@ -844,6 +844,7 @@ this binary."
 	echo "the embedding model: g-mesh model fetch"
 	echo "Upgrading from a release before 3.18? Run g-mesh model fetch again: it adds"
 	echo "the rerank model search_code ranks with (g-mesh status shows whether it is there)."
+	echo "G_MESH_EMBED_MODEL=cre selects the CodeRankEmbed fine-tune; it is not published yet, so jina stays."
 	echo
 	case "$PATH_RESULT" in
 	added | present | stale)

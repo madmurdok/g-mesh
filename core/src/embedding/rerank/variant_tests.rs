@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
-/// Logits `[1, 0]` for any two texts: with cosines [`COSINES`], beta 40
+/// Logits `[1, 0]` for any two texts: with cosines [`COSINES`], beta 20
 /// orders `[1, 0]` and beta 5 orders `[0, 1]`.
 struct Fixed;
 
@@ -68,6 +68,7 @@ fn settings(variant: RerankVariant, dir: &Path) -> RerankSettings {
         fallback_dir: None,
         beta_override: None,
         unpublished: None,
+        unfitted: false,
     }
 }
 
@@ -81,11 +82,11 @@ fn dir_with_sizes_of(variant: RerankVariant) -> tempfile::TempDir {
     dir
 }
 
-/// The fixture's two orders tell beta 40 from beta 5 apart.
+/// The fixture's two orders tell beta 20 from beta 5 apart.
 #[test]
 fn the_fixed_scores_order_differently_at_the_two_betas() {
-    assert_eq!(L6.beta, 40.0);
-    assert_eq!(blended_order(&[1.0, 0.0], &COSINES, L6.beta).unwrap(), ORDER_AT_L6_BETA);
+    assert_eq!(L6.betas.jina, 20.0);
+    assert_eq!(blended_order(&[1.0, 0.0], &COSINES, L6.betas.jina).unwrap(), ORDER_AT_L6_BETA);
     assert_eq!(blended_order(&[1.0, 0.0], &COSINES, 5.0).unwrap(), ORDER_AT_BETA_5);
 }
 
@@ -244,4 +245,130 @@ fn the_record_names_an_unpublished_variant_only_beside_a_loaded_one() {
     std::fs::write(&path, r#"{"pid":7,"outcome":"loaded","dir":"/m","variant":"l6","unpublished":"qat"}"#)
         .unwrap();
     assert_eq!(OutcomeRecord::read(&path).and_then(|record| record.unpublished), Some(RerankVariant::Qat));
+}
+
+// --- the beta per (embedding, rerank) variant -----------------------------
+
+/// Cosines on which logits `[1, 0]` order `[0, 1]` at beta 20 (0.8 < 1) and
+/// `[1, 0]` at beta 40 (1.6 > 1).
+const BETWEEN_20_AND_40: [f64; 2] = [0.0, 0.04];
+
+/// Cosines on which logits `[1, 0]` order `[0, 1]` at beta 10 (0.75 < 1)
+/// and `[1, 0]` at beta 20 (1.5 > 1).
+const BETWEEN_10_AND_20: [f64; 2] = [0.0, 0.075];
+
+/// The order the loaded reranker gives two texts under `cosines`.
+fn order_under(reranker: &Reranker, cosines: &[f64]) -> Vec<usize> {
+    let scorer = reranker.scorer().expect("loaded");
+    reranker.order(scorer, "q", &["a".to_string(), "b".to_string()], cosines).expect("an order")
+}
+
+/// The fitted betas: `l6` 20 over jina's cosines and 40 over CRE's; `qat`
+/// none over jina's and 10 over CRE's.
+#[test]
+fn the_fitted_betas_are_per_embedding_variant() {
+    assert_eq!((L6.betas.jina, L6.betas.cre), (20.0, 40.0));
+    assert!(!QAT.betas.jina.is_finite());
+    assert_eq!(QAT.betas.cre, 10.0);
+    assert!(
+        RerankVariant::L6.fitted_for(EmbedVariant::Jina) && RerankVariant::L6.fitted_for(EmbedVariant::Cre)
+    );
+    assert!(
+        !RerankVariant::Qat.fitted_for(EmbedVariant::Jina)
+            && RerankVariant::Qat.fitted_for(EmbedVariant::Cre)
+    );
+    assert_eq!(blended_order(&[1.0, 0.0], &BETWEEN_20_AND_40, 20.0).unwrap(), [0, 1]);
+    assert_eq!(blended_order(&[1.0, 0.0], &BETWEEN_20_AND_40, 40.0).unwrap(), [1, 0]);
+    assert_eq!(blended_order(&[1.0, 0.0], &BETWEEN_10_AND_20, 10.0).unwrap(), [0, 1]);
+    assert_eq!(blended_order(&[1.0, 0.0], &BETWEEN_10_AND_20, 20.0).unwrap(), [1, 0]);
+}
+
+/// The blend weighs the cosine by the beta fitted for the embedding whose
+/// cosines it blends: `l6` at 20 over jina's, at 40 over CRE's.
+///
+/// *Control:* `variant.beta(EmbedVariant::Jina)` in `Reranker::outcome`
+/// -> the CRE reranker blends at 20.
+#[test]
+fn the_blend_uses_the_beta_fitted_for_the_loaded_embedding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (jina, _) = reranker(settings(RerankVariant::L6, dir.path()), true);
+    assert_eq!(order_under(&jina, &BETWEEN_20_AND_40), [0, 1]);
+    let (cre, _) = reranker(settings(RerankVariant::L6, dir.path()), true);
+    assert_eq!(order_under(&cre.for_embed(EmbedVariant::Cre), &BETWEEN_20_AND_40), [1, 0]);
+}
+
+/// A published `qat` with no beta fitted over jina's cosines, and no beta
+/// set, is stood in for by `l6`: from `l6`'s own directory, at `l6`'s jina
+/// beta, one line naming the unfitted beta (no `model fetch` advice, no run
+/// of spaces), and a record marking it unfitted.
+///
+/// *Control:* drop the unfitted stand-in arm from `Reranker::outcome` ->
+/// `qat` fails to get a beta and nothing loads.
+#[test]
+fn qat_unfitted_over_jina_stands_in_with_l6_at_l6s_jina_beta() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let record_path = state.path().join("rerank.outcome");
+    pretend_published(|| {
+        let (reranker, seen) = reranker(settings(RerankVariant::Qat, dir.path()), true);
+        reranker.record_outcome_to(record_path.clone());
+
+        assert_eq!(order_under(&reranker, &BETWEEN_20_AND_40), [0, 1]);
+        let l6_dir = rerank_model_dir_from(None, RerankVariant::L6).unwrap();
+        assert_eq!(*seen.loads.lock().unwrap(), [(l6_dir, RerankVariant::L6)]);
+        let lines = seen.lines.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(
+                "rerank model qat has no blend weight fitted over jina-embeddings-v2-base-code cosines - \
+                 search_code ranks with l6 from"
+            ),
+            "{lines:?}"
+        );
+        assert!(!lines[0].contains("model fetch"), "{lines:?}");
+        assert!(!lines[0].contains("  "), "a run of spaces: {lines:?}");
+        let record = OutcomeRecord::read(&record_path).unwrap();
+        assert_eq!(
+            (record.outcome, record.variant, record.unpublished, record.unfitted),
+            (RerankOutcome::Loaded, Some(RerankVariant::L6), Some(RerankVariant::Qat), true)
+        );
+    });
+}
+
+/// Over CRE's cosines `qat` has a fitted beta and loads itself, at 10.
+#[test]
+fn qat_over_cre_loads_itself_at_its_cre_beta() {
+    let dir = tempfile::tempdir().unwrap();
+    pretend_published(|| {
+        let (reranker, seen) = reranker(settings(RerankVariant::Qat, dir.path()), true);
+        let reranker = reranker.for_embed(EmbedVariant::Cre);
+        assert_eq!(order_under(&reranker, &BETWEEN_10_AND_20), [0, 1]);
+        assert_eq!(*seen.loads.lock().unwrap(), [(dir.path().to_path_buf(), RerankVariant::Qat)]);
+        assert!(seen.lines.lock().unwrap().is_empty(), "{:?}", seen.lines.lock().unwrap());
+    });
+}
+
+/// A stand-in settled as unfitted (`RerankSettings::unfitted`) is logged
+/// and recorded as unfitted, not as unpublished.
+#[test]
+fn a_settled_unfitted_stand_in_is_logged_and_recorded_as_unfitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let record_path = state.path().join("rerank.outcome");
+    let (reranker, seen) = reranker(
+        RerankSettings {
+            unpublished: Some(RerankVariant::Qat),
+            unfitted: true,
+            ..settings(RerankVariant::L6, dir.path())
+        },
+        true,
+    );
+    reranker.record_outcome_to(record_path.clone());
+
+    assert_eq!(order_under(&reranker, &BETWEEN_20_AND_40), [0, 1]);
+    let lines = seen.lines.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("rerank model qat has no blend weight fitted over"), "{lines:?}");
+    assert!(!lines[0].contains("not published"), "{lines:?}");
+    assert!(OutcomeRecord::read(&record_path).unwrap().unfitted);
 }
