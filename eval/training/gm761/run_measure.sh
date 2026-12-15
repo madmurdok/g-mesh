@@ -37,11 +37,25 @@
 # gate: gm761_d6_diag.py with arms J40 J20 F Fq B Fm N Nq S (seed 761, 10,000 resamples) on the
 #   FIT half; exit 0 all gates pass, 3 go-only failure (D-G), 1 other failure, 2 a control stopped.
 #
+# Round 3 (docs/design/GM-761-round3.md sections 3, 4 and 6): ROUND=r3 (default r2: round 2 replays
+# unchanged) runs on $GM761_DATA/measure-r3 with the r3 arm and cache names, and replaces pre/freeze by
+#
+#   ROUND=r3 bash eval/training/gm761/run_measure.sh soup
+#   ROUND=r3 bash eval/training/gm761/run_measure.sh quant --run $GM761_DATA/measure-r3/soup-run
+#
+# soup: round 2's measure/s0.json copied into $OUT (quant needs a passing s0; sha256 in $OUT/s0.sha256),
+#   then soup.py dev (lam grid SOUP_LAMS on F = GM737_FINAL and N = GM761_N_RUN), select (rule S-lam
+#   against C-Fn of that s0.json, plus the lam-0.5 reproduction of probe P1; exit 2 = STOP: the soup
+#   branch ends), mix of the chosen lam into $OUT/soup-run, cm (G0/C-M and G0/S-lam into $OUT/cm.json;
+#   a failure stops the stage). The gate stage then passes the r3 caches, --misled-margin $MISLED_MARGIN
+#   (Q1: 1.5 points) and --cm-json $OUT/cm.json to gm761_d6_diag.py.
+#
 # Writes $OUT/progress.log and $OUT/summary.txt (one line per step; FAILED on the first error).
 # Environment: PY (gm730 venv python), PYQ (GM-703 venv), GMESH_BIN, GMESH_DATA, GM761_DATA,
 # GM761_NAMES (names.py output), GM737_FINAL (the pulled gm737-cre-final run, default the only
 # $GMESH_DATA/gpu-runs/gm737-cre-final-*), GM730_DATA, GM456_DATA, EVAL_DATA, GM761_OUT, THREADS,
-# QAT_STEPS.
+# QAT_STEPS; round 3: ROUND, GM761_N_RUN (default the only $GMESH_DATA/gpu-runs/gm761-cre2-final-*),
+# GM761_R2_OUT (round 2's $OUT, default $GM761_DATA/measure), SOUP_LAMS, MISLED_MARGIN.
 
 set -Eeuo pipefail
 
@@ -81,8 +95,20 @@ V2="$EMB/v2"
 WORK="$EVAL_DATA/work"
 V2_RUNS="$WORK/runs"
 V2_CORPORA="excalidraw g-mesh gin py-requests ripgrep task-tracker-mcp"
-CAND=gm761-cre2-int8sq-structured
-SHUF=gm761-cre2-shuf-int8sq-structured
+ROUND="${ROUND:-r2}"
+case "$ROUND" in
+    r2) CAND=gm761-cre2-int8sq-structured
+        SHUF=gm761-cre2-shuf-int8sq-structured
+        L6_CACHE=rerank_cache_gm761r2_l6 QAT_CACHE=rerank_cache_gm761r2_qat SHUF_CACHE=rerank_cache_gm761r2_shuf_l6 ;;
+    r3) CAND=gm761-cre3-int8sq-structured
+        SHUF=gm761-cre3-shuf-int8sq-structured
+        L6_CACHE=rerank_cache_gm761r3_l6 QAT_CACHE=rerank_cache_gm761r3_qat SHUF_CACHE=rerank_cache_gm761r3_shuf_l6 ;;
+    *) echo "ROUND must be r2 or r3, not $ROUND" >&2; exit 2 ;;
+esac
+SOUP_LAMS="${SOUP_LAMS:-0.5,0.6,0.7,0.8}"
+P1_MRR=0.57035    # probe P1: NL dev MRR of the lam-0.5 soup (round-3 design, section 1)
+P1_TOL=0.0005
+MISLED_MARGIN="${MISLED_MARGIN:-1.5}"   # rule 3.5m margin m in points (owner Q1)
 C0_WANT=0.45697   # GM-737's C-0 (laptop ORT dev MRR of the unmodified CRE), section 4
 C0_TOL=0.001
 CL_TEXTS=100
@@ -90,8 +116,10 @@ CL_TOL=1e-6
 FINAL="$GM761_DATA/final_configs.json"
 JOBS="$REPO/eval/gpu/jobs"
 FAMILIES="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import make_jobs; print(" ".join(make_jobs.FAMILIES))' "$G730")"
-case "$CMD" in
-    pre|freeze|quant|runs|ce|gate) OUT="${GM761_OUT:-$GM761_DATA/measure}" ;;
+case "$ROUND:$CMD" in
+    r2:pre|r2:freeze|r2:quant|r2:runs|r2:ce|r2:gate) OUT="${GM761_OUT:-$GM761_DATA/measure}" ;;
+    r3:soup|r3:quant|r3:runs|r3:ce|r3:gate) OUT="${GM761_OUT:-$GM761_DATA/measure-r3}" ;;
+    r3:*) echo "usage: ROUND=r3 run_measure.sh soup | quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
     *) echo "usage: run_measure.sh pre | freeze --run DIR | quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
 esac
 case "$CMD" in
@@ -150,6 +178,16 @@ install_jobs() {
     summary "budget: installed$BUDGET_OK; refused (not installed, do not launch):${BUDGET_REFUSED:- none}"
 }
 s0_pass() { [ -f "$OUT/s0.json" ] && [ "$(jget "$OUT/s0.json" pass)" = True ]; }
+# only_run <var> <glob prefix>: prints $<var> if set, else the only $GMESH_DATA/gpu-runs/<prefix>* dir
+only_run() {
+    local runs
+    if [ -n "${!1:-}" ]; then echo "${!1}"; return 0; fi
+    shopt -s nullglob
+    runs=("$GMESH_DATA"/gpu-runs/"$2"*)
+    shopt -u nullglob
+    [ "${#runs[@]}" = 1 ] || { summary "${#runs[@]} pulled $2* runs; set $1"; return 1; }
+    echo "${runs[0]}"
+}
 
 summary "GM-761 $CMD $(date '+%F %T'); uptime: $(uptime | sed 's/.*load/load/')"
 
@@ -264,6 +302,44 @@ PYEOF
     exit 0
 fi
 
+# ---------------------------------------------------------------------------- soup (round 3)
+if [ "$CMD" = soup ]; then
+    L="$OUT/soup.log"; : > "$L"
+    SD="$OUT/soup"; mkdir -p "$SD"
+    stage "soup s0 copy"
+    R2S0="${GM761_R2_OUT:-$GM761_DATA/measure}/s0.json"
+    [ -f "$R2S0" ] && [ "$(jget "$R2S0" pass)" = True ] || { summary "soup: no passing round-2 $R2S0"; false; }
+    cp "$R2S0" "$OUT/s0.json"
+    S0SHA="$(shasum -a 256 "$OUT/s0.json" | cut -d' ' -f1)"
+    echo "$S0SHA  $R2S0" > "$OUT/s0.sha256"
+    FMRR="$(jget "$OUT/s0.json" cfn.mrr)"; FNAME="$(jget "$OUT/s0.json" cfn.nameMrr)"
+    summary "soup: s0.json from $R2S0 (sha256 $S0SHA); C-Fn NL $FMRR, name MRR $FNAME"
+    F_RUN="$(only_run GM737_FINAL gm737-cre-final-)"
+    N_RUN="$(only_run GM761_N_RUN gm761-cre2-final-)"
+    SRC=(--f-run "$F_RUN" --n-run "$N_RUN" --names-dir "$GM761_NAMES" --threads "$THREADS" --scratch "$SD/scratch")
+    stage "soup dev"
+    timed "$L" "$PY" "$HERE/soup.py" dev "${SRC[@]}" --lams "$SOUP_LAMS" --out "$SD/soup_dev.json"
+    summary "soup dev (F $F_RUN, N $N_RUN): $("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1]))["lams"]
+print("; ".join("lam %s: NL %.5f names %.4f" % (k, v["mrr"], v["nameMrr"]) for k, v in d.items()))' "$SD/soup_dev.json"); $(times_of "$L")"
+    stage "soup select"
+    rc=0; "$PY" "$HERE/soup.py" select "$SD/soup_dev.json" --f-mrr "$FMRR" --f-name-mrr "$FNAME" --out "$SD/soup_select.json" \
+        --repro-lam 0.5 --repro-mrr "$P1_MRR" --repro-tol "$P1_TOL" >> "$L" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || [ "$rc" = 2 ] || false
+    REPRO="$(jget "$SD/soup_select.json" repro.pass)"; LAM="$(jget "$SD/soup_select.json" chosen)"
+    summary "soup select (S-lam: NL >= $FMRR, name MRR > $FNAME): lam $LAM; lam-0.5 NL $(jget "$SD/soup_select.json" repro.mrr) vs P1 $P1_MRR +- $P1_TOL -> $REPRO"
+    if [ "$REPRO" != True ]; then summary "STOP soup: lam 0.5 does not reproduce P1"; exit 2; fi
+    if [ "$rc" = 2 ]; then summary "STOP soup: no eligible lam; the soup branch ends (fallback G)"; exit 2; fi
+    stage "soup mix lam $LAM"
+    timed "$L" "$PY" "$HERE/soup.py" mix "${SRC[@]}" --lam "$LAM" --out "$OUT/soup-run"
+    summary "soup mix lam $LAM -> $OUT/soup-run: C-P final $(jget "$OUT/soup-run/out/final/export.json" cp.pass), shuffled $(jget "$OUT/soup-run/out/shuffled/export.json" cp.pass); shuffled sources equal base: F $(jget "$OUT/soup-run/out/shuffled/export.json" soup.FEqualsBase), N $(jget "$OUT/soup-run/out/shuffled/export.json" soup.NEqualsBase); $(times_of "$L")"
+    stage "soup cm"
+    timed "$L" "$PY" "$HERE/soup.py" cm "${SRC[@]}" --run "$OUT/soup-run" --select "$SD/soup_select.json" --out "$OUT/cm.json"
+    summary "soup C-M $(jget "$OUT/cm.json" cm.pass) (onnx max cos dist $(jget "$OUT/cm.json" cm.onnxMaxCosDist)); S-lam $(jget "$OUT/cm.json" slam.pass) (torch $(jget "$OUT/cm.json" slam.devMrr) vs ORT $(jget "$OUT/cm.json" slam.ortMrr)); $(times_of "$L")"
+    [ "$(jget "$OUT/cm.json" pass)" = True ] || { summary "STOP soup: C-M or S-lam failed (see $OUT/cm.json)"; false; }
+    summary "soup done: quant --run $OUT/soup-run next; uptime: $(uptime | sed 's/.*load/load/')"
+    exit 0
+fi
+
 # ---------------------------------------------------------------------------- freeze
 if [ "$CMD" = freeze ]; then
     stage "freeze"
@@ -369,22 +445,27 @@ print(R.CE_DIR[R.SHIPPED_CE[sys.argv[2]]["py"]])' "$EMB" "$ce")"
         fi
         summary "ce $arm $ce -> $cache: $(grep -E '^\{"pairs"' "$d/ce.log" | tail -1); rust $( [ -f "$d/rust.log" ] && times_of "$d/rust.log" || echo 'none needed')"
     }
-    score "$CAND" l6 rerank_cache_gm761r2_l6 rerank_cache_gm761
-    score "$CAND" qat rerank_cache_gm761r2_qat rerank_cache_gm741_qat
-    score "$SHUF" l6 rerank_cache_gm761r2_shuf_l6 rerank_cache_gm761
+    score "$CAND" l6 "$L6_CACHE" rerank_cache_gm761
+    score "$CAND" qat "$QAT_CACHE" rerank_cache_gm741_qat
+    score "$SHUF" l6 "$SHUF_CACHE" rerank_cache_gm761
     summary "CE DONE; uptime: $(uptime | sed 's/.*load/load/')"
     exit 0
 fi
 
 # ---------------------------------------------------------------------------- gate (FIT gates G0-G4)
 stage "gate"
-for c in rerank_cache_gm761r2_l6 rerank_cache_gm761r2_qat rerank_cache_gm761r2_shuf_l6; do
+for c in "$L6_CACHE" "$QAT_CACHE" "$SHUF_CACHE"; do
     [ -d "$WORK/$c" ] || { summary "gate: no $WORK/$c (run the ce stage)"; false; }
 done
 G="$OUT/gate"; mkdir -p "$G"
+R3_ARGS=()
+if [ "$ROUND" = r3 ]; then
+    R3_ARGS=(--cand-l6-cache-dir "$WORK/$L6_CACHE" --cand-qat-cache-dir "$WORK/$QAT_CACHE" --shuf-l6-cache-dir "$WORK/$SHUF_CACHE"
+             --misled-margin "$MISLED_MARGIN" --cm-json "$OUT/cm.json")
+fi
 rc=0
 timed "$G/diag.log" "$PY" "$EMB/gm761_d6_diag.py" --work "$WORK" --out-dir "$G" --arms J40,J20,F,Fq,B,Fm,N,Nq,S \
-    --cand-run "runs/$CAND" --shuf-run "runs/$SHUF" || rc=$?
+    --cand-run "runs/$CAND" --shuf-run "runs/$SHUF" ${R3_ARGS[@]+"${R3_ARGS[@]}"} || rc=$?
 case "$rc" in
     0) verdict="all FIT gates pass: TEST run (section 8)" ;;
     3) verdict="only go cells fail: D-G (Go specialist, separate design); no TEST run" ;;

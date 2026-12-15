@@ -21,9 +21,14 @@ Round 2 (design docs/design/GM-761-round2.md sections 7-8): with --cand-run the 
 (qat CE) join, each with a FIT-tuned beta and floors = rule 3.5 refit on all of FIT starting from name_fit(candidate);
 with --shuf-run the arm S (shuffled control, l6) joins for G4. `round_gates` reads G0-G4 off the finished result.
 
+Round 3 (design docs/design/GM-761-round3.md section 4): --misled-margin m (points) makes the refit of every arm in
+REFIT_ARMS aim at J40's name misled minus m (rule 3.5m; D5 stays at m = 0), and --cm-json adds the gates G0/C-M and
+G0/S-lam read from soup.py cm's cm.json (a missing file fails both).
+
   python3 gm761_d6_diag.py --work <v2 work> --out-dir <dir> [--arms J40,F,...] [--resamples 10000]
       [--base-cre-cache-dir <work>/rerank_cache_gm761]
       [--cand-run runs/<run> --cand-l6-cache-dir <dir> --cand-qat-cache-dir <dir>] [--shuf-run runs/<run> --shuf-l6-cache-dir <dir>]
+      [--misled-margin <points>] [--cm-json <cm.json>]
 Writes <out-dir>/diag.json, diag.md and floors_refit.json (arm F refit on all of FIT, flat {lang: floor}); with N / Nq
 also floors_refit_N.json, floors_refit_Nq.json, beta_N.json, beta_Nq.json, round_gate.json. Exit 0 pass, 3 go-only
 failure, 1 other gate failure, 2 stopped by a control.
@@ -428,9 +433,10 @@ def misled_of(arm, ix, below, mask):
     return (pos & r1 & below[mask]).sum() / d if d else None
 
 
-def refit(pp, floors, mask=None):
+def refit(pp, floors, mask=None, margin=0.0):
     """Rule 3.5: per language the largest 2-dp floor whose stack name misled (rows `mask`) is <= J40's there,
-    other languages at `floors`. A language with no rank-1 name positive on either side keeps its floor."""
+    other languages at `floors`. A language with no rank-1 name positive on either side keeps its floor.
+    Rule 3.5m: with `margin` (a fraction, 0.015 = 1.5 points) the target is J40's misled minus the margin."""
     m0 = np.ones(len(pp.bi), bool) if mask is None else mask
     out = {}
     for L in LANGS:
@@ -439,6 +445,7 @@ def refit(pp, floors, mask=None):
         if target is None or misled_of(pp.cand, pp.ci, pp.cand.below()[pp.ci], mk) is None:
             out[L] = floors[L]
             continue
+        target -= margin
         best = None
         for f in REFIT_GRID:
             m = misled_of(pp.cand, pp.ci, pp.cand.below(dict(floors, **{L: f}))[pp.ci], mk)
@@ -462,13 +469,14 @@ def fold_of(pp, seed=SEED, k=FOLDS):
     return fold
 
 
-def oof(pp, floors, seed=SEED, k=FOLDS):
-    """Out-of-fold verdict of the candidate under rule 3.5 (fit on k-1 folds, applied to the held fold)."""
+def oof(pp, floors, seed=SEED, k=FOLDS, margin=0.0):
+    """Out-of-fold verdict of the candidate under rule 3.5 (fit on k-1 folds, applied to the held fold); `margin`
+    as in `refit`."""
     fold = fold_of(pp, seed, k)
     below = np.zeros(len(pp.bi), bool)
     fits = []
     for f in range(k):
-        fl = refit(pp, floors, fold != f)
+        fl = refit(pp, floors, fold != f, margin)
         fits.append(fl)
         b = pp.cand.below(fl)[pp.ci]
         below[fold == f] = b[fold == f]
@@ -569,9 +577,12 @@ def decide(res):
     return out
 
 
-def round_gates(res):
+def round_gates(res, cm=None, misled_margin=None):
     """Design 7: G0-G4 of the candidate, read off a finished result. Every missing input is a failed gate.
-    exit: 0 all pass; 3 only go cells fail (G1 R2/go, R5/go; G3 go); 1 anything else."""
+    exit: 0 all pass; 3 only go cells fail (G1 R2/go, R5/go; G3 go); 1 anything else.
+    Round 3: `cm` (soup.py cm's cm.json as a dict; {} when the file is missing) adds G0/C-M and G0/S-lam, each
+    passing only on `"pass": true`; `misled_margin` (points) is recorded as misledMargin. With both None the
+    result is round 2's."""
     items = {}  # id -> ok, flat so the exit rule reads one list
 
     def put(gid, ok, **detail):
@@ -583,6 +594,10 @@ def round_gates(res):
     d6 = ctl.get("D6", {}).get("shown_top_differs", {})
     for k in ("N vs F", "Nq vs N"):
         put(f"G0/D6/{k}", d6.get(k, 0) > 0)
+    if cm is not None:
+        for gid, key in (("G0/C-M", "cm"), ("G0/S-lam", "slam")):
+            part = cm.get(key) if isinstance(cm.get(key), dict) else {}
+            put(gid, part.get("pass") is True, **({"why": "missing"} if not part else {}))
     for view in ("N-refit-insample", "N-oof", "Nq-refit-insample", "Nq-oof"):
         g = res.get("gates", {}).get(view)
         if not g:
@@ -614,7 +629,10 @@ def round_gates(res):
               for c in ("R2", "R5")) or k == "G3/go" for k in failing)
     code = 0 if not failing else 3 if go_only else 1
     verdict = {0: "pass: TEST run", 3: "go-only failure: Go specialist, no TEST run", 1: "fail: report, owner question"}[code]
-    return dict(exit=code, verdict=verdict, failing=failing, items=items)
+    out = dict(exit=code, verdict=verdict, failing=failing, items=items)
+    if misled_margin is not None:
+        out["misledMargin"] = misled_margin
+    return out
 
 
 # ---- output ---------------------------------------------------------------------------------------
@@ -703,7 +721,13 @@ def parse_args(argv=None):
     ap.add_argument("--cand-qat-cache-dir", type=Path, help="default <work>/rerank_cache_gm761r2_qat")
     ap.add_argument("--shuf-run", help="run dir (under --work) of the shuffled control int8 for arm S")
     ap.add_argument("--shuf-l6-cache-dir", type=Path, help="default <work>/rerank_cache_gm761r2_shuf_l6")
+    ap.add_argument("--misled-margin", type=float, default=None,
+                    help="rule 3.5m margin m in points (1.5 = 0.015 of name misled) for the refit of every REFIT_ARMS "
+                         "arm; D5 stays at 0; default: none (rule 3.5, round_gate.json without misledMargin)")
+    ap.add_argument("--cm-json", type=Path, help="soup.py cm output; adds G0/C-M and G0/S-lam (missing file = failed)")
     a = ap.parse_args(argv)
+    if a.misled_margin is not None and a.misled_margin < 0:
+        ap.error("--misled-margin must be >= 0")
     if a.arms is None:
         a.arms = ",".join(BASE_ARMS + (ROUND_ARMS if a.cand_run else ()) + (("S",) if a.shuf_run else ()))
     a.arms = [x.strip() for x in a.arms.split(",") if x.strip()]
@@ -745,6 +769,9 @@ def main(argv=None):
     t0 = time.monotonic()
     res = {"seed": a.seed, "resamples": a.resamples, "arms": a.arms, "loadavg_start": os.getloadavg(),
            "controls": {}, "arm_meta": {}, "timing_s": {}}
+    margin = (a.misled_margin or 0.0) / 100.0
+    if a.misled_margin is not None:
+        res["misledMargin"] = a.misled_margin
     ctl = res["controls"]
     ctl["D1"] = dict(ok=d1_selftest(), how="loader drops sha256-odd rows; planted held-out row raises in fit_only")
     if not ctl["D1"]["ok"]:
@@ -847,8 +874,8 @@ def main(argv=None):
         res["sweep"][name] = sweep(pp, arm.floors)
         if name in REFIT_ARMS:
             try:
-                full = refit(pp, arm.floors)
-                oarm, fits, _ = oof(pp, arm.floors, a.seed)
+                full = refit(pp, arm.floors, margin=margin)
+                oarm, fits, _ = oof(pp, arm.floors, a.seed, margin=margin)
             except ControlFailed as e:
                 stop(res, a.out_dir, f"{name}: {e}")
             res["refit"][name] = dict(floors=full, fold_floors=fits)
@@ -900,7 +927,14 @@ def main(argv=None):
                 dict(beta=arms[n].beta, tuned=arms[n].meta.get("beta_tuned")), indent=1, default=jdefault) + "\n")
     code = 0
     if "N" in arms:
-        rg = round_gates(res)
+        cm = None
+        if a.cm_json is not None:
+            try:
+                cm = json.loads(a.cm_json.read_text())
+            except (OSError, ValueError):
+                cm = {}
+            cm = cm if isinstance(cm, dict) else {}
+        rg = round_gates(res, cm, a.misled_margin)
         (a.out_dir / "round_gate.json").write_text(json.dumps(rg, indent=1, default=jdefault) + "\n")
         code = rg["exit"]
     print(json.dumps({"controls": {k: v.get("ok") for k, v in ctl.items()}, "decision": res["decision"].get("branch"),
