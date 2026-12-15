@@ -421,6 +421,7 @@ def test_a_build_without_stops_records_no_accepted_reasons(world, capsys):
     assert world.run("--accept-drop-share") == 0
     assert json.loads((world.root / "out" / "manifest.json").read_text())["ownerAcceptedStops"] == []
 
+
 def test_the_go_floor_stops_a_full_build_but_not_a_repos_subset(world, monkeypatch, capsys):
     monkeypatch.setattr(NM, "MIN_GO_TRAIN", 700)
     assert world.run() == 1 and not (world.root / "out").exists()
