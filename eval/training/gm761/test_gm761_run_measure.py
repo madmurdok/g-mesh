@@ -69,6 +69,14 @@ case "$(basename "$1")" in
     if [ "$2" = dump ]; then d="$(arg_after --out "$@")"; mkdir -p "$d"; echo '[]' > "$d/keys.json"; : > "$d/pairs.jsonl"; fi
     exit 0 ;;
   gm761_d6_diag.py) exit "${STUB_DIAG_RC:-0}" ;;
+  soup.py)
+    out="$(arg_after --out "$@")"
+    case "$2" in
+      dev) cp "$STUB_SOUP_DEV" "$out"; exit 0 ;;
+      select) cp "$STUB_SOUP_SELECT" "$out"; exit "${STUB_SELECT_RC:-0}" ;;
+      mix) for st in final shuffled; do mkdir -p "$out/out/$st"; cp "$STUB_SOUP_EXPORT" "$out/out/$st/export.json"; done; exit 0 ;;
+      cm) cp "$STUB_SOUP_CM" "$out"; exit 0 ;;
+    esac ;;
 esac
 echo "unexpected stub call: $*" >&2
 exit 98
@@ -90,6 +98,8 @@ exit 0
 GM737 = r'''#!/usr/bin/env bash
 echo "GM737 route=${CRE_ROUTE:-unset} out=${GM737_OUT:-unset} args=$*" >> "$STUB_LOG"
 echo "${EVAL_DATA:-unset}" > "$STUB_LOG.evaldata"
+echo "${GM737_NO_QAT-unset}" > "$STUB_LOG.noqat"
+if [ "$1" = quant ] && [ -n "${STUB_RECIPE:-}" ]; then mkdir -p "$GM737_OUT/quant"; echo '{}' > "$GM737_OUT/quant/recipe.json"; fi
 if [ "$1" = pre ] && [ -n "${STUB_S0:-}" ]; then mkdir -p "$GM737_OUT"; cp "$STUB_S0" "$GM737_OUT/s0.json"; fi
 exit "${STUB_GM737_RC:-0}"
 '''
@@ -573,6 +583,380 @@ class Gate(Harness):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("rerank_cache_gm761r2_qat (run the ce stage)", self.summary())
         self.assertEqual([l for l in self.calls("PY") if "gm761_d6_diag.py" in l], [])
+
+
+# ---------------------------------------------------------------------------- round 3 (ROUND=r3)
+CAND3, SHUF3 = "gm761-cre3-int8sq-structured", "gm761-cre3-shuf-int8sq-structured"
+R3_CACHES = ("rerank_cache_gm761r3_l6", "rerank_cache_gm761r3_qat", "rerank_cache_gm761r3_shuf_l6")
+
+
+class R3Harness(Harness):
+    """ROUND=r3 with GM761_DATA under the temp dir: r3's OUT is <data>/measure-r3, round 2's <data>/measure; the
+    inherited GM761_OUT points at a decoy that r3 must ignore."""
+
+    def setUp(self):
+        super().setUp()
+        self.data = self.root / "g761"
+        self.r2 = self.data / "measure"
+        self.r3 = self.data / "measure-r3"
+        self.decoy = self.root / "decoy-out"
+        self.out = self.r3
+        self.env.update(ROUND="r3", GM761_DATA=str(self.data), GM761_OUT=str(self.decoy),
+                        GMESH_DATA=str(self.root / "gm"))
+        self.env.pop("GM761_R3_OUT", None)
+        self.env.pop("GM761_R2_OUT", None)
+
+    def r2_s0(self, **over):
+        s0 = {"pass": True, "cfn": {"mrr": 0.561, "nameMrr": 0.15}}
+        s0.update(over)
+        self.r2.mkdir(parents=True, exist_ok=True)
+        (self.r2 / "s0.json").write_text(json.dumps(s0))
+        return s0
+
+
+class R3Out(R3Harness):
+    def test_r3_ignores_gm761_out_and_writes_under_measure_r3_in_the_data_dir(self):
+        p = self.sh("gate")
+        self.assertNotEqual(p.returncode, 0)  # no caches yet; the point is where the summary lands
+        self.assertIn("gate: no", self.summary())
+        self.assertTrue((self.r3 / "summary.txt").exists())
+        self.assertFalse(self.decoy.exists())
+
+    def test_gm761_r3_out_chooses_the_r3_dir(self):
+        alt = self.root / "alt3"
+        p = self.sh("gate", GM761_R3_OUT=alt)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue((alt / "summary.txt").exists())
+        self.assertFalse(self.r3.exists() or self.decoy.exists())
+
+    def test_r3_refuses_round_2s_dir_by_default_path_by_env_and_by_resolved_path(self):
+        link = self.root / "link-to-r2"
+        self.r2.mkdir(parents=True)
+        link.symlink_to(self.r2)
+        cases = {"literal": {"GM761_R3_OUT": self.r2},
+                 "round-2 dir set by GM761_R2_OUT": {"GM761_R2_OUT": self.r3 / "..", "GM761_R3_OUT": self.r3 / ".." },
+                 "symlink": {"GM761_R3_OUT": link}}
+        for what, env in cases.items():
+            with self.subTest(what):
+                before = sorted(self.r2.iterdir())
+                p = self.sh("gate", **env)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn("is round 2's dir; set GM761_R3_OUT to another dir", p.stderr)
+                self.assertEqual(sorted(self.r2.iterdir()), before, "nothing is written into round 2's dir")
+                self.assertEqual(self.calls("PY"), [l for l in self.calls("PY") if "make_jobs" in l])
+
+    def test_the_guard_compares_with_gm761_r2_out_when_it_is_set(self):
+        r2 = self.root / "elsewhere-r2"
+        r2.mkdir()
+        p = self.sh("gate", GM761_R2_OUT=r2, GM761_R3_OUT=r2)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("is round 2's dir", p.stderr)
+        p = self.sh("gate", GM761_R2_OUT=r2)  # r3 default dir differs from this r2: allowed
+        self.assertNotEqual(p.returncode, 2)
+
+    def test_round_2_still_honours_gm761_out_even_when_it_is_the_default_data_dir(self):
+        p = self.sh("gate", ROUND="r2", GM761_OUT=self.r2)
+        self.assertNotEqual(p.returncode, 2, p.stderr)
+        self.assertTrue((self.r2 / "summary.txt").exists())
+
+
+class R3Usage(R3Harness):
+    def test_round_must_be_r2_or_r3(self):
+        p = self.sh("gate", ROUND="r4")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("ROUND must be r2 or r3, not r4", p.stderr)
+
+    def test_r3_runs_only_soup_quant_runs_ce_gate(self):
+        for cmd in ("pre", "freeze", "bogus", ""):
+            with self.subTest(cmd):
+                p = self.sh(*([cmd] if cmd else []))
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("usage: ROUND=r3 run_measure.sh soup | quant", p.stderr)
+        self.assertFalse(self.r3.exists())
+
+    def test_round_2_has_no_soup_command_and_keeps_its_own_usage_line(self):
+        for rd in ("r2", None):
+            with self.subTest(rd):
+                p = self.sh("soup", ROUND=rd or "", GM761_OUT=self.out)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("usage: run_measure.sh pre | freeze", p.stderr)
+                self.assertNotIn("ROUND=r3 run_measure", p.stderr)
+
+
+class R3Gate(R3Harness):
+    def caches(self, names=R3_CACHES):
+        for c in names:
+            (self.work / c).mkdir(exist_ok=True)
+
+    def diag_call(self, **env):
+        self.caches()
+        p = self.sh("gate", STUB_DIAG_RC=0, **env)
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        [call] = [l for l in self.calls("PY") if "gm761_d6_diag.py" in l]
+        return call
+
+    def test_r3_gate_uses_the_r3_runs_caches_margin_and_cm_json(self):
+        call = self.diag_call()
+        self.assertIn(f"--work {self.work} --out-dir {self.r3}/gate --arms {Gate.ARMS} ", call)
+        self.assertIn(f"--cand-run runs/{CAND3} --shuf-run runs/{SHUF3}", call)
+        self.assertIn(f"--cand-l6-cache-dir {self.work}/rerank_cache_gm761r3_l6", call)
+        self.assertIn(f"--cand-qat-cache-dir {self.work}/rerank_cache_gm761r3_qat", call)
+        self.assertIn(f"--shuf-l6-cache-dir {self.work}/rerank_cache_gm761r3_shuf_l6", call)
+        self.assertIn("--misled-margin 1.5", call)
+        self.assertTrue(call.endswith(f"--cm-json {self.r3}/cm.json"), call)
+        self.assertNotIn("gm761r2", call)
+
+    def test_misled_margin_is_overridable_from_the_environment(self):
+        self.assertIn("--misled-margin 2.5", self.diag_call(MISLED_MARGIN="2.5"))
+
+    def test_r3_gate_needs_the_r3_caches_not_round_2s(self):
+        self.caches(("rerank_cache_gm761r2_l6", "rerank_cache_gm761r2_qat", "rerank_cache_gm761r2_shuf_l6"))
+        p = self.sh("gate")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("rerank_cache_gm761r3_l6 (run the ce stage)", self.summary())
+        self.assertEqual([l for l in self.calls("PY") if "gm761_d6_diag.py" in l], [])
+
+    def test_round_2_gate_is_unchanged_with_round_unset_or_r2(self):
+        for rd in (None, "r2"):
+            with self.subTest(rd):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.log.write_text("")
+                env = {"ROUND": rd} if rd else {}
+                self.env.pop("ROUND", None)
+                (self.work / "rerank_cache_gm761r2_l6").mkdir(exist_ok=True)
+                (self.work / "rerank_cache_gm761r2_qat").mkdir(exist_ok=True)
+                (self.work / "rerank_cache_gm761r2_shuf_l6").mkdir(exist_ok=True)
+                p = self.sh("gate", GM761_OUT=self.root / "r2out", **env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                [call] = [l for l in self.calls("PY") if "gm761_d6_diag.py" in l]
+                self.assertTrue(call.endswith(f"--cand-run runs/{CAND} --shuf-run runs/{SHUF}"), call)
+                self.assertTrue((self.root / "r2out" / "summary.txt").exists())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the ce stage clones caches with `cp -c` (APFS)")
+class R3Ce(R3Harness):
+    def test_r3_ce_scores_the_r3_runs_into_the_r3_caches(self):
+        for arm in (CAND3, SHUF3):
+            d = self.work / "runs" / arm / "gin"
+            d.mkdir(parents=True)
+            (d / "manifest.json").write_text("{}")
+        for base in ("rerank_cache_gm761", "rerank_cache_gm741_qat"):
+            (self.work / base).mkdir()
+        p = self.sh("ce", STUB_NEW_PAIRS=0)
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        for c in R3_CACHES:
+            self.assertTrue((self.work / c).is_dir(), c)
+        self.assertFalse((self.work / "rerank_cache_gm761r2_l6").exists())
+        self.assertIn("CE DONE", self.summary())
+
+
+class R3Quant(R3Harness):
+    def setUp(self):
+        super().setUp()
+        self.s0()
+
+    def quant(self, *extra, **env):
+        return self.sh("quant", "--run", "R", *extra, **env)
+
+    def noqat(self):
+        return (self.root / "stub.log.noqat").read_text().strip()
+
+    def test_r3_quant_calls_gm737_with_no_qat_naming_the_soup_run_and_no_qat_args(self):
+        p = self.quant(STUB_RECIPE=1)
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        self.assertEqual(self.calls("GM737"), [f"GM737 route=cre2 out={self.r3} args=quant --run R"])
+        self.assertEqual(self.noqat(), "the soup run R")
+
+    def test_r3_quant_refuses_qat_run_and_qat_steps_before_any_summary_or_gm737_call(self):
+        for extra, env in ((("--qat-run", "Q"), {}), (("--qat-steps", "5"), {}), ((), {"QAT_STEPS": "9"})):
+            with self.subTest(extra=extra, env=env):
+                shutil.rmtree(self.r3)
+                self.s0()
+                p = self.quant(*extra, **env)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("no QAT branch", p.stderr)
+                self.assertEqual(self.calls("GM737"), [])
+                self.assertFalse((self.r3 / "summary.txt").exists())
+
+    def test_a_q1_q2_miss_exit_3_of_gm737_is_stop_quant_with_exit_3(self):
+        p = self.quant(STUB_GM737_RC=3)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("STOP quant: Q1, Q1b and Q2 missed on the soup run", self.summary())
+        self.assertNotIn("FAILED", self.summary())
+
+    def test_any_other_gm737_failure_is_failed_not_a_stop(self):
+        for rc in (1, 5):
+            with self.subTest(rc=rc):
+                shutil.rmtree(self.r3)
+                self.s0()
+                p = self.quant(STUB_GM737_RC=rc)
+                self.assertNotIn(p.returncode, (0, 3), p.stderr)
+                self.assertIn(f"gm737 quant exit {rc}", self.summary())
+                self.assertIn("FAILED at stage", self.summary())
+                self.assertNotIn("STOP quant", self.summary())
+
+    def test_a_missing_recipe_json_after_exit_0_is_stop_quant_exit_3(self):
+        p = self.quant()
+        self.assertEqual(p.returncode, 3)
+        self.assertIn(f"STOP quant: no {self.r3}/quant/recipe.json", self.summary())
+
+    def test_quant_still_needs_a_passing_s0_in_the_r3_dir(self):
+        self.s0(**{"pass": False})
+        p = self.quant()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("no passing", self.summary())
+        self.assertEqual(self.calls("GM737"), [])
+
+    def test_round_2_quant_does_not_set_gm737_no_qat_and_keeps_its_exit_codes(self):
+        self.env.pop("ROUND")
+        self.out = self.root / "r2q"
+        self.env["GM761_OUT"] = str(self.out)
+        self.s0()
+        p = self.sh("quant", "--run", "R", "--qat-steps", "5")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.noqat(), "unset")
+        p = self.sh("quant", "--run", "R", STUB_GM737_RC=3)
+        self.assertEqual(p.returncode, 3)
+        self.assertNotIn("STOP quant", self.summary())
+
+
+class R3Soup(R3Harness):
+    DEV = {"lams": {"0.5": {"mrr": 0.57035, "nameMrr": 0.2}, "0.6": {"mrr": 0.565, "nameMrr": 0.22}}}
+    SEL = {"chosen": 0.6, "repro": {"lam": 0.5, "mrr": 0.57035, "want": 0.57035, "tol": 0.0005, "pass": True}}
+    EXPORT = {"cp": {"pass": True}, "soup": {"lam": 0.6, "FEqualsBase": True, "NEqualsBase": False}}
+    CM = {"cm": {"pass": True, "onnxMaxCosDist": 1e-12}, "slam": {"pass": True, "devMrr": 0.5, "ortMrr": 0.5}, "pass": True}
+
+    def setUp(self):
+        super().setUp()
+        self.f_run = self.root / "F-run"
+        self.n_run = self.root / "N-run"
+        self.r2_s0()
+        self.fixtures = {}
+        for name, body in (("dev", self.DEV), ("select", self.SEL), ("export", self.EXPORT), ("cm", self.CM)):
+            self.fixtures[name] = self.root / f"stub-{name}.json"
+            self.fixtures[name].write_text(json.dumps(body))
+
+    def soup(self, sel=None, cm=None, **env):
+        if sel is not None:
+            self.fixtures["select"].write_text(json.dumps(sel))
+        if cm is not None:
+            self.fixtures["cm"].write_text(json.dumps(cm))
+        return self.sh("soup", GM737_FINAL=self.f_run, GM761_N_RUN=self.n_run, GM761_NAMES=self.root / "names",
+                       STUB_SOUP_DEV=self.fixtures["dev"], STUB_SOUP_SELECT=self.fixtures["select"],
+                       STUB_SOUP_EXPORT=self.fixtures["export"], STUB_SOUP_CM=self.fixtures["cm"], **env)
+
+    def soup_calls(self):
+        return [l for l in self.calls("PY") if "soup.py" in l]
+
+    def sub(self, name):
+        [c] = [l for l in self.soup_calls() if f"soup.py {name} " in l]
+        return c
+
+    def test_the_stage_runs_dev_select_mix_cm_in_order_and_copies_s0_with_its_sha(self):
+        import hashlib
+        p = self.soup()
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        self.assertEqual([l.split("soup.py ")[1].split()[0] for l in self.soup_calls()], ["dev", "select", "mix", "cm"])
+        self.assertEqual(json.loads((self.r3 / "s0.json").read_text()), json.loads((self.r2 / "s0.json").read_text()))
+        sha = hashlib.sha256((self.r2 / "s0.json").read_bytes()).hexdigest()
+        self.assertEqual((self.r3 / "s0.sha256").read_text().split()[0], sha)
+        self.assertIn(f"sha256 {sha}", self.summary())
+        self.assertIn("soup done: quant --run", self.summary())
+        self.assertTrue((self.r3 / "cm.json").exists())
+
+    def test_select_gets_c_fn_from_s0_and_the_p1_reproduction_settings(self):
+        self.assertEqual(self.soup().returncode, 0)
+        sel = self.sub("select")
+        self.assertIn("--f-mrr 0.561 --f-name-mrr 0.15", sel)
+        self.assertIn("--repro-lam 0.5 --repro-mrr 0.57035 --repro-tol 0.0005", sel)
+
+    def test_dev_gets_the_lam_grid_f_and_n_runs_and_soup_lams_overrides_it(self):
+        self.assertEqual(self.soup().returncode, 0)
+        dev = self.sub("dev")
+        self.assertIn(f"--f-run {self.f_run} --n-run {self.n_run}", dev)
+        self.assertIn("--lams 0.5,0.6,0.7,0.8", dev)
+        self.log.write_text("")
+        self.assertEqual(self.soup(SOUP_LAMS="0.4,0.9").returncode, 0)
+        self.assertIn("--lams 0.4,0.9", self.sub("dev"))
+
+    def test_mix_gets_the_chosen_lam_and_writes_into_soup_run_and_cm_gets_the_same_run(self):
+        self.assertEqual(self.soup().returncode, 0)
+        mix, cm = self.sub("mix"), self.sub("cm")
+        self.assertIn("--lam 0.6", mix)
+        self.assertTrue(mix.endswith(f"--out {self.r3}/soup-run"), mix)
+        self.assertIn(f"--run {self.r3}/soup-run --select {self.r3}/soup/soup_select.json --out {self.r3}/cm.json", cm)
+
+    def test_a_failed_reproduction_stops_with_exit_2_before_mix(self):
+        bad = dict(self.SEL, repro={**self.SEL["repro"], "mrr": 0.50, "pass": False})
+        p = self.soup(sel=bad, STUB_SELECT_RC=2)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("STOP soup: lam 0.5 does not reproduce P1", self.summary())
+        self.assertEqual([l for l in self.soup_calls() if " mix " in l or " cm " in l], [])
+
+    def test_no_eligible_lam_stops_with_exit_2_before_mix(self):
+        p = self.soup(sel=dict(self.SEL, chosen=None), STUB_SELECT_RC=2)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("STOP soup: no eligible lam", self.summary())
+        self.assertEqual([l for l in self.soup_calls() if " mix " in l or " cm " in l], [])
+
+    def test_select_exit_codes_other_than_0_and_2_fail_the_stage(self):
+        p = self.soup(STUB_SELECT_RC=1)
+        self.assertNotIn(p.returncode, (0, 2))
+        self.assertIn("FAILED at stage soup select", self.summary())
+
+    def test_a_failing_cm_stops_the_stage_and_never_says_done(self):
+        for what, cm in (("pass false", {**self.CM, "pass": False}), ("pass not literally true", {**self.CM, "pass": "yes"})):
+            with self.subTest(what):
+                shutil.rmtree(self.r3, ignore_errors=True)
+                self.r2_s0()
+                p = self.soup(cm=cm)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("STOP soup: C-M or S-lam failed", self.summary())
+                self.assertNotIn("soup done", self.summary())
+
+    def test_a_missing_or_failing_round_2_s0_stops_before_any_soup_call(self):
+        for what in ("missing", "failing"):
+            with self.subTest(what):
+                shutil.rmtree(self.r3, ignore_errors=True)
+                self.log.write_text("")
+                if what == "missing":
+                    (self.r2 / "s0.json").unlink()
+                else:
+                    self.r2_s0(**{"pass": False})
+                p = self.soup()
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("soup: no passing round-2", self.summary())
+                self.assertEqual(self.soup_calls(), [])
+                self.assertFalse((self.r3 / "s0.json").exists())
+
+    def test_the_s0_is_read_from_gm761_r2_out_when_set(self):
+        alt = self.root / "r2-elsewhere"
+        alt.mkdir()
+        (alt / "s0.json").write_text(json.dumps({"pass": True, "cfn": {"mrr": 0.7, "nameMrr": 0.4}}))
+        self.assertEqual(self.soup(GM761_R2_OUT=alt).returncode, 0)
+        self.assertIn("--f-mrr 0.7 --f-name-mrr 0.4", self.sub("select"))
+
+    def test_f_and_n_runs_default_to_the_only_matching_pulled_dir(self):
+        runs = self.root / "gm" / "gpu-runs"
+        (runs / "gm737-cre-final-x-1").mkdir(parents=True)
+        (runs / "gm761-cre2-final-y-1").mkdir()
+        self.env.pop("GM737_FINAL", None)
+        p = self.sh("soup", STUB_SOUP_DEV=self.fixtures["dev"], STUB_SOUP_SELECT=self.fixtures["select"],
+                    STUB_SOUP_EXPORT=self.fixtures["export"], STUB_SOUP_CM=self.fixtures["cm"])
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        self.assertIn(f"--f-run {runs}/gm737-cre-final-x-1 --n-run {runs}/gm761-cre2-final-y-1", self.sub("dev"))
+
+    def test_two_pulled_dirs_without_the_variable_fail_naming_it(self):
+        runs = self.root / "gm" / "gpu-runs"
+        runs.mkdir(parents=True)
+        (runs / "gm737-cre-final-x-1").mkdir()
+        (runs / "gm761-cre2-final-y-1").mkdir()
+        (runs / "gm761-cre2-final-y-2").mkdir()
+        p = self.sh("soup", STUB_SOUP_DEV=self.fixtures["dev"], STUB_SOUP_SELECT=self.fixtures["select"],
+                    STUB_SOUP_EXPORT=self.fixtures["export"], STUB_SOUP_CM=self.fixtures["cm"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("2 pulled gm761-cre2-final-* runs; set GM761_N_RUN", self.summary())
+        self.assertEqual(self.soup_calls(), [])
 
 
 # ---------------------------------------------------------------------------- gm737 CRE_ROUTE (behaviour 24)

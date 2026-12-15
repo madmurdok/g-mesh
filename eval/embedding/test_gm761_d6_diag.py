@@ -126,6 +126,72 @@ def test_refit_raises_when_no_floor_reaches_target():
         D.refit(D.Paired(b, c), c.floors)
 
 
+def test_refit_margin_zero_is_the_round_2_floors_and_margin_lowers_the_floor():
+    pp, floors = sweep_toy()
+    base = D.refit(pp, floors)
+    assert D.refit(pp, floors, margin=0.0) == base and base["go"] == 0.55
+    info = {}
+    out = D.refit(pp, floors, margin=0.015, info=info)
+    # J40 misled 0.5 on go; target 0.485 admits only a floor with no misled row: cos1 .305 is not below 0.30
+    assert out["go"] == 0.30
+    assert out["go"] <= base["go"]
+    assert all(out[l] == floors[l] for l in D.LANGS if l != "go")
+    assert info["go"]["clamped"] is False and info["go"]["target"] == pytest.approx(0.485)
+    assert set(info) == {"go"}  # only languages with rank-1 name positives are fitted
+    cand_below = pp.cand.below(dict(floors, go=out["go"]))[pp.ci]
+    mk = (pp.pop == "NAME") & (pp.lang == "go")
+    assert D.misled_of(pp.cand, pp.ci, cand_below, mk) <= 0.5 - 0.015 + D.EPS
+
+
+def test_refit_clamps_the_target_at_zero_when_the_margin_exceeds_j40_misled():
+    pp, floors = sweep_toy()
+    info = {}
+    out = D.refit(pp, floors, margin=0.6, info=info)  # 0.5 - 0.6 < 0
+    assert info["go"] == {"target": 0.0, "clamped": True}
+    assert out["go"] == 0.30  # largest floor with no misled row; no ControlFailed
+    again = {}
+    assert D.refit(pp, floors, margin=0.5, info=again)["go"] == 0.30  # exactly 0: not below zero
+    assert again["go"] == {"target": 0.0, "clamped": False}
+
+
+def test_oof_passes_the_margin_to_every_fold_fit_and_records_each_fold():
+    pp = fold_pp()
+    infos = []
+    _, fits, fold = D.oof(pp, ALL_FLOORS, margin=0.02, infos=infos)
+    assert len(infos) == D.FOLDS
+    for f in range(D.FOLDS):
+        want_info = {}
+        assert fits[f] == D.refit(pp, ALL_FLOORS, fold != f, 0.02, want_info)
+        assert infos[f] == want_info
+    _, fits0, _ = D.oof(pp, ALL_FLOORS)
+    assert fits0 == D.oof(pp, ALL_FLOORS, margin=0.0)[1]
+    assert any(a != b for a, b in zip(fits, fits0)) and all(a[l] <= b[l] for a, b in zip(fits, fits0) for l in D.LANGS)
+
+
+def test_d5_refits_j40_against_itself_without_the_margin():
+    import ast
+    tree = ast.parse(Path(D.__file__).read_text())
+    [main] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
+    calls = [c for c in ast.walk(main) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "refit"
+             and c.args and isinstance(c.args[0], ast.Name) and c.args[0].id == "pp_self"]
+    assert len(calls) == 1
+    assert len(calls[0].args) == 2 and calls[0].keywords == []
+    # why it must stay at m = 0: with a margin the self refit would move the floors
+    j40 = arm("J40", [rec("a", "NAME", "go", True, True, 0.305), rec("b", "NAME", "go", True, True, 0.555)],
+              dict(ALL_FLOORS, go=0.45))
+    pp = D.Paired(j40, j40)
+    assert pp.deltas(j40.below(D.refit(pp, j40.floors))[pp.ci])["R5/go"] == 0
+    assert pp.deltas(j40.below(D.refit(pp, j40.floors, margin=0.015))[pp.ci])["R5/go"] < 0
+
+
+def test_misled_margin_argument_is_in_points_default_none_and_negative_is_refused(capsys):
+    assert args().misled_margin is None and args().cm_json is None
+    assert args("--misled-margin", "1.5").misled_margin == 1.5
+    assert args("--misled-margin", "0").misled_margin == 0.0
+    assert args("--cm-json", "x/cm.json").cm_json == Path("x/cm.json")
+    assert "--misled-margin must be >= 0" in refuses(capsys, "--misled-margin", "-0.1")
+
+
 # ---- folds ------------------------------------------------------------------------------------
 def fold_pp():
     return D.Paired(arm("J40", random_recs(3, 23)), arm("F", random_recs(4, 23)))
@@ -474,3 +540,60 @@ def test_top_differ_counts_the_queries_where_two_arms_show_a_different_top():
     recs = [rec("a"), rec("b"), rec("c")]
     recs[1]["top"] = "other"
     assert D.top_differ(a, arm("N", recs)) == 1
+
+
+# ---- round 3: C-M and S-lam gates, margin record -----------------------------------------------------
+def cm_ok(**over):
+    c = {"cm": {"pass": True}, "slam": {"pass": True}, "pass": True}
+    c.update(over)
+    return c
+
+
+def test_round_gates_without_cm_and_margin_is_round_2s_output():
+    res = passing()
+    g = D.round_gates(res)
+    assert g == D.round_gates(res, None, None)
+    assert "G0/C-M" not in g["items"] and "G0/S-lam" not in g["items"]
+    assert "misledMargin" not in g and "targetClamped" not in g
+
+
+def test_round_gates_a_passing_cm_adds_two_passing_items():
+    g = D.round_gates(passing(), cm_ok())
+    assert (g["exit"], g["failing"]) == (0, [])
+    assert g["items"]["G0/C-M"]["ok"] is True and g["items"]["G0/S-lam"]["ok"] is True
+
+
+@pytest.mark.parametrize("cm,failing", [
+    ({}, ["G0/C-M", "G0/S-lam"]),
+    (cm_ok(cm={"pass": False}), ["G0/C-M"]),
+    (cm_ok(slam={"pass": False}), ["G0/S-lam"]),
+    (cm_ok(cm={"pass": "true"}), ["G0/C-M"]),
+    (cm_ok(cm={"pass": 1}), ["G0/C-M"]),
+    (cm_ok(slam={}), ["G0/S-lam"]),
+    (cm_ok(cm=None), ["G0/C-M"]),
+])
+def test_round_gates_a_missing_or_failing_cm_part_fails_its_gate_with_exit_1(cm, failing):
+    g = D.round_gates(passing(), cm)
+    assert g["failing"] == failing and g["exit"] == 1
+
+
+def test_round_gates_an_absent_cm_part_says_why_and_a_failing_one_does_not():
+    g = D.round_gates(passing(), {})
+    assert g["items"]["G0/C-M"]["why"] == "missing" and g["items"]["G0/S-lam"]["why"] == "missing"
+    assert "why" not in D.round_gates(passing(), cm_ok(cm={"pass": False}))["items"]["G0/C-M"]
+
+
+def test_round_gates_a_cm_failure_is_not_a_go_only_failure():
+    res = passing()
+    res["gates"]["N-oof"]["R2/go"]["ok"] = False
+    assert D.round_gates(res, cm_ok())["exit"] == 3
+    assert D.round_gates(res, cm_ok(cm={"pass": False}))["exit"] == 1
+
+
+def test_round_gates_records_the_misled_margin_and_the_clamp_per_arm():
+    res = passing()
+    res["refit"] = {"N": {"targetClamped": {"insample": {"go": True}, "folds": [{"go": False}]}}, "Nq": {}}
+    g = D.round_gates(res, cm_ok(), 1.5)
+    assert g["misledMargin"] == 1.5
+    assert g["targetClamped"] == {"N": {"insample": {"go": True}, "folds": [{"go": False}]}, "Nq": None}
+    assert D.round_gates(res, None, 0.0)["misledMargin"] == 0.0  # recorded for 0 too; only None omits it
