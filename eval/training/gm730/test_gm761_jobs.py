@@ -204,6 +204,93 @@ class CreQatJobOfALoraFinal(T37.Case):
             MJ.main(["qat", "--route", "cre2", "--init-run", str(self.run), "--steps", "5", "--out-dir", str(out)])
         self.assertEqual([p.name for p in out.iterdir()], ["gm761-cre2-qat.toml"])
 
+    def test_route_cre3_qat_uses_the_cre3_final_weights_and_job_name(self):
+        self.write_final("full", best=self.merged_sha)
+        text = self.job(route="cre3")
+        j = tomllib.loads(text)
+        self.assertEqual(j["name"], "gm761-cre3-qat")
+        ds = {d["name"]: d for d in j["data"]}
+        self.assertEqual(ds["gm761-cre3-final-weights"]["env"], "GM761_INIT")
+        self.assertIn("$GM761_INIT/model.safetensors", text)
+
+    def test_main_routes_qat_cre3_to_the_cre3_job(self):
+        self.write_final("full", best=self.merged_sha)
+        out = self.root / "jobs"
+        with quiet():
+            MJ.main(["qat", "--route", "cre3", "--init-run", str(self.run), "--steps", "5", "--out-dir", str(out)])
+        self.assertEqual([p.name for p in out.iterdir()], ["gm761-cre3-qat.toml"])
+
+
+# ---------------------------------------------------------------------------- make_jobs: route cre3 (fallback G)
+CRE3_FINAL = REPO / "eval" / "training" / "gm761" / "final_configs_cre3.json"
+
+
+class Cre3Final(T37.Case):
+    def final(self):
+        self.clean_data_env()
+        return tomllib.loads(MJ.final_job("cre3", CRE3_FINAL))
+
+    def test_the_committed_final_configs_sidecar_is_the_files_sha256(self):
+        sidecar = CRE3_FINAL.with_suffix(".sha256")
+        self.assertEqual(sidecar.read_text().split(), [sha256_file(CRE3_FINAL), CRE3_FINAL.name])
+
+    def test_the_committed_entry_is_the_cre2_grids_full_lr1e5_config_kept_at_epoch_1(self):
+        e = json.loads(CRE3_FINAL.read_text())["cre3"]
+        self.assertEqual((e["name"], e["epoch"]), ("full-lr1e-5-names", 1))
+        self.assertEqual(e["args"], dict(MJ.grid("cre2"))["full-lr1e-5-names"])
+        self.assertEqual(e["reproduce"], {"mrrTol": 0.003, "nameMrrTol": 0.01})
+        self.assertTrue(e["s4"]["pass"] and e["s1"]["pass"])
+
+    def test_the_final_job_steps_are_cre2s_grid_args_with_a_fixed_epoch_1_and_no_name_band(self):
+        j = self.final()
+        self.assertEqual((j["name"], j["max_minutes"]), ("gm761-cre3-final", 230))
+        self.assertEqual([s["name"] for s in j["steps"]], ["final", "shuffled"])
+        cre2 = dict(MJ.grid("cre2"))["full-lr1e-5-names"]
+        for s in j["steps"]:
+            a = s["args"]
+            self.assertEqual((opt(a, "--model"), opt(a, "--names-dir"), opt(a, "--select"), opt(a, "--epoch"),
+                              opt(a, "--eta-limit-minutes")), ("cre", "$GM761_NAMES", "fixed", "1", "200"))
+            self.assertNotIn("--mrr-ref", a)
+            self.assertNotIn("--mrr-band", a)
+            for i in range(0, len(cre2), 2):
+                self.assertEqual(opt(a, cre2[i]), cre2[i + 1], cre2[i])
+            self.assertIn("--export-minutes", a)
+        self.assertEqual(opt(j["steps"][1]["args"], "--control"), "shuffled")
+        self.assertNotIn("--control", j["steps"][0]["args"])
+
+    def test_the_names_data_set_and_the_gm761_header_are_carried(self):
+        self.clean_data_env()
+        text = MJ.final_job("cre3", CRE3_FINAL)
+        j = tomllib.loads(text)
+        ds = {d["name"]: d for d in j["data"]}
+        self.assertIn("gm761-names-v1", ds)
+        self.assertEqual(ds["gm761-names-v1"]["env"], "GM761_NAMES")
+        self.assertIn("GM-761", text.splitlines()[0])
+
+    def test_the_final_job_refuses_a_sidecar_mismatch(self):
+        self.clean_data_env()
+        fc = self.root / "final_configs_cre3.json"
+        fc.write_text(CRE3_FINAL.read_text())
+        fc.with_suffix(".sha256").write_text("0" * 64 + "  final_configs_cre3.json\n")
+        with self.assertRaises(SystemExit) as cm:
+            MJ.final_job("cre3", fc)
+        self.assertIn("sha256", str(cm.exception.code))
+
+    def test_cre3_time_limits_and_ledger_prefix(self):
+        for job, (mx, eta) in {"cre3-final": (230, 200), "cre3-qat": (90, 82)}.items():
+            self.assertEqual((MJ.MAX_MINUTES[job], MJ.ETA_LIMIT_MINUTES[job]), (mx, eta), job)
+        self.assertEqual(MJ.prefix("cre3-final"), "gm761")
+
+    def test_cre2_final_keeps_the_name_selection_args(self):
+        self.assertEqual(opt(MJ.COMMON["cre2"], "--select"), "name")
+        self.assertNotIn("--epoch", MJ.COMMON["cre2"])
+
+    def test_grid_still_refuses_route_cre3_and_qat_accepts_it(self):
+        with quiet(), self.assertRaises(SystemExit):
+            MJ.grid("cre3")
+        self.assertIn("cre3", MJ.CRE_ROUTES)
+        self.assertIn("cre3", MJ.ALL_ROUTES)
+
 
 # ---------------------------------------------------------------------------- budget: ledger gm761
 class Gm761Ledger(T37.Case):
@@ -217,6 +304,26 @@ class Gm761Ledger(T37.Case):
         self.assertEqual((info["ledger"], info["route"], info["spentTotal"]), ("gm761", "cre2", 2.00))
         self.assertEqual(B.spent(self.runs, "gm737")[1], 3.00)
         self.assertEqual(B.spent(self.runs, "gm730")[1], 4.00)
+
+    def test_cre3_jobs_and_runs_share_cre2s_ledger_and_cap(self):
+        self.assertEqual(B.GM761_ROUTES, ("cre2", "cre3"))
+        self.assertEqual(B.ledger_of("gm761-cre3-final-g6"), ("gm761", "cre3"))
+        self.spend("gm761-cre2-grid-1", 6.00)
+        self.spend("gm761-cre3-final-1", 0.50)
+        problems, info = self.check("gm761-cre3-final")
+        self.assertEqual((info["ledger"], info["route"], info["spentTotal"]), ("gm761", "cre3", 6.50))
+        self.assertEqual(problems, [])
+        self.spend("gm761-cre2-final-1", 0.50)
+        problems, _ = self.check("gm761-cre3-final")
+        self.assertTrue(any("GM-761 ledger" in p and "cap $8.00" in p for p in problems), problems)
+        self.assertEqual(B.LEDGER_CAPS["gm761"], ("GM-761", 8.00, 9.50))
+
+    def test_cre3_spend_counts_against_a_cre2_job_too(self):
+        self.spend("gm761-cre3-final-1", 9.50)
+        free = dict(T37.CFG, root_volume_gb=0)
+        problems, info = B.check(self.job("gm761-cre2-qat", minutes=0), self.runs, 0.0, free, now=T37.DEC)
+        self.assertEqual(info["spentTotal"], 9.50)
+        self.assertTrue(any("$9.50" in p for p in problems))
 
     def test_other_gm761_names_are_refused_and_the_go_ledger_has_no_route(self):
         for name in ("gm761-cre-grid", "gm761-jina-grid", "gm737-cre2-grid", "gm761go-cre2-grid", "gm761go-go-grid"):

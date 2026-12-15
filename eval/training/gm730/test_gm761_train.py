@@ -87,6 +87,26 @@ class SelectEpochName(unittest.TestCase):
         self.assertEqual(L.select_epoch(h, "absent", 0.01, 0.6), 2)
 
 
+@needs_stack
+class SelectEpochFixed(unittest.TestCase):
+    def test_the_fixed_epoch_is_returned_whatever_the_dev_scores_are(self):
+        h = hist((0.5, 0.5), (0.40, 0.1), (0.70, 0.9))
+        self.assertEqual(L.select_epoch(h, "fixed", epoch=1), 1)
+        self.assertEqual(L.select_epoch(h, "fixed", 0.010, 0.9, epoch=2), 2)
+        self.assertEqual(L.select_epoch(h[:2], "fixed", epoch=1), 1)
+
+    def test_none_until_the_history_reaches_the_epoch(self):
+        h = hist((0.5, 0.5), (0.6, 0.5))
+        self.assertIsNone(L.select_epoch(h, "fixed", epoch=2))
+        self.assertIsNone(L.select_epoch(h[:1], "fixed", epoch=1))
+
+    def test_other_rules_ignore_the_epoch_argument(self):
+        h = hist((0.5, 0.5), (0.6, 0.9), (0.58, 0.1))
+        self.assertEqual(L.select_epoch(h, epoch=2), 1)
+        self.assertEqual(L.select_epoch(h, "name", 0.05, 0.6, epoch=2), 1)
+        self.assertEqual(L.select_epoch(h, "mrr"), 1)
+
+
 # ---- parse (behaviour 6, spec 12.6) --------------------------------------------------------------
 @needs_stack
 class ParseRules(unittest.TestCase):
@@ -129,6 +149,20 @@ class ParseRules(unittest.TestCase):
         self.refuses("--select", "name", "--names-dir", "d", fragment="--select name")
         a = self.parse("--select", "name", "--names-dir", "d", "--mrr-ref", "0.5")
         self.assertEqual((a.select, a.names_dir, a.mrr_ref), ("name", "d", 0.5))
+
+    def test_select_fixed_needs_an_epoch_within_one_to_epochs(self):
+        for extra in (("--epochs", "3"), ("--epoch", "0", "--epochs", "3"), ("--epoch", "4", "--epochs", "3")):
+            with self.subTest(extra=extra):
+                self.refuses("--select", "fixed", *extra, fragment="--select fixed needs --epoch")
+        a = self.parse("--select", "fixed", "--epoch", "3", "--epochs", "3")
+        self.assertEqual((a.select, a.epoch), ("fixed", 3))
+        self.assertEqual(self.parse("--select", "fixed", "--epoch", "1", "--epochs", "3").epoch, 1)
+
+    def test_epoch_is_unused_by_the_other_rules(self):
+        self.assertIsNone(self.parse().epoch)
+        self.assertEqual(self.parse("--epoch", "9").select, "mrr")
+        a = self.parse("--select", "name", "--names-dir", "d", "--mrr-ref", "0.5", "--epoch", "9")
+        self.assertEqual(a.select, "name")
 
     def test_names_dir_and_absent_dir_are_not_combined(self):
         self.refuses("--names-dir", "d", "--absent-dir", "e", fragment="not combined")
@@ -382,6 +416,39 @@ class SelectNameInRuns(NamesBase):
         self.assertTrue(all("nameMrr" not in x for x in tj0["history"]))
         out, _, res_l = self.run_grid("route2-lora", LORA, "--names-dir", str(self.names))
         self.assertEqual((res_l["route"], res_l["args"]), ("cre2", dict(MJ.grid("cre2"))["lora-r16-lr2e-4-names"]))
+
+
+@needs_cre
+class SelectFixedInRuns(NamesBase):
+    """Tiny full-FT finals with --select fixed: the kept epoch's weights are the saved ones whatever the dev MRR
+    of the epochs does. Both epochs 1 and 2 are run, so at least one differs from the best-MRR epoch."""
+
+    def run_final(self, epoch):
+        out = self.out(f"fixed-{epoch}")
+        seen = {}
+        real_eval = TE.dev_eval_all
+
+        def eval_all(model, toks, data, device, a, absent=False, names=False):
+            r = real_eval(model, toks, data, device, a, absent=absent, names=names)
+            seen[len(seen)] = L.params_sha256(L.trainable_state(model))
+            return r
+        with mock.patch.object(TE, "dev_eval_all", eval_all):
+            argv = ["--model", "cre", "--stage", "final", "--out", str(out / "out" / "final")] + FULL + ENC_NO_LR + \
+                ["--names-dir", str(self.names), "--select", "fixed", "--epoch", str(epoch)]
+            self.assertEqual(run_quiet(argv), 0)
+        fin = out / "out" / "final"
+        return seen, json.loads((fin / "train.json").read_text()), json.loads((fin / "result.json").read_text())
+
+    def test_the_fixed_epochs_params_are_kept_and_recorded_for_epoch_1_and_2(self):
+        for epoch in (1, 2):
+            with self.subTest(epoch=epoch):
+                seen, tj, res = self.run_final(epoch)
+                self.assertEqual(tj["selection"], {"rule": "fixed", "band": 0.01, "ref": None, "inBand": True})
+                self.assertEqual(res["best"]["epoch"], epoch)
+                self.assertEqual(tj["bestParamsSha256"], seen[epoch])
+                if epoch == 1:
+                    self.assertNotEqual(seen[1], seen[2])
+                    self.assertEqual(tj["lastParamsSha256"], seen[2])
 
 
 @needs_cre

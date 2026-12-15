@@ -69,6 +69,7 @@ case "$(basename "$1")" in
     if [ "$2" = dump ]; then d="$(arg_after --out "$@")"; mkdir -p "$d"; echo '[]' > "$d/keys.json"; : > "$d/pairs.jsonl"; fi
     exit 0 ;;
   gm761_d6_diag.py) exit "${STUB_DIAG_RC:-0}" ;;
+  repro_dev.py) echo "stub repro_dev $*"; exit "${STUB_REPRO_RC:-0}" ;;
   soup.py)
     out="$(arg_after --out "$@")"
     case "$2" in
@@ -957,6 +958,193 @@ class R3Soup(R3Harness):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("2 pulled gm761-cre2-final-* runs; set GM761_N_RUN", self.summary())
         self.assertEqual(self.soup_calls(), [])
+
+
+# ---------------------------------------------------------------------------- fallback G (ROUND=r3g)
+CAND3G, SHUF3G = "gm761-cre3g-int8sq-structured", "gm761-cre3g-shuf-int8sq-structured"
+R3G_CACHES = ("rerank_cache_gm761r3g_l6", "rerank_cache_gm761r3g_qat", "rerank_cache_gm761r3g_shuf_l6")
+
+
+class R3gHarness(Harness):
+    """ROUND=r3g with GM761_DATA under the temp dir: OUT is <data>/measure-r3g; the inherited GM761_OUT is a decoy."""
+
+    def setUp(self):
+        super().setUp()
+        self.data = self.root / "g761"
+        self.r2 = self.data / "measure"
+        self.r3 = self.data / "measure-r3"
+        self.r3g = self.data / "measure-r3g"
+        self.decoy = self.root / "decoy-out"
+        self.out = self.r3g
+        self.env.update(ROUND="r3g", GM761_DATA=str(self.data), GM761_OUT=str(self.decoy), GMESH_DATA=str(self.root / "gm"))
+        for k in ("GM761_R3G_OUT", "GM761_R3_OUT", "GM761_R2_OUT"):
+            self.env.pop(k, None)
+
+    def r2_s0(self, **over):
+        s0 = {"pass": True, "cfn": {"mrr": 0.561, "nameMrr": 0.15}}
+        s0.update(over)
+        self.r2.mkdir(parents=True, exist_ok=True)
+        (self.r2 / "s0.json").write_text(json.dumps(s0))
+        return self.r2 / "s0.json"
+
+
+class R3gOutAndUsage(R3gHarness):
+    def test_out_defaults_to_measure_r3g_and_gm761_r3g_out_overrides_it(self):
+        p = self.sh("gate")
+        self.assertNotEqual(p.returncode, 0)  # no caches; the point is where the summary lands
+        self.assertTrue((self.r3g / "summary.txt").exists())
+        self.assertFalse(self.decoy.exists())
+        alt = self.root / "alt3g"
+        self.sh("gate", GM761_R3G_OUT=alt)
+        self.assertTrue((alt / "summary.txt").exists())
+
+    def test_it_refuses_round_2s_and_round_3s_dirs(self):
+        for name, d, env in (("r2", self.r2, {}), ("r3", self.r3, {}),
+                             ("r2 by GM761_R2_OUT", self.root / "elsewhere", {"GM761_R2_OUT": self.root / "elsewhere"}),
+                             ("r3 by GM761_R3_OUT", self.root / "else3", {"GM761_R3_OUT": self.root / "else3"})):
+            with self.subTest(name):
+                d.mkdir(parents=True, exist_ok=True)
+                p = self.sh("gate", GM761_R3G_OUT=d, **env)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn("is another round's dir", p.stderr)
+                self.assertFalse((d / "summary.txt").exists())
+
+    def test_it_refuses_a_symlink_to_round_2s_dir(self):
+        self.r2.mkdir(parents=True)
+        link = self.root / "link-to-r2"
+        link.symlink_to(self.r2)
+        p = self.sh("gate", GM761_R3G_OUT=link)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("another round's dir", p.stderr)
+
+    def test_only_quant_runs_ce_gate_are_commands(self):
+        for cmd in ("pre", "freeze", "soup", "bogus", ""):
+            with self.subTest(cmd):
+                p = self.sh(*([cmd] if cmd else []))
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("usage: ROUND=r3g run_measure.sh quant", p.stderr)
+                self.assertNotIn("soup", p.stderr)
+                self.assertNotIn("freeze", p.stderr)
+        self.assertFalse(self.r3g.exists())
+
+    def test_the_round_names_r2_and_r3_are_still_accepted_next_to_r3g(self):
+        p = self.sh("gate", ROUND="r4")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("ROUND must be r2 or r3", p.stderr)
+
+
+class R3gQuant(R3gHarness):
+    def quant(self, *extra, **env):
+        return self.sh("quant", "--run", "R", *extra, **env)
+
+    def test_a_reproduced_dev_copies_s0_runs_repro_dev_first_then_gm737_with_route_cre3(self):
+        s0 = self.r2_s0()
+        p = self.quant("--qat-steps", "7", "--qat-run", "Q")
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        self.assertEqual((self.r3g / "s0.json").read_bytes(), s0.read_bytes())
+        import hashlib
+        self.assertEqual((self.r3g / "s0.sha256").read_text().strip(), hashlib.sha256(s0.read_bytes()).hexdigest())
+        order = [l.split()[0] + (" repro" if "repro_dev.py" in l else "") for l in self.calls()
+                 if "repro_dev.py" in l or l.startswith("GM737 ")]
+        self.assertEqual(order, ["PY repro", "GM737"])
+        [call] = [l for l in self.calls("PY") if "repro_dev.py" in l]
+        self.assertTrue(call.endswith(f"repro_dev.py --run R --final {self.repo}/eval/training/gm761/final_configs_cre3.json "
+                                      f"--route cre3 --out {self.r3g}/repro_dev.json"), call)
+        self.assertEqual(self.calls("GM737"), [f"GM737 route=cre3 out={self.r3g} args=quant --run R --qat-run Q --qat-steps 7"])
+        self.assertNotIn("STOP", self.summary())
+
+    def test_a_reproduce_miss_stops_with_exit_2_and_never_calls_gm737(self):
+        self.r2_s0()
+        p = self.quant(STUB_REPRO_RC=2)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("STOP quant r3g", self.summary())
+        self.assertEqual(self.calls("GM737"), [])
+        self.assertNotIn("FAILED", self.summary())
+
+    def test_round_2s_s0_must_pass_before_anything_runs(self):
+        for s0 in ({"pass": False}, None):
+            with self.subTest(s0=s0):
+                shutil.rmtree(self.data, ignore_errors=True)
+                if s0 is not None:
+                    self.r2_s0(**s0)
+                p = self.quant()
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("no passing round-2", self.summary())
+                self.assertEqual(self.calls("GM737"), [])
+                self.assertEqual([l for l in self.calls("PY") if "repro_dev.py" in l], [])
+
+    def test_round_3_and_round_2_quant_are_unchanged(self):
+        self.env["ROUND"] = "r3"
+        self.r2_s0()
+        self.r3.mkdir(parents=True)
+        (self.r3 / "s0.json").write_text(json.dumps({"pass": True}))
+        self.assertEqual(self.quant(STUB_RECIPE=1).returncode, 0)
+        self.assertEqual(self.calls("GM737"), [f"GM737 route=cre2 out={self.r3} args=quant --run R"])
+        self.assertEqual([l for l in self.calls("PY") if "repro_dev.py" in l], [])
+        self.env.pop("ROUND")
+        self.log.write_text("")
+        out2 = self.root / "r2q"
+        out2.mkdir()
+        (out2 / "s0.json").write_text(json.dumps({"pass": True}))
+        p = self.sh("quant", "--run", "R", GM761_OUT=out2)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.calls("GM737"), [f"GM737 route=cre2 out={out2} args=quant --run R"])
+        self.assertEqual([l for l in self.calls("PY") if "repro_dev.py" in l], [])
+
+
+class R3gGate(R3gHarness):
+    def test_gate_uses_the_r3g_caches_arms_and_margin_and_no_cm_json(self):
+        for c in R3G_CACHES:
+            (self.work / c).mkdir()
+        p = self.sh("gate", STUB_DIAG_RC=0)
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        [call] = [l for l in self.calls("PY") if "gm761_d6_diag.py" in l]
+        self.assertIn(f"--out-dir {self.r3g}/gate --arms {Gate.ARMS} ", call)
+        self.assertIn(f"--cand-run runs/{CAND3G} --shuf-run runs/{SHUF3G}", call)
+        for c, flag in zip(R3G_CACHES, ("--cand-l6-cache-dir", "--cand-qat-cache-dir", "--shuf-l6-cache-dir")):
+            self.assertIn(f"{flag} {self.work}/{c}", call)
+        self.assertIn("--misled-margin 1.5", call)
+        self.assertNotIn("--cm-json", call)
+        self.assertNotIn("gm761r3_", call)
+        self.assertNotIn("gm761r2", call)
+
+    def test_gate_needs_the_r3g_caches_not_round_3s(self):
+        for c in R3_CACHES:
+            (self.work / c).mkdir()
+        p = self.sh("gate")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("rerank_cache_gm761r3g_l6 (run the ce stage)", self.summary())
+        self.assertEqual([l for l in self.calls("PY") if "gm761_d6_diag.py" in l], [])
+
+
+class R3gRuns(R3gHarness):
+    def test_runs_registers_the_cre3g_arms(self):
+        q = self.r3g / "quant"
+        q.mkdir(parents=True)
+        (q / "recipe.json").write_text(json.dumps({"modelDir": "/models/cand-int8"}))
+        p = self.sh("runs", "--run", "R")
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        reg = [l for l in self.calls("PY") if "register_arms.py embed" in l]
+        self.assertEqual(len(reg), 2)
+        self.assertIn(f"--name {CAND3G} --base cre --src /models/cand-int8 --role quality", reg[0])
+        self.assertIn(f"--name {SHUF3G} --base cre --src {self.r3g}/quant/shuffled/coderankembed-int8-sq-s7 --role informational", reg[1])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the ce stage clones caches with `cp -c` (APFS)")
+class R3gCe(R3gHarness):
+    def test_ce_scores_the_r3g_runs_into_the_r3g_caches(self):
+        for arm in (CAND3G, SHUF3G):
+            d = self.work / "runs" / arm / "gin"
+            d.mkdir(parents=True)
+            (d / "manifest.json").write_text("{}")
+        for base in ("rerank_cache_gm761", "rerank_cache_gm741_qat"):
+            (self.work / base).mkdir()
+        p = self.sh("ce", STUB_NEW_PAIRS=0)
+        self.assertEqual(p.returncode, 0, p.stderr + self.summary())
+        for c in R3G_CACHES:
+            self.assertTrue((self.work / c).is_dir(), c)
+        self.assertFalse((self.work / "rerank_cache_gm761r3_l6").exists())
+        self.assertIn("CE DONE", self.summary())
 
 
 # ---------------------------------------------------------------------------- gm737 CRE_ROUTE (behaviour 24)
