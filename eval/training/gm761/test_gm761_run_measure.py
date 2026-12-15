@@ -89,6 +89,7 @@ exit 0
 
 GM737 = r'''#!/usr/bin/env bash
 echo "GM737 route=${CRE_ROUTE:-unset} out=${GM737_OUT:-unset} args=$*" >> "$STUB_LOG"
+echo "${EVAL_DATA:-unset}" > "$STUB_LOG.evaldata"
 if [ "$1" = pre ] && [ -n "${STUB_S0:-}" ]; then mkdir -p "$GM737_OUT"; cp "$STUB_S0" "$GM737_OUT/s0.json"; fi
 exit "${STUB_GM737_RC:-0}"
 '''
@@ -352,6 +353,15 @@ class Quant(Harness):
         self.assertEqual(self.sh("quant", "--run", "R", QAT_STEPS="9").returncode, 0)
         self.assertEqual(self.calls("GM737")[-1].split("args=")[1], "quant --run R --qat-steps 9")
 
+
+    def test_gm737_sees_the_eval_data_this_script_resolved_from_gmesh_eval_data(self):
+        self.s0()
+        env = {k: v for k, v in self.env.items() if k != "EVAL_DATA"}
+        env["GMESH_EVAL_DATA"] = str(self.root / "ged")
+        p = subprocess.run(["bash", str(self.repo / "eval/training/gm761/run_measure.sh"), "quant", "--run", "R"],
+                           env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((self.root / "stub.log.evaldata").read_text().strip(), str(self.root / "ged" / "v2"))
 
 # ---------------------------------------------------------------------------- runs (behaviour 29)
 class Runs(Harness):

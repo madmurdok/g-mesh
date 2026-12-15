@@ -72,7 +72,8 @@ GM761_DATA="${GM761_DATA:-$GMESH_DATA/gm761}"
 GM761_NAMES="${GM761_NAMES:-$GM761_DATA/names-v1}"
 GM730_DATA="${GM730_DATA:-$GMESH_DATA/gm730}"
 GM456_DATA="${GM456_DATA:-$GMESH_DATA/gm456}"
-EVAL_DATA="${EVAL_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-eval-data/v2}"
+EVAL_DATA="${EVAL_DATA:-${GMESH_EVAL_DATA:-$HOME/Projects/ClaudeProjects/.data/g-mesh/g-mesh-eval-data}/v2}"  # default as in eval/gmesh_data.py
+EVAL_DATA="${EVAL_DATA/#\~/$HOME}"  # a leading ~ expands as in Python
 PY="${PY:-$GM730_DATA/venv-probe/bin/python}"
 BIN="${GMESH_BIN:-$REPO/target/release/g-mesh}"
 THREADS="${THREADS:-4}"
@@ -99,7 +100,7 @@ esac
 mkdir -p "$OUT"
 PROGRESS="$OUT/progress.log"
 SUMMARY="$OUT/summary.txt"
-export GMESH_DATA GM761_DATA GM730_DATA GM456_DATA GM730_PROGRESS="$PROGRESS"
+export GMESH_DATA GM761_DATA GM730_DATA GM456_DATA EVAL_DATA GM730_PROGRESS="$PROGRESS"
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 STAGE="start"
 
