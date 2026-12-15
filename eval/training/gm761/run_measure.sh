@@ -48,14 +48,18 @@
 #   against C-Fn of that s0.json, plus the lam-0.5 reproduction of probe P1; exit 2 = STOP: the soup
 #   branch ends), mix of the chosen lam into $OUT/soup-run, cm (G0/C-M and G0/S-lam into $OUT/cm.json;
 #   a failure stops the stage). The gate stage then passes the r3 caches, --misled-margin $MISLED_MARGIN
-#   (Q1: 1.5 points) and --cm-json $OUT/cm.json to gm761_d6_diag.py.
+#   (Q1: 1.5 points) and --cm-json $OUT/cm.json to gm761_d6_diag.py. r3 quant has no QAT branch:
+#   --qat-run/--qat-steps are refused, and a Q1-Q2 miss (gm737 with GM737_NO_QAT) or a missing
+#   quant/recipe.json is "STOP quant", exit 3. r3's $OUT is GM761_R3_OUT (GM761_OUT is ignored) and
+#   must not be round 2's dir.
 #
 # Writes $OUT/progress.log and $OUT/summary.txt (one line per step; FAILED on the first error).
 # Environment: PY (gm730 venv python), PYQ (GM-703 venv), GMESH_BIN, GMESH_DATA, GM761_DATA,
 # GM761_NAMES (names.py output), GM737_FINAL (the pulled gm737-cre-final run, default the only
 # $GMESH_DATA/gpu-runs/gm737-cre-final-*), GM730_DATA, GM456_DATA, EVAL_DATA, GM761_OUT, THREADS,
 # QAT_STEPS; round 3: ROUND, GM761_N_RUN (default the only $GMESH_DATA/gpu-runs/gm761-cre2-final-*),
-# GM761_R2_OUT (round 2's $OUT, default $GM761_DATA/measure), SOUP_LAMS, MISLED_MARGIN.
+# GM761_R2_OUT (round 2's $OUT, default $GM761_DATA/measure), GM761_R3_OUT (default
+# $GM761_DATA/measure-r3), SOUP_LAMS, MISLED_MARGIN.
 
 set -Eeuo pipefail
 
@@ -118,13 +122,23 @@ JOBS="$REPO/eval/gpu/jobs"
 FAMILIES="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import make_jobs; print(" ".join(make_jobs.FAMILIES))' "$G730")"
 case "$ROUND:$CMD" in
     r2:pre|r2:freeze|r2:quant|r2:runs|r2:ce|r2:gate) OUT="${GM761_OUT:-$GM761_DATA/measure}" ;;
-    r3:soup|r3:quant|r3:runs|r3:ce|r3:gate) OUT="${GM761_OUT:-$GM761_DATA/measure-r3}" ;;
+    r3:soup|r3:quant|r3:runs|r3:ce|r3:gate) OUT="${GM761_R3_OUT:-$GM761_DATA/measure-r3}" ;;
     r3:*) echo "usage: ROUND=r3 run_measure.sh soup | quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
     *) echo "usage: run_measure.sh pre | freeze --run DIR | quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
 esac
 case "$CMD" in
     freeze|quant|runs) [ -n "$RUN" ] || { echo "$CMD needs --run <pulled run dir>" >&2; exit 2; } ;;
 esac
+if [ "$ROUND" = r3 ]; then
+    R2_OUT="${GM761_R2_OUT:-$GM761_DATA/measure}"
+    r3_real="$(cd "$OUT" 2>/dev/null && pwd -P || true)"; r2_real="$(cd "$R2_OUT" 2>/dev/null && pwd -P || true)"
+    if [ "$OUT" = "$R2_OUT" ] || { [ -n "$r3_real" ] && [ "$r3_real" = "$r2_real" ]; }; then
+        echo "ROUND=r3 output $OUT is round 2's dir; set GM761_R3_OUT to another dir" >&2; exit 2
+    fi
+    if [ "$CMD" = quant ] && { [ -n "$QAT_RUN" ] || [ -n "$QAT_STEPS" ]; }; then
+        echo "ROUND=r3 quant: the soup run has no QAT branch (--qat-run/--qat-steps refused)" >&2; exit 2
+    fi
+fi
 mkdir -p "$OUT"
 PROGRESS="$OUT/progress.log"
 SUMMARY="$OUT/summary.txt"
@@ -307,7 +321,7 @@ if [ "$CMD" = soup ]; then
     L="$OUT/soup.log"; : > "$L"
     SD="$OUT/soup"; mkdir -p "$SD"
     stage "soup s0 copy"
-    R2S0="${GM761_R2_OUT:-$GM761_DATA/measure}/s0.json"
+    R2S0="$R2_OUT/s0.json"
     [ -f "$R2S0" ] && [ "$(jget "$R2S0" pass)" = True ] || { summary "soup: no passing round-2 $R2S0"; false; }
     cp "$R2S0" "$OUT/s0.json"
     S0SHA="$(shasum -a 256 "$OUT/s0.json" | cut -d' ' -f1)"
@@ -368,7 +382,17 @@ if [ "$CMD" = quant ]; then
     args=(quant --run "$RUN")
     [ -z "$QAT_RUN" ] || args+=(--qat-run "$QAT_RUN")
     [ -z "$QAT_STEPS" ] || args+=(--qat-steps "$QAT_STEPS")
-    gm737 "${args[@]}"
+    if [ "$ROUND" = r2 ]; then
+        gm737 "${args[@]}"
+        exit 0
+    fi
+    rc=0; GM737_NO_QAT="the soup run $RUN" gm737 "${args[@]}" || rc=$?
+    if [ "$rc" = 3 ]; then
+        summary "STOP quant: Q1, Q1b and Q2 missed on the soup run; QAT is not supported for a soup (owner question)"
+        exit 3
+    fi
+    [ "$rc" = 0 ] || { summary "quant: gm737 quant exit $rc"; false; }
+    [ -f "$OUT/quant/recipe.json" ] || { summary "STOP quant: no $OUT/quant/recipe.json after gm737 quant on the soup run"; exit 3; }
     exit 0
 fi
 

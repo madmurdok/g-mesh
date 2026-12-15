@@ -16,7 +16,8 @@ select: rule S-lam: eligible when NL MRR >= F's (no band) and name MRR > F's; th
 mix: a pseudo-run in the layout gm737/run_measure.sh quant reads: out/final/{weights/model.safetensors, onnx-fp32/,
   export.json} from the soup of F and N, out/shuffled/... from the soup of the two shuffled controls; export.json
   carries C-P (export.parity_embed) and `soup` (lam and the two source params sha256).
-cm: G0/C-M (lam 0 and lam 1 reproduce F's and N's params sha256; the fp32 ONNX of lam 0 matches F's own fp32 ONNX)
+cm: G0/C-M (lam 0 and lam 1 reproduce F's and N's params sha256; the fp32 ONNX of lam 0 matches F's own fp32 ONNX;
+  the mix at the chosen lam and the run's saved weights sit at lam on the F -> N line, mix_position within 1e-6)
   and G0/S-lam (the chosen lam's torch dev NL MRR equals ORT's on the mixed fp32 ONNX); writes cm.json.
 
 Every source state dict is checked against its recorded params sha256 before use: F against its train.json
@@ -36,6 +37,7 @@ G730 = HERE.parent / "gm730"
 
 CM_TEXTS = 100
 CM_TOL = 1e-5
+POS_TOL = 1e-6
 SLAM_TOL = 0.002
 
 
@@ -45,6 +47,9 @@ def mix_state(sF, sN, lam):
     endpoints are bit-identical to the sources."""
     if set(sF) != set(sN):
         raise ValueError(f"state dicts differ in {len(set(sF) ^ set(sN))} keys")
+    bad = sorted(k for k in sF if tuple(sF[k].shape) != tuple(sN[k].shape))
+    if bad:
+        raise ValueError(f"state dicts differ in shape for {len(bad)} keys: {bad[:5]}")
     lam = float(lam)
     if not 0.0 <= lam <= 1.0:
         raise ValueError(f"lam {lam} outside [0, 1]")
@@ -84,6 +89,18 @@ def select(dev, f_mrr, f_name_mrr):
         rows.append(dict(lam=float(k), mrr=r["mrr"], nameMrr=r["nameMrr"], eligible=bool(ok)))
     eligible = [r["lam"] for r in rows if r["eligible"]]
     return rows, (max(eligible) if eligible else None)
+
+
+def mix_position(sF, sN, sM):
+    """Where sM lies on the line from sF to sN: sum((M - F)(N - F)) / sum((N - F)^2) over every tensor, in
+    float64 (lam for a correct (1 - lam) F + lam N; 1 - lam for a swapped formula). None when F == N."""
+    num = den = 0.0
+    for k in sF:
+        f = sF[k].double()
+        d = sN[k].double() - f
+        num += float(((sM[k].double() - f) * d).sum())
+        den += float((d * d).sum())
+    return num / den if den else None
 
 
 def lam_key(lam):
@@ -219,11 +236,27 @@ def cmd_cm(a, env):
                                              X.ort_forward(X.ort_session(f_onnx)),
                                              X.tokenizer(env.snap, X.PARITY_TOKENS["cre"]), env.texts(CM_TEXTS), 16, "cls")
     c.update(onnxRef=str(f_onnx), texts=CM_TEXTS, tol=CM_TOL)
-    c["pass"] = bool(c["lam0ParamsSha256"] == c["fWant"] and c["lam1ParamsSha256"] == c["nWant"]
-                     and c["onnxMaxCosDist"] <= CM_TOL)
     sel = json.loads(Path(a.select).read_text())
     run = Path(a.run)
     exp = json.loads((run / "out/final/export.json").read_text())
+    # the interpolation branch of mix_state, at the chosen lam: the mix and the run's saved weights must sit at
+    # lam on the F -> N line, which a swapped or lam-ignoring formula does not
+    from safetensors.torch import load_file
+    lam = sel.get("chosen")
+    if lam is not None:
+        mixed = mix_state(sd["F"], sd["N"], lam)
+        saved = load_file(str(run / "out/final/weights/model.safetensors"))
+        c.update(posLam=lam, posTol=POS_TOL, mixPosition=mix_position(sd["F"], sd["N"], mixed),
+                 savedPosition=mix_position(sd["F"], sd["N"], saved),
+                 savedEqualsMix=L.params_sha256(saved) == L.params_sha256(mixed))
+        pos_ok = all(p is not None and abs(p - lam) <= POS_TOL for p in (c["mixPosition"], c["savedPosition"])) \
+            and c["savedEqualsMix"]
+        del mixed, saved
+    else:
+        pos_ok = False
+        c["posLam"] = None
+    c["pass"] = bool(c["lam0ParamsSha256"] == c["fWant"] and c["lam1ParamsSha256"] == c["nWant"]
+                     and c["onnxMaxCosDist"] <= CM_TOL and pos_ok)
     s = res["slam"] = {"lam": sel.get("chosen"), "runLam": exp.get("soup", {}).get("lam"), "tol": SLAM_TOL}
     if sel.get("chosen") is not None:
         s["devMrr"] = sel["chosenDev"]["mrr"]

@@ -433,10 +433,12 @@ def misled_of(arm, ix, below, mask):
     return (pos & r1 & below[mask]).sum() / d if d else None
 
 
-def refit(pp, floors, mask=None, margin=0.0):
+def refit(pp, floors, mask=None, margin=0.0, info=None):
     """Rule 3.5: per language the largest 2-dp floor whose stack name misled (rows `mask`) is <= J40's there,
     other languages at `floors`. A language with no rank-1 name positive on either side keeps its floor.
-    Rule 3.5m: with `margin` (a fraction, 0.015 = 1.5 points) the target is J40's misled minus the margin."""
+    Rule 3.5m: with `margin` (a fraction, 0.015 = 1.5 points) the target is J40's misled minus the margin,
+    clamped at 0 (then the floor is the largest with no misled row). `info`, when a dict, gets
+    {lang: {"target", "clamped"}} for every fitted language."""
     m0 = np.ones(len(pp.bi), bool) if mask is None else mask
     out = {}
     for L in LANGS:
@@ -445,7 +447,10 @@ def refit(pp, floors, mask=None, margin=0.0):
         if target is None or misled_of(pp.cand, pp.ci, pp.cand.below()[pp.ci], mk) is None:
             out[L] = floors[L]
             continue
-        target -= margin
+        clamped = target - margin < 0.0
+        target = 0.0 if clamped else target - margin
+        if info is not None:
+            info[L] = {"target": float(target), "clamped": bool(clamped)}
         best = None
         for f in REFIT_GRID:
             m = misled_of(pp.cand, pp.ci, pp.cand.below(dict(floors, **{L: f}))[pp.ci], mk)
@@ -469,14 +474,17 @@ def fold_of(pp, seed=SEED, k=FOLDS):
     return fold
 
 
-def oof(pp, floors, seed=SEED, k=FOLDS, margin=0.0):
+def oof(pp, floors, seed=SEED, k=FOLDS, margin=0.0, infos=None):
     """Out-of-fold verdict of the candidate under rule 3.5 (fit on k-1 folds, applied to the held fold); `margin`
-    as in `refit`."""
+    as in `refit`; `infos`, when a list, gets each fold fit's `refit` info."""
     fold = fold_of(pp, seed, k)
     below = np.zeros(len(pp.bi), bool)
     fits = []
     for f in range(k):
-        fl = refit(pp, floors, fold != f, margin)
+        inf = {} if infos is not None else None
+        fl = refit(pp, floors, fold != f, margin, inf)
+        if infos is not None:
+            infos.append(inf)
         fits.append(fl)
         b = pp.cand.below(fl)[pp.ci]
         below[fold == f] = b[fold == f]
@@ -581,7 +589,8 @@ def round_gates(res, cm=None, misled_margin=None):
     """Design 7: G0-G4 of the candidate, read off a finished result. Every missing input is a failed gate.
     exit: 0 all pass; 3 only go cells fail (G1 R2/go, R5/go; G3 go); 1 anything else.
     Round 3: `cm` (soup.py cm's cm.json as a dict; {} when the file is missing) adds G0/C-M and G0/S-lam, each
-    passing only on `"pass": true`; `misled_margin` (points) is recorded as misledMargin. With both None the
+    passing only on `"pass": true`; `misled_margin` (points) is recorded as misledMargin, with targetClamped
+    (per N/Nq: the languages whose rule-3.5m target was clamped at 0, in-sample and per fold). With both None the
     result is round 2's."""
     items = {}  # id -> ok, flat so the exit rule reads one list
 
@@ -632,6 +641,7 @@ def round_gates(res, cm=None, misled_margin=None):
     out = dict(exit=code, verdict=verdict, failing=failing, items=items)
     if misled_margin is not None:
         out["misledMargin"] = misled_margin
+        out["targetClamped"] = {n: res.get("refit", {}).get(n, {}).get("targetClamped") for n in ROUND_ARMS}
     return out
 
 
@@ -874,11 +884,17 @@ def main(argv=None):
         res["sweep"][name] = sweep(pp, arm.floors)
         if name in REFIT_ARMS:
             try:
-                full = refit(pp, arm.floors, margin=margin)
-                oarm, fits, _ = oof(pp, arm.floors, a.seed, margin=margin)
+                info, infos = {}, []
+                full = refit(pp, arm.floors, margin=margin, info=info)
+                oarm, fits, _ = oof(pp, arm.floors, a.seed, margin=margin, infos=infos)
             except ControlFailed as e:
                 stop(res, a.out_dir, f"{name}: {e}")
             res["refit"][name] = dict(floors=full, fold_floors=fits)
+            if a.misled_margin is not None:
+                res["refit"][name]["targetClamped"] = {
+                    "insample": {l: v["clamped"] for l, v in info.items()},
+                    "folds": [{l: v["clamped"] for l, v in fi.items()} for fi in infos]}
+                res["refit"][name]["targets"] = {"insample": info, "folds": infos}
             paired_arms[f"{name}-oof"] = oarm
             paired_arms[f"{name}-refit-insample"] = arm.view(f"{name}-refit", floors=full)
         paired_arms[name] = arm

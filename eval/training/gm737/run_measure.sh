@@ -47,7 +47,8 @@
 # error). Environment: PY (the gm730 venv python), PYQ (recipe.py and parity.py; default the
 # GM-703 venv), GMESH_BIN (default <worktree>/target/release/g-mesh, built with --features
 # embed-eval), GMESH_DATA, GM737_DATA, GM730_DATA, GM456_DATA, GM703_DATA, GM736_DATA,
-# EVAL_DATA, GM737_OUT, THREADS, QAT_STEPS, CRE_ROUTE (default cre: the route of pre's grid
+# EVAL_DATA, GM737_OUT, THREADS, QAT_STEPS, GM737_NO_QAT (set: a Q1-Q2 miss stops quant with exit 3
+# instead of staging QAT TOMLs; its value names the run in the summary), CRE_ROUTE (default cre: the route of pre's grid
 # TOMLs and of quant's QAT TOMLs; gm761/run_measure.sh runs pre and quant with cre2).
 
 # shellcheck disable=SC2086 # arm and corpus lists are space-separated strings
@@ -452,6 +453,10 @@ if [ "$CMD" = quant ]; then
             rc=0; try_gate q2 "$Q/q2" "$FIN" "$ALPHA" "$Q/q2-exclude.json" || rc=$?
             if [ "$rc" = 0 ]; then passed q2 "$Q/q2" "$ALPHA" "$Q/q2-exclude.json"; fi
             [ "$rc" = 0 ] || [ "$rc" = 3 ] || false
+        fi
+        if [ "$rc" = 3 ] && [ -n "${GM737_NO_QAT:-}" ]; then
+            summary "STOP Q1-Q2 missed: QAT is not supported for $GM737_NO_QAT (owner question); no QAT TOML staged"
+            exit 3
         fi
         if [ "$rc" = 3 ]; then
             stage "QAT jobs"
