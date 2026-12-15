@@ -225,3 +225,252 @@ def test_d7_reports_not_ok_when_the_labels_are_not_shuffled(monkeypatch):
     monkeypatch.setattr(D.np.random, "default_rng", lambda s: Identity(real(s)))
     r = D.d7_shuffle(d7_toy(True), 200, D.SEED)
     assert r["point"] > 0.95 and not r["ci_ok"] and not r["ok"]
+
+
+# ---- round 2: arms N, Nq, S and round_gates (design 7 and 12, behaviour 9 and 10) ------------------
+import copy  # noqa: E402
+
+D6_VIEWS = ("N-refit-insample", "N-oof", "Nq-refit-insample", "Nq-oof")
+CELLS = ["R1", "R3", "R5/pooled"] + [f"R2/{l}" for l in D.LANGS] + [f"R5/{l}" for l in D.LANGS]
+
+
+def delta(point=0.0, lo=None, hi=None):
+    return {"point": point, "lo": point - 0.01 if lo is None else lo, "hi": point + 0.01 if hi is None else hi}
+
+
+def passing():
+    """A finished result on which every gate G0-G4 passes, with margin."""
+    res = {"controls": {k: {"ok": True} for k in ("D1", "D2", "D3", "D4", "D5", "D7", "gm452_run_agrees")},
+           "gates": {v: {c: dict(ok=True, value=0.0, bound=0.02) for c in CELLS} for v in D6_VIEWS},
+           "pairs_N_vs_F": {"NL/pooled": {"delta": {"r10": delta(0.0, lo=0.0)}}},
+           "pairs_B_vs_F": {}, "pairs_S_vs_B": {}}
+    res["controls"]["D6"] = {"ok": True, "shown_top_differs": {"F vs J40": 5, "N vs F": 3, "Nq vs N": 2}}
+    for l in D.LANGS:
+        res["pairs_N_vs_F"][f"NL/{l}"] = {"delta": {"r10": delta(0.0)}}
+    for l in D.G3_LANGS:
+        res["pairs_N_vs_F"][f"NAME/{l}"] = {"delta": {"top1": delta(0.06, lo=0.02)}}
+        res["pairs_B_vs_F"][f"NAME/{l}"] = {"delta": {"top1": delta(0.08)}}
+    for pop in D.POPS:
+        res["pairs_S_vs_B"][f"{pop}/pooled"] = {"delta": {"top1": delta(-0.01, lo=-0.03)}}
+    return res
+
+
+def gate(res):
+    return D.round_gates(res)
+
+
+def mutated(fn):
+    res = passing()
+    fn(res)
+    return gate(res)
+
+
+def test_round_gates_exit_0_when_every_gate_passes():
+    g = gate(passing())
+    assert (g["exit"], g["failing"]) == (0, [])
+    assert g["verdict"].startswith("pass")
+    assert {"G0/D1", "G0/D6/N vs F", "G0/D6/Nq vs N", "G2/pooled", "G3/go", "G3/rust", "G4/NL", "G4/NAME",
+            "G1/N-oof/R2/go", "G1/Nq-refit-insample/R5/pooled"} <= set(g["items"])
+    assert len([k for k in g["items"] if k.startswith("G1/")]) == 4 * len(CELLS)
+
+
+@pytest.mark.parametrize("view", D6_VIEWS)
+@pytest.mark.parametrize("cell", ["R2/go", "R5/go"])
+def test_round_gates_exit_3_when_only_go_cells_of_g1_fail(view, cell):
+    g = mutated(lambda r: r["gates"][view][cell].update(ok=False))
+    assert (g["exit"], g["failing"]) == (3, [f"G1/{view}/{cell}"])
+    assert "go-only" in g["verdict"]
+
+
+def test_round_gates_exit_3_when_only_g3_go_fails_or_go_cells_and_g3_go_fail_together():
+    g = mutated(lambda r: r["pairs_N_vs_F"]["NAME/go"]["delta"]["top1"].update(lo=0.0))
+    assert (g["exit"], g["failing"]) == (3, ["G3/go"])
+
+    def both(r):
+        r["gates"]["N-oof"]["R5/go"]["ok"] = False
+        r["gates"]["Nq-oof"]["R2/go"]["ok"] = False
+        r["pairs_N_vs_F"]["NAME/go"]["delta"]["top1"].update(point=0.0, lo=-0.1)
+    g = mutated(both)
+    assert g["exit"] == 3 and g["failing"] == ["G1/N-oof/R5/go", "G1/Nq-oof/R2/go", "G3/go"]
+
+
+@pytest.mark.parametrize("view,cell", [("N-oof", "R2/python"), ("N-oof", "R5/rust"), ("Nq-refit-insample", "R1"),
+                                       ("N-refit-insample", "R3"), ("Nq-oof", "R5/pooled"), ("N-oof", "R5/typescript")])
+def test_round_gates_exit_1_when_a_non_go_g1_cell_fails(view, cell):
+    g = mutated(lambda r: r["gates"][view][cell].update(ok=False))
+    assert (g["exit"], g["failing"]) == (1, [f"G1/{view}/{cell}"])
+    assert "fail" in g["verdict"]
+
+
+def test_round_gates_exit_1_when_a_go_cell_fails_together_with_anything_else():
+    def go_plus_g2(r):
+        r["gates"]["N-oof"]["R2/go"]["ok"] = False
+        r["pairs_N_vs_F"]["NL/pooled"]["delta"]["r10"]["lo"] = -0.02
+    g = mutated(go_plus_g2)
+    assert g["exit"] == 1 and set(g["failing"]) == {"G1/N-oof/R2/go", "G2/pooled"}
+
+
+def test_round_gates_a_missing_view_fails_g1_and_is_not_a_go_only_failure():
+    g = mutated(lambda r: r["gates"].pop("Nq-oof"))
+    assert (g["exit"], g["failing"]) == (1, ["G1/Nq-oof"])
+    assert g["items"]["G1/Nq-oof"]["why"] == "missing"
+
+
+@pytest.mark.parametrize("lo,ok", [(-0.01, True), (-0.0100001, False), (0.0, True)])
+def test_round_gates_g2_pooled_bound_is_a_lower_bound_of_minus_one_point(lo, ok):
+    g = mutated(lambda r: r["pairs_N_vs_F"]["NL/pooled"]["delta"]["r10"].update(lo=lo))
+    assert g["items"]["G2/pooled"]["ok"] is ok
+    assert g["exit"] == (0 if ok else 1)
+
+
+@pytest.mark.parametrize("point,ok", [(-0.02, True), (-0.0200001, False)])
+def test_round_gates_g2_each_language_is_a_point_bound_of_minus_two_points(point, ok):
+    for lang in D.LANGS:
+        g = mutated(lambda r: r["pairs_N_vs_F"][f"NL/{lang}"]["delta"]["r10"].update(point=point))
+        assert g["items"][f"G2/{lang}"]["ok"] is ok and g["exit"] == (0 if ok else 1), lang
+
+
+def test_round_gates_g2_missing_cells_fail():
+    g = mutated(lambda r: r["pairs_N_vs_F"].pop("NL/rust"))
+    assert g["items"]["G2/rust"]["ok"] is False and g["exit"] == 1
+
+
+def test_round_gates_g3_bar_is_half_of_b_minus_f_read_from_the_run_not_typed():
+    # B - F is +8 points: the bar is +4; N at 3.9 fails, at 4.0 passes
+    g = mutated(lambda r: r["pairs_N_vs_F"]["NAME/rust"]["delta"]["top1"].update(point=0.039))
+    assert g["items"]["G3/rust"]["ok"] is False and g["items"]["G3/rust"]["bar"] == pytest.approx(0.04)
+    g = mutated(lambda r: r["pairs_N_vs_F"]["NAME/rust"]["delta"]["top1"].update(point=0.04))
+    assert g["items"]["G3/rust"]["ok"] is True
+
+    def b_larger(r):
+        r["pairs_B_vs_F"]["NAME/go"]["delta"]["top1"].update(point=0.20)
+    g = mutated(b_larger)  # N's +6 points no longer reaches half of +20
+    assert g["items"]["G3/go"]["bar"] == pytest.approx(0.10) and g["items"]["G3/go"]["ok"] is False
+    assert g["exit"] == 3
+
+    def b_smaller(r):
+        r["pairs_B_vs_F"]["NAME/go"]["delta"]["top1"].update(point=0.02)
+        r["pairs_N_vs_F"]["NAME/go"]["delta"]["top1"].update(point=0.01, lo=0.001)
+    assert mutated(b_smaller)["items"]["G3/go"]["ok"] is True
+
+
+def test_round_gates_g3_needs_a_positive_lower_bound_and_the_run_b_vs_f_cell():
+    g = mutated(lambda r: r["pairs_N_vs_F"]["NAME/rust"]["delta"]["top1"].update(lo=0.0))
+    assert g["items"]["G3/rust"]["ok"] is False and g["exit"] == 1  # a rust failure is not go-only
+    g = mutated(lambda r: r.update(pairs_B_vs_F={}))
+    assert {k for k in g["failing"]} == {"G3/go", "G3/rust"} and g["exit"] == 1
+
+
+@pytest.mark.parametrize("lo,ok", [(0.0, True), (-0.04, True), (1e-9, False)])
+def test_round_gates_g4_the_shuffled_control_lower_bound_must_not_be_above_zero(lo, ok):
+    for pop in D.POPS:
+        g = mutated(lambda r: r["pairs_S_vs_B"][f"{pop}/pooled"]["delta"]["top1"].update(lo=lo))
+        assert g["items"][f"G4/{pop}"]["ok"] is ok and g["exit"] == (0 if ok else 1)
+
+
+def test_round_gates_g4_without_the_s_arm_fails():
+    g = mutated(lambda r: r.update(pairs_S_vs_B={}))
+    assert g["failing"] == ["G4/NAME", "G4/NL"] and g["exit"] == 1
+
+
+def test_round_gates_g0_every_control_and_the_two_new_d6_cells_must_pass():
+    for k in ("D1", "D2", "D3", "D4", "D5", "D6", "D7", "gm452_run_agrees"):
+        g = mutated(lambda r: r["controls"][k].update(ok=False))
+        assert g["failing"] == [f"G0/{k}"] and g["exit"] == 1, k
+        g = mutated(lambda r: r["controls"].pop(k))
+        want = ["G0/D6", "G0/D6/N vs F", "G0/D6/Nq vs N"] if k == "D6" else [f"G0/{k}"]
+        assert g["failing"] == want, k
+    g = mutated(lambda r: r["controls"]["D4"].update(ok=None, skipped="arm F not run"))
+    assert g["failing"] == ["G0/D4"]  # a skipped control is not a pass
+    for cell in ("N vs F", "Nq vs N"):
+        g = mutated(lambda r: r["controls"]["D6"]["shown_top_differs"].update({cell: 0}))
+        assert g["failing"] == [f"G0/D6/{cell}"] and g["exit"] == 1
+        g = mutated(lambda r: r["controls"]["D6"]["shown_top_differs"].pop(cell))
+        assert g["failing"] == [f"G0/D6/{cell}"]
+
+
+def test_round_gates_an_empty_result_fails_everything_with_exit_1():
+    g = gate({})
+    assert g["exit"] == 1 and all(not v["ok"] for v in g["items"].values())
+    assert {"G2/pooled", "G3/go", "G4/NL", "G1/N-oof"} <= set(g["failing"])
+
+
+def test_round_gates_does_not_change_its_input():
+    res = passing()
+    before = copy.deepcopy(res)
+    gate(res)
+    assert res == before
+
+
+# ---- arms and arguments ------------------------------------------------------------------------
+def args(*extra):
+    return D.parse_args(["--work", "w", "--out-dir", "o"] + list(extra))
+
+
+def refuses(capsys, *extra):
+    with pytest.raises(SystemExit) as e:
+        args(*extra)
+    assert e.value.code == 2
+    return capsys.readouterr().err
+
+
+def test_the_candidate_arms_run_on_the_candidate_run_with_the_fit_beta_and_name_fit_floors():
+    assert D.ARMS["N"] == dict(run="cand", ce="l6", beta="fit", floors="name_fit")
+    assert D.ARMS["Nq"] == dict(run="cand", ce="qat", beta="fit", floors="name_fit")
+    assert D.ARMS["S"] == dict(run="shuf", ce="l6", beta="fit", floors="name_fit")
+    assert D.ROUND_ARMS == ("N", "Nq") and {"N", "Nq"} <= set(D.REFIT_ARMS) and "S" not in D.REFIT_ARMS
+    assert D.RUNS["cand"] is None and D.RUNS["shuf"] is None  # set from --cand-run / --shuf-run
+
+
+def test_default_arms_add_n_and_nq_with_a_cand_run_and_s_with_a_shuf_run():
+    assert args().arms == list(D.BASE_ARMS)
+    assert args("--cand-run", "runs/c").arms == list(D.BASE_ARMS) + ["N", "Nq"]
+    assert args("--cand-run", "runs/c", "--shuf-run", "runs/s").arms == list(D.BASE_ARMS) + ["N", "Nq", "S"]
+    a = args("--cand-run", "runs/c", "--shuf-run", "runs/s", "--arms", "J40,F,B,N,S")
+    assert a.arms == ["J40", "F", "B", "N", "S"]
+    assert a.cand_l6_cache_dir == Path("w") / "rerank_cache_gm761r2_l6"
+    assert a.cand_qat_cache_dir == Path("w") / "rerank_cache_gm761r2_qat"
+    assert a.shuf_l6_cache_dir == Path("w") / "rerank_cache_gm761r2_shuf_l6"
+
+
+def test_arm_combinations_that_would_make_a_gate_unreadable_are_refused(capsys):
+    assert "need --cand-run" in refuses(capsys, "--arms", "J40,F,B,N")
+    assert "S needs --shuf-run" in refuses(capsys, "--arms", "J40,B,S")
+    assert "S needs B" in refuses(capsys, "--arms", "J40,S", "--shuf-run", "s")
+    assert "need F and B" in refuses(capsys, "--arms", "J40,F,N", "--cand-run", "c")
+    assert "need F and B" in refuses(capsys, "--arms", "J40,B,N", "--cand-run", "c")
+    assert "Nq needs N" in refuses(capsys, "--arms", "J40,F,B,Nq", "--cand-run", "c")
+    assert "must include J40" in refuses(capsys, "--arms", "F,B")
+    assert "unknown" in refuses(capsys, "--arms", "J40,Z")
+
+
+def test_d1_still_raises_for_a_held_out_row_in_the_new_arms():
+    clean = [rec("a"), rec("b")]
+    for name in ("N", "Nq", "S"):
+        assert arm(name, clean).ids == ["a", "b"]
+        with pytest.raises(D.HeldOutLeak):
+            arm(name, clean + [rec("c", ho=True)])
+
+
+def test_n_and_nq_build_pair_gate_refit_and_oof_on_a_toy_like_f():
+    j40 = arm("J40", random_recs(1))
+    for name in ("N", "Nq"):
+        cand = arm(name, random_recs(2))
+        pp = D.Paired(j40, cand)
+        full = D.refit(pp, cand.floors)
+        oarm, fits, fold = D.oof(pp, cand.floors, D.SEED)
+        assert set(full) == set(D.LANGS) and len(fits) == D.FOLDS
+        for view in (cand.view(f"{name}-refit", floors=full), oarm):
+            pr = D.pair(j40, view, 60, D.SEED)
+            g = D.gates(pr)
+            assert {"R1", "R3", "R5/pooled", "R2/go", "R5/go"} <= set(g)
+            assert all(isinstance(v["ok"], bool) for v in g.values())
+
+
+def test_top_differ_counts_the_queries_where_two_arms_show_a_different_top():
+    a = arm("F", [rec("a"), rec("b"), rec("c")])
+    b = arm("N", [rec("a"), rec("b"), rec("c")])
+    assert D.top_differ(a, b) == 0
+    recs = [rec("a"), rec("b"), rec("c")]
+    recs[1]["top"] = "other"
+    assert D.top_differ(a, arm("N", recs)) == 1
