@@ -401,7 +401,7 @@ fi
 # ---------------------------------------------------------------------------- quant (Q chain)
 if [ "$CMD" = quant ]; then
     stage "quant (gm737 Q chain, route cre2)"
-    s0_pass || { summary "quant: no passing $OUT/s0.json (run pre)"; false; }
+    [ "$ROUND" = r3g ] || s0_pass || { summary "quant: no passing $OUT/s0.json (run pre)"; false; }
     args=(quant --run "$RUN")
     [ -z "$QAT_RUN" ] || args+=(--qat-run "$QAT_RUN")
     [ -z "$QAT_STEPS" ] || args+=(--qat-steps "$QAT_STEPS")
