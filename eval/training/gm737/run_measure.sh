@@ -47,7 +47,8 @@
 # error). Environment: PY (the gm730 venv python), PYQ (recipe.py and parity.py; default the
 # GM-703 venv), GMESH_BIN (default <worktree>/target/release/g-mesh, built with --features
 # embed-eval), GMESH_DATA, GM737_DATA, GM730_DATA, GM456_DATA, GM703_DATA, GM736_DATA,
-# EVAL_DATA, GM737_OUT, THREADS, QAT_STEPS.
+# EVAL_DATA, GM737_OUT, THREADS, QAT_STEPS, CRE_ROUTE (default cre: the route of pre's grid
+# TOMLs and of quant's QAT TOMLs; gm761/run_measure.sh runs pre and quant with cre2).
 
 # shellcheck disable=SC2086 # arm and corpus lists are space-separated strings
 set -Eeuo pipefail
@@ -105,6 +106,7 @@ Q1_ALPHAS=0.3,0.4,0.5,0.6,0.7
 Q1B_ALPHAS=0.8,0.9
 EDGE_ALPHA=0.7
 FINAL="$GM737_DATA/final_configs.json"
+CRE_ROUTE="${CRE_ROUTE:-cre}"
 JOBS="$REPO/eval/gpu/jobs"
 FAMILIES="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import make_jobs; print(" ".join(make_jobs.FAMILIES))' "$G730")"
 case "$CMD" in
@@ -375,7 +377,7 @@ PYEOF
     [ "$(jget "$OUT/s0.json" pass)" = True ] || { summary "STOP S0: a recipe control failed; no GPU job (diagnose first)"; false; }
     stage "S0 grid jobs"
     STG="$OUT/grid-staged"; rm -rf "$STG"
-    for fam in $FAMILIES; do "$PY" "$G730/make_jobs.py" grid --route cre --family "$fam" --out-dir "$STG" >> "$L" 2>&1; done
+    for fam in $FAMILIES; do "$PY" "$G730/make_jobs.py" grid --route "$CRE_ROUTE" --family "$fam" --out-dir "$STG" >> "$L" 2>&1; done
     for f in "$STG"/*.toml; do
         cmp -s "$f" "$JOBS/$(basename "$f")" || { summary "grid TOML $(basename "$f") differs from the committed one"; false; }
     done
@@ -456,11 +458,11 @@ if [ "$CMD" = quant ]; then
             STEPS_ARG=()
             [ -z "$QAT_STEPS" ] || STEPS_ARG=(--steps "$QAT_STEPS")
             for fam in $FAMILIES; do
-                "$PY" "$G730/make_jobs.py" qat --route cre --init-run "$RUN" ${STEPS_ARG[@]+"${STEPS_ARG[@]}"} --family "$fam" \
+                "$PY" "$G730/make_jobs.py" qat --route "$CRE_ROUTE" --init-run "$RUN" ${STEPS_ARG[@]+"${STEPS_ARG[@]}"} --family "$fam" \
                     --out-dir "$STG" >> "$Q/quant.log" 2>&1
             done
             install_jobs "$STG" "$Q/quant.log"
-            summary "Q1-Q2 missed: cre-qat TOMLs ($FAMILIES, ${QAT_STEPS:-make_jobs default} steps) installed; launch by rule, then quant --qat-run"
+            summary "Q1-Q2 missed: $CRE_ROUTE-qat TOMLs ($FAMILIES, ${QAT_STEPS:-make_jobs default} steps) installed; launch by rule, then quant --qat-run"
             exit 0
         fi
     else

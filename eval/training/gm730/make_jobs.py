@@ -386,17 +386,22 @@ def sha256_path(path):
 def cre_qat_job(init_run, steps=CRE_QAT_STEPS, family=DEFAULT_FAMILY, route="cre"):
     """cre-qat (cre2-qat): one step `qat` from <init_run>/out/final/weights/model.safetensors (a
     pulled gm737-cre-final or gm761-cre2-final run). The file's parameters must hash
-    (trainlib.params_sha256) to its train.json bestParamsSha256; that hash is passed as
-    --init-sha256, which the trainer checks again on the instance."""
+    (trainlib.params_sha256) to its train.json bestParamsSha256, or for a LoRA final (config
+    mode "lora", whose best params are the adapters) to export.weights.paramsSha256, the merged
+    model it saved; that hash is passed as --init-sha256, which the trainer checks again on the
+    instance."""
     run_kind = f"{prefix(route + '-')}-{route}-final"
     final = Path(init_run).expanduser() / "out" / "final"
     weights = final / "weights" / "model.safetensors"
     for f in (final / "train.json", weights):
         if not f.exists():
             raise SystemExit(f"{f}: missing; --init-run must be a pulled {run_kind} run")
-    want = json.loads((final / "train.json").read_text()).get("bestParamsSha256")
+    tj = json.loads((final / "train.json").read_text())
+    lora = (tj.get("config") or {}).get("mode") == "lora"
+    field = "export.weights.paramsSha256" if lora else "bestParamsSha256"
+    want = ((tj.get("export") or {}).get("weights") or {}).get("paramsSha256") if lora else tj.get("bestParamsSha256")
     if not want:
-        raise SystemExit(f"{final / 'train.json'}: no bestParamsSha256")
+        raise SystemExit(f"{final / 'train.json'}: no {field}")
     if int(steps) <= 0:
         raise SystemExit(f"--steps {steps}: must be positive")
     sys.path.insert(0, str(HERE))
@@ -404,7 +409,7 @@ def cre_qat_job(init_run, steps=CRE_QAT_STEPS, family=DEFAULT_FAMILY, route="cre
     from safetensors.torch import load_file
     got = L.params_sha256(load_file(str(weights)))
     if got != want:
-        raise SystemExit(f"{weights}: parameters sha256 {got} != train.json bestParamsSha256 {want}")
+        raise SystemExit(f"{weights}: parameters sha256 {got} != train.json {field} {want}")
     steps_ = [("qat", ENTRY[route], ["--model", "cre", "--stage", "qat",
                                      "--init-weights", f"${CRE_INIT[route][1]}/model.safetensors",
                                      "--init-sha256", want, "--steps", str(int(steps))] + CRE_QAT)]
