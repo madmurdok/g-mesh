@@ -3,7 +3,7 @@
 
 The final run's own dev at the fixed epoch must reproduce the grid's numbers recorded in the
 hand-written final_configs entry (NL MRR within `mrrTol`, name MRR within `nameMrrTol`), and the
-run must have kept that epoch (`selection.rule` fixed). Exit 0 reproduced, 2 a miss or a malformed run.
+run must have kept that epoch (`selection.rule` fixed and `config.epoch` the entry's epoch). Exit 0 reproduced, 2 a miss or a malformed run.
 
   repro_dev.py --run <pulled gm761-cre3-final run> --final final_configs_cre3.json --route cre3 [--out FILE]
 """
