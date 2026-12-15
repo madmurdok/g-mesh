@@ -490,12 +490,15 @@ def absent_paired_bootstrap(base_ind, cand_ind, resamples, seed=ABSENT_SEED, alp
     return {"point": point, "lower": float(lo), "upper": float(hi), "n": len(rows)}
 
 
-def select_epoch(history, rule="mrr", band=0.010, ref=None):
+def select_epoch(history, rule="mrr", band=0.010, ref=None, epoch=None):
     """The selected epoch of a run's per-epoch history ([{epoch, mrr, cwAbsent?, nameMrr?}]).
     mrr: the first maximum MRR, epoch 0 included (J's rule). absent: among epochs >= 1 with
     mrr >= ref - band (ref None: the best MRR of epochs >= 1) the lowest cwAbsent, ties to
     the higher MRR, then the earlier epoch; None when no epoch is eligible. name: the same
-    band, the highest nameMrr, ties to the higher MRR, then the earlier epoch."""
+    band, the highest nameMrr, ties to the higher MRR, then the earlier epoch. fixed: `epoch`
+    itself once the history reaches it, else None."""
+    if rule == "fixed":
+        return epoch if any(h["epoch"] == epoch for h in history) else None
     if rule == "mrr":
         best = history[0]
         for h in history[1:]:

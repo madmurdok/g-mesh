@@ -63,7 +63,7 @@ GM738_HARD_STOP = 9.00
 GM737_ROUTES = ("cre",)
 GM737_CAP = 8.00
 GM737_HARD_STOP = 9.50
-GM761_ROUTES = ("cre2",)
+GM761_ROUTES = ("cre2", "cre3")
 GM761_CAP = 8.00
 GM761_HARD_STOP = 9.50
 GM761GO_ROUTES = ()
@@ -84,7 +84,7 @@ def ledger_of(job_name):
     parts = job_name.split("-")
     if len(parts) < 3 or parts[0] not in LEDGER_ROUTES or parts[1] not in LEDGER_ROUTES[parts[0]]:
         raise SystemExit(f"{job_name}: not a GM-730, GM-738, GM-737 or GM-761 job name "
-                         "(gm730-<rr|jina|gte>-..., gm738-jabs-..., gm737-cre-..., gm761-cre2-...)")
+                         "(gm730-<rr|jina|gte>-..., gm738-jabs-..., gm737-cre-..., gm761-cre2-..., gm761-cre3-...)")
     return parts[0], parts[1]
 
 

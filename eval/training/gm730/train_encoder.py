@@ -923,7 +923,7 @@ def run(a, argv):
     data = Data(a)
     absent = bool(a.absent_dir)
     names = bool(a.names_dir)
-    online = a.select in ("absent", "name")
+    online = a.select in ("absent", "name", "fixed")
     toks = (L.tokenizer(L.S.path_of(snap), a.max_len_query), L.tokenizer(L.S.path_of(snap), a.max_len_doc))
     model = load_model(a.model, a, device)
     if a.grad_checkpoint:
@@ -1011,7 +1011,7 @@ def run(a, argv):
                 st["epochEvals"][epoch] = ev
             if online:
                 # with a fixed --mrr-ref each epoch's eligibility is final, so the choice is online
-                sel = L.select_epoch(st["history"], a.select, a.mrr_band, a.mrr_ref)
+                sel = L.select_epoch(st["history"], a.select, a.mrr_band, a.mrr_ref, a.epoch)
                 if sel == epoch:
                     st.update(best=m["mrr"], bestEpoch=epoch, bestEvals=ev)
                     if a.stage == "final":
@@ -1034,7 +1034,7 @@ def run(a, argv):
         # without --mrr-ref the band's reference is only known at the end
         # the band check is a recorded verdict (selection.inBand, read by gm738_go_rule.py
         # --final-result), never a stop: a final run always exports and writes its metrics
-        sel = L.select_epoch(st["history"], a.select, a.mrr_band, a.mrr_ref)
+        sel = L.select_epoch(st["history"], a.select, a.mrr_band, a.mrr_ref, a.epoch)
         sel_info = {"rule": a.select, "band": a.mrr_band, "ref": a.mrr_ref, "inBand": sel is not None}
         if sel is None:
             sel = L.select_epoch(st["history"], "mrr")
@@ -1130,7 +1130,8 @@ def parse(argv):
     ap.add_argument("--absent-docs", type=int, default=7, help="judged candidates per absent row per step")
     ap.add_argument("--absent-tau", type=float, default=0.05, help="tau_p of the absent term")
     ap.add_argument("--names-dir", help="gm761/names.py output (train.jsonl, dev.jsonl, manifest.json); $VARs expanded")
-    ap.add_argument("--select", choices=["mrr", "absent", "name"], default="mrr", help="epoch selection rule")
+    ap.add_argument("--select", choices=["mrr", "absent", "name", "fixed"], default="mrr", help="epoch selection rule")
+    ap.add_argument("--epoch", type=int, help="--select fixed: the epoch whose weights are kept")
     ap.add_argument("--mrr-band", type=float, default=0.010, help="--select absent|name: MRR band below the reference")
     ap.add_argument("--mrr-ref", type=float,
                     help="--select absent|name: the band's reference MRR (absent: default the run's best; name: required)")
@@ -1179,6 +1180,8 @@ def parse(argv):
         ap.error("a final stage with --select absent needs --mrr-ref (the epoch is chosen online)")
     if a.select == "name" and (not a.names_dir or a.mrr_ref is None):
         ap.error("--select name needs --names-dir and --mrr-ref")
+    if a.select == "fixed" and (a.epoch is None or not 1 <= a.epoch <= a.epochs):
+        ap.error("--select fixed needs --epoch in 1..--epochs")
     if a.names_dir and a.absent_dir:
         ap.error("--names-dir and --absent-dir are not combined")
     return a

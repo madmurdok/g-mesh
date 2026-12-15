@@ -53,6 +53,15 @@
 #   quant/recipe.json is "STOP quant", exit 3. r3's $OUT is GM761_R3_OUT (GM761_OUT is ignored) and
 #   must not be round 2's dir.
 #
+# Fallback G (docs/design/GM-761-round3.md section 6): ROUND=r3g runs quant, runs, ce and gate on a
+# pulled gm761-cre3-final run, on $GM761_R3G_OUT (default $GM761_DATA/measure-r3g; not round 2's or
+# round 3's dir), with the gm761-cre3g-* arms and rerank_cache_gm761r3g_* caches. quant first copies
+# round 2's s0.json (sha256 in $OUT/s0.sha256) and runs repro_dev.py: the final run's epoch-1 dev must
+# reproduce the grid's (NL within 0.003, names within 0.010), else "STOP quant r3g", exit 2, no quant.
+# Then the gm737 Q chain with CRE_ROUTE=cre3 (QAT only by the GM-737 rule: --qat-run/--qat-steps allowed).
+# gate passes the r3g caches and --misled-margin $MISLED_MARGIN, no --cm-json (no soup, no C-M).
+#   ROUND=r3g bash eval/training/gm761/run_measure.sh quant --run <pulled gm761-cre3-final run>
+#
 # Writes $OUT/progress.log and $OUT/summary.txt (one line per step; FAILED on the first error).
 # Environment: PY (gm730 venv python), PYQ (GM-703 venv), GMESH_BIN, GMESH_DATA, GM761_DATA,
 # GM761_NAMES (names.py output), GM737_FINAL (the pulled gm737-cre-final run, default the only
@@ -107,6 +116,9 @@ case "$ROUND" in
     r3) CAND=gm761-cre3-int8sq-structured
         SHUF=gm761-cre3-shuf-int8sq-structured
         L6_CACHE=rerank_cache_gm761r3_l6 QAT_CACHE=rerank_cache_gm761r3_qat SHUF_CACHE=rerank_cache_gm761r3_shuf_l6 ;;
+    r3g) CAND=gm761-cre3g-int8sq-structured
+        SHUF=gm761-cre3g-shuf-int8sq-structured
+        L6_CACHE=rerank_cache_gm761r3g_l6 QAT_CACHE=rerank_cache_gm761r3g_qat SHUF_CACHE=rerank_cache_gm761r3g_shuf_l6 ;;
     *) echo "ROUND must be r2 or r3, not $ROUND" >&2; exit 2 ;;
 esac
 SOUP_LAMS="${SOUP_LAMS:-0.5,0.6,0.7,0.8}"
@@ -123,6 +135,8 @@ FAMILIES="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import make_j
 case "$ROUND:$CMD" in
     r2:pre|r2:freeze|r2:quant|r2:runs|r2:ce|r2:gate) OUT="${GM761_OUT:-$GM761_DATA/measure}" ;;
     r3:soup|r3:quant|r3:runs|r3:ce|r3:gate) OUT="${GM761_R3_OUT:-$GM761_DATA/measure-r3}" ;;
+    r3g:quant|r3g:runs|r3g:ce|r3g:gate) OUT="${GM761_R3G_OUT:-$GM761_DATA/measure-r3g}" ;;
+    r3g:*) echo "usage: ROUND=r3g run_measure.sh quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
     r3:*) echo "usage: ROUND=r3 run_measure.sh soup | quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
     *) echo "usage: run_measure.sh pre | freeze --run DIR | quant --run DIR [--qat-steps N] [--qat-run DIR] | runs --run DIR | ce | gate" >&2; exit 2 ;;
 esac
@@ -138,6 +152,15 @@ if [ "$ROUND" = r3 ]; then
     if [ "$CMD" = quant ] && { [ -n "$QAT_RUN" ] || [ -n "$QAT_STEPS" ]; }; then
         echo "ROUND=r3 quant: the soup run has no QAT branch (--qat-run/--qat-steps refused)" >&2; exit 2
     fi
+fi
+if [ "$ROUND" = r3g ]; then
+    r3g_real="$(cd "$OUT" 2>/dev/null && pwd -P || true)"
+    for other in "${GM761_R2_OUT:-$GM761_DATA/measure}" "${GM761_R3_OUT:-$GM761_DATA/measure-r3}"; do
+        other_real="$(cd "$other" 2>/dev/null && pwd -P || true)"
+        if [ "$OUT" = "$other" ] || { [ -n "$r3g_real" ] && [ "$r3g_real" = "$other_real" ]; }; then
+            echo "ROUND=r3g output $OUT is another round's dir ($other); set GM761_R3G_OUT to another dir" >&2; exit 2
+        fi
+    done
 fi
 mkdir -p "$OUT"
 PROGRESS="$OUT/progress.log"
@@ -162,7 +185,7 @@ timed() {  # timed <log> <cmd...>: run, append /usr/bin/time -p to the log; rc k
 times_of() { grep -E '^(real|user|sys) ' "$1" | tail -3 | tr '\n' ' '; }
 # gm737 <stage> [args]: gm737/run_measure.sh on this $OUT for route cre2
 gm737() {
-    GM737_CAFFEINATED=1 GM737_OUT="$OUT" CRE_ROUTE=cre2 PY="$PY" bash "$G737/run_measure.sh" "$@"
+    GM737_CAFFEINATED=1 GM737_OUT="$OUT" CRE_ROUTE="$([ "$ROUND" = r3g ] && echo cre3 || echo cre2)" PY="$PY" bash "$G737/run_measure.sh" "$@"
 }
 # budget_each <out dir> <toml>...: budget.py check of each TOML; sets BUDGET_OK / BUDGET_REFUSED;
 # returns 1 when none passes
@@ -382,7 +405,21 @@ if [ "$CMD" = quant ]; then
     args=(quant --run "$RUN")
     [ -z "$QAT_RUN" ] || args+=(--qat-run "$QAT_RUN")
     [ -z "$QAT_STEPS" ] || args+=(--qat-steps "$QAT_STEPS")
-    if [ "$ROUND" = r2 ]; then
+    if [ "$ROUND" = r3g ]; then
+        stage "quant r3g s0 copy"
+        R2S0="${GM761_R2_OUT:-$GM761_DATA/measure}/s0.json"
+        [ -f "$R2S0" ] && [ "$(jget "$R2S0" pass)" = True ] || { summary "quant r3g: no passing round-2 $R2S0"; false; }
+        cp "$R2S0" "$OUT/s0.json"
+        shasum -a 256 "$OUT/s0.json" | cut -d' ' -f1 > "$OUT/s0.sha256"
+        summary "quant r3g: s0.json from $R2S0 (sha256 $(cat "$OUT/s0.sha256"))"
+        stage "quant r3g dev reproduce"
+        rc=0; "$PY" "$HERE/repro_dev.py" --run "$RUN" --final "$HERE/final_configs_cre3.json" --route cre3 \
+            --out "$OUT/repro_dev.json" > "$OUT/repro_dev.log" 2>&1 || rc=$?
+        summary "quant r3g dev reproduce: $(tr '\n' ' ' < "$OUT/repro_dev.log")"
+        if [ "$rc" != 0 ]; then summary "STOP quant r3g: the final run's dev does not reproduce the grid's (exit $rc); no quant"; exit 2; fi
+        stage "quant (gm737 Q chain, route cre3)"
+    fi
+    if [ "$ROUND" != r3 ]; then
         gm737 "${args[@]}"
         exit 0
     fi
@@ -483,6 +520,10 @@ for c in "$L6_CACHE" "$QAT_CACHE" "$SHUF_CACHE"; do
 done
 G="$OUT/gate"; mkdir -p "$G"
 R3_ARGS=()
+if [ "$ROUND" = r3g ]; then
+    R3_ARGS=(--cand-l6-cache-dir "$WORK/$L6_CACHE" --cand-qat-cache-dir "$WORK/$QAT_CACHE" --shuf-l6-cache-dir "$WORK/$SHUF_CACHE"
+             --misled-margin "$MISLED_MARGIN")
+fi
 if [ "$ROUND" = r3 ]; then
     R3_ARGS=(--cand-l6-cache-dir "$WORK/$L6_CACHE" --cand-qat-cache-dir "$WORK/$QAT_CACHE" --shuf-l6-cache-dir "$WORK/$SHUF_CACHE"
              --misled-margin "$MISLED_MARGIN" --cm-json "$OUT/cm.json")

@@ -25,6 +25,9 @@ Jobs (eval/gpu/jobs/gm730-<job>.toml):
                           --select name; grid = full lr 1e-5 vs LoRA r16 lr 2e-4 on NomicBert's
                           five Linear names; written as gm761-cre2-*.toml (its own ledger)
     cre2-qat              as cre-qat from a pulled gm761-cre2-final run, shipped as $GM761_INIT
+    cre3-final, cre3-qat  route cre3 (docs/design/GM-761-round3.md section 6, fallback G): route cre2's data and
+                          full lr 1e-5 config with --select fixed --epoch 1; the final's entry is
+                          eval/training/gm761/final_configs_cre3.json; gm761-cre3-*.toml, ledger gm761
 A grid job has one step per config, named as `grid(route)` names it; a final
 job's steps are `final` and `shuffled`, with the args frozen in
 final_configs.json (freeze.py). `max_minutes` is the section 5 table and is
@@ -44,10 +47,10 @@ Before launching any job: `budget.py check --job <toml>` (S3 and route caps).
 
 usage: make_jobs.py teacher [--family F] [--out-dir DIR]
        make_jobs.py grid --route rr|jina|gte|jabs|cre|cre2 [--no-teacher] [--s0 s0.json] [--family F] [--out-dir DIR]
-       make_jobs.py final --route rr|jina|gte|jabs|cre|cre2 --final final_configs.json [--no-teacher] [--s0 s0.json]
+       make_jobs.py final --route rr|jina|gte|jabs|cre|cre2|cre3 --final final_configs.json [--no-teacher] [--s0 s0.json]
                     [--family F] [--out-dir DIR]
        make_jobs.py qat --init-run <pulled rr-final run dir> [--family F] [--out-dir DIR]
-       make_jobs.py qat --route cre|cre2 --init-run <pulled gm737-cre-final | gm761-cre2-final run dir> [--steps N]
+       make_jobs.py qat --route cre|cre2|cre3 --init-run <pulled gm737-cre-final | gm761-cre2-final run dir> [--steps N]
                     [--family F] [--out-dir DIR]
 """
 
@@ -71,7 +74,8 @@ GRACE_SECONDS = 30
 MAX_ATTEMPTS = 5
 MAX_MINUTES = {"rr-teacher": 60, "rr-grid": 190, "rr-final": 60, "jina-grid": 395, "jina-final": 180,
                "gte-grid": 140, "gte-final": 60, "rr-qat": 60, "jabs-grid": 240, "jabs-final": 180,
-               "cre-grid": 140, "cre-final": 180, "cre-qat": 90, "cre2-grid": 180, "cre2-final": 230, "cre2-qat": 90}
+               "cre-grid": 140, "cre-final": 180, "cre-qat": 90, "cre2-grid": 180, "cre2-final": 230, "cre2-qat": 90,
+               "cre3-final": 230, "cre3-qat": 90}
 # S2: 2x the section 5 estimate (instance-hours) of each job, in minutes; rr-grid is
 # the measured bf16 job ETA (156 min) plus margin; gte-grid is the measured probe ETA
 # (111 min) plus margin; jina-grid is the g6e probe ETA without checkpointing (139.5 min)
@@ -82,7 +86,7 @@ MAX_MINUTES = {"rr-teacher": 60, "rr-grid": 190, "rr-final": 60, "jina-grid": 39
 ETA_LIMIT_MINUTES = {"rr-teacher": 48, "rr-grid": 170, "rr-final": 48, "jina-grid": 360, "jina-final": 180,
                      "gte-grid": 125, "gte-final": 48, "rr-qat": 52, "jabs-grid": 210, "jabs-final": 150,
                      "cre-grid": 125, "cre-final": 150, "cre-qat": 82, "cre2-grid": 160, "cre2-final": 200,
-                     "cre2-qat": 82}
+                     "cre2-qat": 82, "cre3-final": 200, "cre3-qat": 82}
 NO_TEACHER_SUFFIX = "-nt"
 # Per GPU family: the instance types a job is pinned to (None: config.toml's, the g5 sizes)
 # and the job's expected wall time relative to g5 (A10G), which scales max_minutes and
@@ -94,11 +98,12 @@ FAMILIES = {
 }
 DEFAULT_FAMILY = "g5"
 ROUTES = ("rr", "jina", "gte")  # the GM-730 routes, whose job TOMLs are committed
-ALL_ROUTES = ROUTES + ("jabs", "cre", "cre2")
-NO_TEACHER_ROUTES = ("jabs", "cre", "cre2")  # alpha 0 by design: no teacher data set, whatever --no-teacher says
-CRE_ROUTES = ("cre", "cre2")
+ALL_ROUTES = ROUTES + ("jabs", "cre", "cre2", "cre3")
+NO_TEACHER_ROUTES = ("jabs", "cre", "cre2", "cre3")  # alpha 0 by design: no teacher data set, whatever --no-teacher says
+CRE_ROUTES = ("cre", "cre2", "cre3")
 ENTRY = {"rr": f"{REL}/train_ce.py", "jina": f"{REL}/train_encoder.py", "gte": f"{REL}/train_encoder.py",
-         "jabs": f"{REL}/train_encoder.py", "cre": f"{REL}/train_encoder.py", "cre2": f"{REL}/train_encoder.py"}
+         "jabs": f"{REL}/train_encoder.py", "cre": f"{REL}/train_encoder.py", "cre2": f"{REL}/train_encoder.py",
+         "cre3": f"{REL}/train_encoder.py"}
 COMMON = {
     "rr": ["--epochs", "2", "--batch", "32", "--max-len", "256", "--bf16", "--seed", SEED],
     "jina": ["--model", "jina", "--epochs", "2", "--batch", "32", "--docs-per-query", "8",
@@ -113,15 +118,18 @@ CRE2_MRR_REF = "0.56357"
 CRE2_MRR_BAND = "0.010"
 COMMON["cre2"] = COMMON["cre"] + ["--names-dir", "$GM761_NAMES", "--select", "name",
                                   "--mrr-ref", CRE2_MRR_REF, "--mrr-band", CRE2_MRR_BAND]
+# route cre3 (round-3 fallback G): route cre2's data, the grid's epoch 1 kept as is (--select fixed)
+CRE3_EPOCH = "1"
+COMMON["cre3"] = COMMON["cre"] + ["--names-dir", "$GM761_NAMES", "--select", "fixed", "--epoch", CRE3_EPOCH]
 # J's frozen config (gm730-jina-final, full-lr1e-5-a0) and the absent-term grid of route jabs
 J_FROZEN = ["--mode", "full", "--lr", "1e-5", "--tau", "0.05", "--alpha", "0"]
 JABS_LAMBDAS = ("0", "0.5", "2", "8")
 LORA_TARGETS = "query,key,value,dense,up_gated_layer,down_layer"  # the six Linear names of JinaBert (M9)
 CRE_LORA_TARGETS = "Wqkv,out_proj,fc11,fc12,fc2"  # the five Linear names of a NomicBert layer
 CONTROL = {"rr": "shuffled-teacher", "jina": "shuffled", "gte": "shuffled", "jabs": "shuffled", "cre": "shuffled",
-           "cre2": "shuffled"}
+           "cre2": "shuffled", "cre3": "shuffled"}
 SNAPSHOT = {"rr-teacher": "gte-mb", "rr": "l6", "jina": "jina", "gte": "gte-small", "jabs": "jina", "cre": "cre",
-            "cre2": "cre"}
+            "cre2": "cre", "cre3": "cre"}
 # route cre: J's two best full configs (alpha 0); lr 1e-5 is J_FROZEN
 CRE_LRS = ("1e-5", "2e-5")
 # cre-qat (GM-737 section 5): fp32 self-distillation from the final weights
@@ -215,7 +223,7 @@ def data_sets(job, route, teacher=True, init_root=None):
                     "include": ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]})
     if route == "jabs":
         out.append(gm738_absent())
-    elif route == "cre2":
+    elif route in ("cre2", "cre3"):
         out.append(gm761_names())
     elif teacher and route not in NO_TEACHER_ROUTES:
         out.append({"name": "gm730-teacher", "env": "GM730_TEACHER", "local_root": local("gm730", "GM730_DATA", "teacher"), "include": ["*"]})
@@ -235,15 +243,16 @@ def q(s):
 
 TASK = {"gm730": "GM-730", "gm738": "GM-738", "gm737": "GM-737", "gm761": "GM-761"}
 # cre-qat start per route: (data set name, env var of its local copy on the instance)
-CRE_INIT = {"cre": ("gm737-cre-final-weights", "GM737_INIT"), "cre2": ("gm761-cre2-final-weights", "GM761_INIT")}
+CRE_INIT = {"cre": ("gm737-cre-final-weights", "GM737_INIT"), "cre2": ("gm761-cre2-final-weights", "GM761_INIT"),
+            "cre3": ("gm761-cre3-final-weights", "GM761_INIT")}
 
 
 def prefix(job):
     """The ledger prefix of a job's name and file: gm738 for route jabs, gm737 for route cre,
-    gm761 for route cre2, else gm730."""
+    gm761 for routes cre2 and cre3, else gm730."""
     if job.startswith("jabs-"):
         return "gm738"
-    if job.startswith("cre2-"):
+    if job.startswith(("cre2-", "cre3-")):
         return "gm761"
     return "gm737" if job.startswith("cre-") else "gm730"
 
