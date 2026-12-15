@@ -24,7 +24,7 @@ def check(entry, train):
     rep.update(mrr=hist[0]["mrr"], nameMrr=hist[0]["nameMrr"])
     rep["mrrDiff"] = abs(rep["mrr"] - ref["mrr"])
     rep["nameMrrDiff"] = abs(rep["nameMrr"] - ref["nameMrr"])
-    kept = sel.get("rule") == "fixed"
+    kept = sel.get("rule") == "fixed" and (train.get("config") or {}).get("epoch") == ep
     rep["pass"] = bool(kept and rep["mrrDiff"] <= tol["mrrTol"] and rep["nameMrrDiff"] <= tol["nameMrrTol"])
     if not kept:
         rep["problem"] = f"selection {sel} is not the fixed epoch {ep}"

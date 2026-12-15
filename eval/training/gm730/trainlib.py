@@ -64,7 +64,8 @@ NOT_CONFIG = {"out", "device", "allow_device_change", "stop_after_steps", "ckpt_
 # train_encoder.py's absent-term and name-row flags at their off values: left out of the
 # config, so a run without them has the config (and sha256) it had before they existed
 OFF_DEFAULTS = {"absent_dir": None, "absent_weight": 0.0, "absent_per_step": 8, "absent_docs": 7,
-                "absent_tau": 0.05, "select": "mrr", "mrr_band": 0.010, "mrr_ref": None, "names_dir": None}
+                "absent_tau": 0.05, "select": "mrr", "mrr_band": 0.010, "mrr_ref": None, "names_dir": None,
+                "epoch": None}
 ABSENT_RATE = 0.03
 ABSENT_SEED = 738
 # exit code of a step whose S2 probe ETA for the rest of its job is over --eta-limit-minutes

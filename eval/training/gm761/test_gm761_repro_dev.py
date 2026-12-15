@@ -19,7 +19,7 @@ ENTRY = {"epoch": 1, "dev": {"mrr": 0.5, "nameMrr": 0.8}, "reproduce": {"mrrTol"
 
 
 def train(mrr=0.5, name=0.8, rule="fixed", epoch=1):
-    return {"selection": {"rule": rule, "inBand": True},
+    return {"selection": {"rule": rule, "inBand": True}, "config": {"select": rule, "epoch": epoch},
             "history": [{"epoch": 0, "mrr": 0.1, "nameMrr": 0.1}, {"epoch": epoch, "mrr": mrr, "nameMrr": name},
                         {"epoch": 2, "mrr": 0.9, "nameMrr": 0.9}]}
 
@@ -74,7 +74,17 @@ class Check(unittest.TestCase):
         t = train(mrr=0.4, name=0.5)  # epoch 1 off the grid, epoch 2 on it
         t["history"][2].update(mrr=0.5, nameMrr=0.8)
         self.assertFalse(RD.check(ENTRY, t)[0])
+        t["config"]["epoch"] = 2
         self.assertTrue(RD.check({**ENTRY, "epoch": 2}, t)[0])
+
+    def test_a_run_that_kept_another_epoch_fails_even_when_the_numbers_match(self):
+        t = train()
+        t["config"]["epoch"] = 2
+        ok, rep = RD.check(ENTRY, t)
+        self.assertFalse(ok)
+        self.assertIn("not the fixed epoch 1", rep["problem"])
+        del t["config"]
+        self.assertFalse(RD.check(ENTRY, t)[0])
 
 
 class Main(unittest.TestCase):
