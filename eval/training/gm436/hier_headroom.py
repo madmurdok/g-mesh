@@ -16,13 +16,17 @@ Gate: a full hierarchical arm is worth building only if the oracle gains
 >= 5 points r@10 over flat; the oracle is an upper bound, not a result.
 
 usage: hier_headroom.py --runs <v2 runs dir> --arm jina-v2-base-code-int8-structured --arm gte-small-structured
-                        [--work ~/Projects/ClaudeProjects/g-mesh-eval-data/v2/work] [--files 5] [--json out.json]
+                        [--work <eval data root>/v2/work] [--files 5] [--json out.json]
 """
 
 import argparse
 import json
 import sqlite3
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import gmesh_data  # noqa: E402  (eval/gmesh_data.py)
 
 GATE_POINTS = 5.0
 
@@ -94,7 +98,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", required=True)
     ap.add_argument("--arm", action="append", required=True)
-    ap.add_argument("--work", default=str(Path.home() / "Projects/ClaudeProjects/g-mesh-eval-data/v2/work"))
+    ap.add_argument("--work", default=str(gmesh_data.eval_root() / "v2/work"))
     ap.add_argument("--files", type=int, default=5)
     ap.add_argument("--json")
     a = ap.parse_args()

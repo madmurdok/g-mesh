@@ -1,0 +1,62 @@
+# GM-763 teacher screen (docs/design/GM-763-teacher-screen.md): each teacher arm
+# encodes the eval v2 FIT queries and the candidate nodes of the six corpora,
+# zero-shot, one step per arm (eval/embedding/gm763/screen.py encode). Scoring
+# runs on the laptop (`screen.py score`), the labels never leave it.
+#
+# Model snapshots are downloaded on the instance from Hugging Face at the
+# revisions pinned in screen.py MODELS (design section 1), and every LFS file
+# is checked against its pinned sha256 before loading; `--hf-dir auto` puts them
+# on the g5 instance store. Steps that share a snapshot run back to back; the
+# last of them drops it.
+#
+# Budget: max_minutes is the whole job (all attempts). Each step's
+# --eta-limit-minutes stops it with exit 3 when the probe's encode ETA is over.
+# Order is cheapest first, so the 7B arm (no recorded throughput) is last.
+# g5.2xlarge only: 32 GB host RAM for loading nomic-embed-code's 28.3 GB fp32
+# safetensors as bf16 (design M2).
+name = "gm763-teacher-screen"
+requirements = "eval/embedding/gm763/requirements-linux-cu121.txt"
+smoke = true
+max_minutes = 90
+max_minutes_scope = "job"
+checkpoint_minutes = 10
+grace_seconds = 30
+max_attempts = 3
+instance_types = ["g5.2xlarge"]
+
+[[steps]]
+name = "T-q06"
+entry = "eval/embedding/gm763/screen.py"
+args = ["encode", "--arm", "T-q06", "--hf-dir", "auto", "--eta-limit-minutes", "10"]
+device = "cuda"
+
+[[steps]]
+name = "T-q06-web"
+entry = "eval/embedding/gm763/screen.py"
+args = ["encode", "--arm", "T-q06-web", "--hf-dir", "auto", "--eta-limit-minutes", "10"]
+device = "cuda"
+
+[[steps]]
+name = "T-x-ws"
+entry = "eval/embedding/gm763/screen.py"
+args = ["encode", "--arm", "T-x-ws", "--hf-dir", "auto", "--eta-limit-minutes", "10", "--drop-snapshot"]
+device = "cuda"
+
+[[steps]]
+name = "T-q4"
+entry = "eval/embedding/gm763/screen.py"
+args = ["encode", "--arm", "T-q4", "--hf-dir", "auto", "--eta-limit-minutes", "20", "--drop-snapshot"]
+device = "cuda"
+
+[[steps]]
+name = "T-nec"
+entry = "eval/embedding/gm763/screen.py"
+args = ["encode", "--arm", "T-nec", "--hf-dir", "auto", "--eta-limit-minutes", "35", "--batch-tokens", "8192",
+        "--drop-snapshot"]
+device = "cuda"
+
+[[data]]
+name = "gm763-prep"
+env = "GM763_PREP"
+local_root = "$GMESH_DATA/gm763/prep"
+include = ["manifest.json", "*/nodes.jsonl", "*/queries.jsonl"]
