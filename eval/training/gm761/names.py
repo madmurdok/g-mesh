@@ -35,6 +35,8 @@ Counts: per split and language, up to COUNTS[split] rows sampled from the surviv
 from dev repos only (corpora.toml `split`). Stop (exit 1, owner, M3) when go keeps
 fewer than MIN_GO_TRAIN train rows or the guard drops more than MAX_DROP_SHARE of a
 (split, language)'s candidates; the count is never topped up by loosening a check.
+--accept-drop-share lets a build the owner has accepted pass the drop-share reasons
+(never the go floor); the accepted reasons go into the manifest.
 
 Output: <out>/train.jsonl, dev.jsonl, manifest.json (sha256 per file, counts, supply,
 drop counts, seed, the predicate's source sha256).
@@ -291,6 +293,8 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, help="default $GM761_DATA/names-v1 (full builds only)")
     ap.add_argument("--eval-work", type=Path, help="eval snapshots, checkouts and models (default: leak_guard's)")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--accept-drop-share", action="store_true",
+                    help="owner accepted guard drops above MAX_DROP_SHARE (M3); the go floor still stops")
     a = ap.parse_args(argv)
     import leak_guard as G
     if a.repos and not a.dry and a.out is None:
@@ -342,14 +346,15 @@ def main(argv=None):
         print(f"STOP (owner, M3): {msg}")
     if a.dry:
         return 0
-    if reasons:
+    accepted = [m for m in reasons if " guard drops " in m] if a.accept_drop_share else []
+    if [m for m in reasons if m not in accepted]:
         return 1
     files = {}
     for split in SPLITS:
         C.write_jsonl(out / f"{split}.jsonl", out_rows[split])
         files[f"{split}.jsonl"] = C.sha256_file(out / f"{split}.jsonl")
     man = dict(summary, version="names-v1", source=f"gm456/{VERSION}", predicateSha256=predicate_sha256(),
-               exportMechanicalSha256=C.sha256_file(Path(EM.__file__)), files=files)
+               exportMechanicalSha256=C.sha256_file(Path(EM.__file__)), ownerAcceptedStops=accepted, files=files)
     C.write_json(out / "manifest.json", man)
     print(f"names: wrote {out}: {files}")
     return 0

@@ -404,6 +404,23 @@ def test_guard_drops_over_twenty_percent_stop_the_build_with_exit_1_and_nothing_
     assert "STOP (owner, M3)" in capsys.readouterr().out
 
 
+def test_an_owner_accepted_drop_share_writes_the_build_and_records_the_reasons(world, capsys):
+    world.drop = {f"betaFunc{i:02d}" for i in range(10)}  # 10 of 30 dev rows
+    assert world.run("--accept-drop-share") == 0
+    man = json.loads((world.root / "out" / "manifest.json").read_text())
+    assert len(man["ownerAcceptedStops"]) == 1 and man["ownerAcceptedStops"][0].startswith("dev go: guard drops 10 of 30")
+
+
+def test_an_accepted_drop_share_never_passes_the_go_floor(world, monkeypatch, capsys):
+    monkeypatch.setattr(NM, "MIN_GO_TRAIN", 700)
+    world.drop = {f"betaFunc{i:02d}" for i in range(10)}
+    assert world.run("--accept-drop-share") == 1 and not (world.root / "out").exists()
+
+
+def test_a_build_without_stops_records_no_accepted_reasons(world, capsys):
+    assert world.run("--accept-drop-share") == 0
+    assert json.loads((world.root / "out" / "manifest.json").read_text())["ownerAcceptedStops"] == []
+
 def test_the_go_floor_stops_a_full_build_but_not_a_repos_subset(world, monkeypatch, capsys):
     monkeypatch.setattr(NM, "MIN_GO_TRAIN", 700)
     assert world.run() == 1 and not (world.root / "out").exists()
