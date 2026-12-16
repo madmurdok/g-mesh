@@ -428,6 +428,27 @@ mod tests {
         );
     }
 
+    /// The shipped CRE values, spelled out: the weights' size and sha256
+    /// (eval/embedding/variants.toml pins the same sha), the tokenizer's, the
+    /// per-language floors with a default that is the lowest of the four, and
+    /// the rerank betas over CRE's cosines.
+    #[test]
+    fn the_cre_pins_are_the_shipped_values() {
+        assert_eq!(CRE.onnx_size, 139_242_905);
+        assert_eq!(CRE.onnx_sha256, "f9ca7aee9eb64da32ee8a10d475d348c4622e3722de4a76e0ab107b1a8490329");
+        assert_eq!(CRE.tokenizer_size, 711_649);
+        assert_eq!(CRE.tokenizer_sha256, "91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854");
+        assert_eq!(
+            (CRE_FLOORS.go, CRE_FLOORS.python, CRE_FLOORS.rust, CRE_FLOORS.typescript, CRE_FLOORS.default),
+            (0.42, 0.51, 0.45, 0.45, 0.42)
+        );
+        let lowest = [CRE_FLOORS.go, CRE_FLOORS.python, CRE_FLOORS.rust, CRE_FLOORS.typescript]
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        assert_eq!(CRE_FLOORS.default, lowest);
+        assert_eq!((CRE_L6_BETA, CRE_QAT_BETA), (80.0, 10.0));
+    }
+
     /// CRE is unpublished until its pins are real, and stands in with jina;
     /// jina has no fallback.
     #[test]
