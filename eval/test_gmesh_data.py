@@ -212,5 +212,99 @@ class ShellDefaults(Isolated):
                     self.assertEqual(value, f"/o/{subdir_of(var)}", var)
 
 
+EVAL_SCRIPTS = ["embedding/gm703/measure.sh", "embedding/gm736/measure.sh", "training/gm436/run_measure.sh",
+                "training/gm730/run_measure.sh", "training/gm737/run_measure.sh", "training/gm738/run_measure.sh"]
+EVAL_SITES = {"embedding/gm703/parity.py": 'WORK = gmesh_data.eval_root() / "v2/work"',
+              "training/gm436/hier_headroom.py": 'default=str(gmesh_data.eval_root() / "v2/work")',
+              "training/gm730/export.py": 'gmesh_data.eval_root() / "v2/work/models/jina-v2-base-code-int8/model.onnx"'}
+EVAL_ENV_VARS = ("GMESH_EVAL_DATA", "EVAL_DATA")
+
+
+class EvalRoot(Isolated):
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("GMESH_EVAL_DATA", None)
+        self.default = (self.home / "Projects" / "ClaudeProjects" / ".data" / "g-mesh" / "g-mesh-eval-data").resolve()
+
+    def test_gmesh_eval_data_when_set(self):
+        os.environ["GMESH_EVAL_DATA"] = str(self.data)
+        self.assertEqual(GD.eval_root(), self.data)
+
+    def test_default_when_unset(self):
+        self.assertEqual(GD.eval_root(), self.default)
+
+    def test_default_when_empty(self):
+        os.environ["GMESH_EVAL_DATA"] = ""
+        self.assertEqual(GD.eval_root(), self.default)
+
+    def test_a_leading_tilde_is_the_home(self):
+        os.environ["GMESH_EVAL_DATA"] = "~/e"
+        self.assertEqual(GD.eval_root(), self.home / "e")
+
+    def test_symlinks_are_resolved(self):
+        link = self.tmp / "link"
+        link.symlink_to(self.data)
+        os.environ["GMESH_EVAL_DATA"] = str(link)
+        self.assertEqual(GD.eval_root(), self.data)
+
+
+@unittest.skipUnless(shutil.which("bash") and os.name == "posix", "needs a POSIX bash")
+class EvalShellDefaults(Isolated):
+    """Each script's EVAL_DATA assignment run alone under `set -u`."""
+
+    def eval_data(self, script, **kw):
+        lines = [l for l in (HERE / script).read_text().splitlines() if l.startswith("EVAL_DATA=")]
+        self.assertEqual(len(lines), 2, script)
+        env = {k: v for k, v in os.environ.items() if k not in DATA_VARS + EVAL_ENV_VARS}
+        env.update(kw)
+        return subprocess.run(["bash", "-c", "set -eu\n" + "\n".join(lines) + '\nprintf "%s" "$EVAL_DATA"'],
+                              env=env, capture_output=True, text=True, check=True).stdout
+
+    def test_default_is_the_python_default_under_v2(self):
+        want = os.path.expanduser(GD.EVAL_DEFAULT) + "/v2"
+        self.assertTrue(want.startswith(str(self.home)))
+        for script in EVAL_SCRIPTS:
+            with self.subTest(script=script):
+                self.assertEqual(self.eval_data(script), want)
+
+    def test_gmesh_eval_data_gets_v2_appended(self):
+        for script in EVAL_SCRIPTS:
+            with self.subTest(script=script):
+                self.assertEqual(self.eval_data(script, GMESH_EVAL_DATA="/e"), "/e/v2")
+
+    def test_a_leading_tilde_expands(self):
+        for script in EVAL_SCRIPTS:
+            with self.subTest(script=script):
+                self.assertEqual(self.eval_data(script, EVAL_DATA="~/x"), f"{self.home}/x")
+                self.assertEqual(self.eval_data(script, GMESH_EVAL_DATA="~/e"), f"{self.home}/e/v2")
+
+    def test_eval_data_wins_over_everything(self):
+        for script in EVAL_SCRIPTS:
+            with self.subTest(script=script):
+                self.assertEqual(self.eval_data(script, EVAL_DATA="/x", GMESH_EVAL_DATA="/e"), "/x")
+
+
+class EvalLiveDefaults(unittest.TestCase):
+    def test_python_sites_use_eval_root(self):
+        for rel, snippet in EVAL_SITES.items():
+            with self.subTest(site=rel):
+                self.assertIn(snippet, (HERE / rel).read_text())
+
+    def test_no_live_old_eval_data_default_under_eval(self):
+        old = re.compile(r"ClaudeProjects/g-mesh-eval-data")
+        hits = []
+        for p in HERE.rglob("*"):
+            rel = p.relative_to(HERE).parts
+            if not p.is_file() or "docs" in rel or "__pycache__" in rel or p == Path(__file__).resolve():
+                continue
+            try:
+                text = p.read_text()
+            except UnicodeDecodeError:
+                continue
+            if old.search(text):
+                hits.append(str(p.relative_to(HERE)))
+        self.assertEqual(hits, [])
+
+
 if __name__ == "__main__":
     unittest.main()

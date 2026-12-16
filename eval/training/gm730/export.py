@@ -462,7 +462,7 @@ def default_pairs(n):
 
 
 def official_int8_jina():
-    return Path(os.environ.get("GM730_JINA_INT8", Path.home() / "Projects/ClaudeProjects/g-mesh-eval-data/v2/work/models/jina-v2-base-code-int8/model.onnx"))
+    return Path(os.environ.get("GM730_JINA_INT8", gmesh_data.eval_root() / "v2/work/models/jina-v2-base-code-int8/model.onnx"))
 
 
 def recipe_control(model, n, out, plant=None, texts=None, pairs=None):

@@ -39,11 +39,10 @@
 //! # Who reads them
 //!
 //! The daemon's startup and the CLI commands read these files and hand plain
-//! values to the modules that use them. [`embedding`] turns the embedding
-//! sections plus their environment overrides into
-//! [`crate::embedding::EmbeddingSettings`], once per daemon or CLI run.
+//! values to the modules that use them. `embedding::settings` turns the
+//! embedding sections plus their environment overrides into
+//! `embedding::EmbeddingSettings`, once per daemon or CLI run.
 
-pub mod embedding;
 mod migrate;
 
 use std::fs;
@@ -151,7 +150,7 @@ pub struct GlobalConfig {
 /// cross-encoder (`embedding::rerank`), and which one. The environment
 /// variables `G_MESH_RERANK=off` and `G_MESH_RERANK_MODEL` override `enabled`
 /// and `model`. Read once per daemon or CLI run, at its start
-/// ([`embedding::embedding_settings`]).
+/// (`embedding::settings::embedding_settings`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RerankConfig {
@@ -496,6 +495,7 @@ mod tests {
         }
     }
 
+    const OLD_DEFAULT_MODEL: &str = "jina-embeddings-v2-base-code";
     const OLD_DEFAULT_LINE: &str = "model = \"jina-embeddings-v2-base-code\"";
 
     /// A project that chose no model is written with no model line, so it
@@ -509,7 +509,7 @@ mod tests {
         let unchosen = toml::to_string_pretty(&ProjectConfig::default()).unwrap();
         assert!(!unchosen.lines().any(|line| line.trim_start().starts_with("model")), "{unchosen}");
         let chosen = ProjectConfig {
-            embedding: EmbeddingConfig { model: Some(crate::embedding::DEFAULT_MODEL_NAME.to_string()) },
+            embedding: EmbeddingConfig { model: Some(OLD_DEFAULT_MODEL.to_string()) },
             ..ProjectConfig::default()
         };
         let text = toml::to_string_pretty(&chosen).unwrap();
@@ -533,7 +533,7 @@ mod tests {
         fs::write(&path, &old).unwrap();
         assert_eq!(
             read_project_config(project.root()).unwrap().embedding.model.as_deref(),
-            Some(crate::embedding::DEFAULT_MODEL_NAME)
+            Some(OLD_DEFAULT_MODEL)
         );
         assert_eq!(project.config_text(), old);
     }
@@ -547,7 +547,7 @@ mod tests {
     fn a_model_line_this_version_writes_survives_the_next_read() {
         let project = Project::new();
         let chosen = ProjectConfig {
-            embedding: EmbeddingConfig { model: Some(crate::embedding::DEFAULT_MODEL_NAME.to_string()) },
+            embedding: EmbeddingConfig { model: Some(OLD_DEFAULT_MODEL.to_string()) },
             ..ProjectConfig::default()
         };
         write_project_config(project.root(), &chosen).unwrap();

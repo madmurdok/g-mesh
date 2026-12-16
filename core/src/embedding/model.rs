@@ -45,7 +45,7 @@
 //! of the repository it came from.
 //!
 //! `g-mesh model fetch` (see [`crate::cli::model`]) does exactly that, into the
-//! directory `config::embedding::resolve_model_dir` resolves to - it is a user-typed command,
+//! directory `embedding::settings::resolve_model_dir` resolves to - it is a user-typed command,
 //! never something this module or the daemon triggers.
 //! `core/scripts/fetch-embedding-model.sh` is the same download as a shell
 //! one-liner, kept for a source checkout that has no built binary yet; both
@@ -1034,7 +1034,7 @@ fn pad_id_of(tokenizer: &Tokenizer) -> i64 {
 
 /// Where the weights for `model_name` are expected to live:
 /// `~/.g-mesh/models/<model_name>/`, or `dir_override` (`$G_MESH_MODEL_DIR`,
-/// read by `config::embedding::model_dir`) if set.
+/// read by `embedding::settings::model_dir`) if set.
 ///
 /// `~/.g-mesh/` is already where g-mesh keeps everything else it owns (indexes
 /// and config), and models are per-machine rather than per-project - the same
@@ -1058,6 +1058,14 @@ pub fn default_model_dir_from(dir_override: Option<&Path>, model_name: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_model_name_is_one_value_on_every_path() {
+        assert_eq!(DEFAULT_MODEL_NAME, "jina-embeddings-v2-base-code");
+        assert_eq!(crate::embedding::DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME);
+        assert_eq!(EmbedVariant::DEFAULT.name(), DEFAULT_MODEL_NAME);
+        assert_eq!(crate::config::EmbeddingConfig::default().model, None);
+    }
 
     /// Where the tests below expect the default model's weights.
     fn test_model_dir() -> PathBuf {

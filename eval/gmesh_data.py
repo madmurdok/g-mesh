@@ -6,7 +6,12 @@ GM730_DATA, ...) still overrides its own subdirectory (`subdir`).
 Job TOMLs (eval/gpu/jobs) and eval/gpu/config.toml write a path under the root
 as `$GMESH_DATA/<sub>`; `expand` resolves it, so a TOML names no machine's
 layout. The shell scripts under eval/ repeat DEFAULT in their
-`${GMESH_DATA:-...}` fallbacks and must change with it. variants.toml is read
+`${GMESH_DATA:-...}` fallbacks and must change with it.
+
+The eval data root (eval v2 corpora, runs, models) is separate: `$GMESH_EVAL_DATA`
+when set, else EVAL_DEFAULT (`eval_root`). The shell scripts repeat EVAL_DEFAULT
+in their `${GMESH_EVAL_DATA:-...}` fallbacks; their `$EVAL_DATA` (the v2
+directory under it) overrides the whole path. variants.toml is read
 by the Rust eval, which expands only `~/`, so its paths spell DEFAULT out.
 """
 
@@ -15,12 +20,19 @@ from pathlib import Path
 
 ENV = "GMESH_DATA"
 DEFAULT = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data"
+EVAL_ENV = "GMESH_EVAL_DATA"
+EVAL_DEFAULT = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-eval-data"
 PLACEHOLDERS = ("${GMESH_DATA}", "$GMESH_DATA")
 
 
 def root():
     """`$GMESH_DATA` or DEFAULT, `~` expanded, as an absolute path with symlinks resolved."""
     return Path(os.path.expanduser(os.environ.get(ENV) or DEFAULT)).resolve()
+
+
+def eval_root():
+    """`$GMESH_EVAL_DATA` or EVAL_DEFAULT, `~` expanded, as an absolute path with symlinks resolved."""
+    return Path(os.path.expanduser(os.environ.get(EVAL_ENV) or EVAL_DEFAULT)).resolve()
 
 
 def subdir(name, env=None):

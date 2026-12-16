@@ -266,11 +266,11 @@ pub enum RerankStatus {
 }
 
 /// The embedding model for `project_root` under this shell's environment:
-/// the selection ([`crate::config::embedding::embed_model_settings`]) and
+/// the selection ([`crate::embedding::settings::embed_model_settings`]) and
 /// its stand-in ([`resolve_model`]), without the resolution's log lines.
 fn embedding_status(project_root: &Path) -> Option<ResolvedModel> {
     let config = crate::config::read_project_config(project_root).ok()?;
-    let settings = crate::config::embedding::embed_model_settings_with(&config.embedding, |_| {});
+    let settings = crate::embedding::settings::embed_model_settings_with(&config.embedding, |_| {});
     Some(resolve_model(&settings, |_| {}))
 }
 
@@ -305,7 +305,7 @@ fn rerank_status(core: CoreState, state_dir: &Path, embed: EmbedVariant) -> Rera
     {
         Some(record) => RerankStatus::Daemon(record),
         None => {
-            let settings = crate::config::embedding::rerank_settings(embed);
+            let settings = crate::embedding::settings::rerank_settings(embed);
             RerankStatus::OnDisk {
                 daemon_alive: live_pid.is_some(),
                 variant: settings.variant,

@@ -721,13 +721,14 @@ dependencies = [
 
 [[package]]
 name = "g-mesh"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
  "dirs",
  "flate2",
+ "g-mesh",
  "g-mesh-manifest",
  "g-mesh-walk",
  "g-mesh-wire",
@@ -758,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-manifest"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "serde",
  "toml",
@@ -766,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-python"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -783,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-rust"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -801,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-sdk"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -817,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-sdk-lsp"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -831,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-typescript"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -848,14 +849,14 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-walk"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "ignore",
 ]
 
 [[package]]
 name = "g-mesh-wire"
-version = "4.36.0"
+version = "4.37.0"
 dependencies = [
  "schemars",
  "serde",

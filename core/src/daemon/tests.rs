@@ -44,7 +44,7 @@ use crate::test_plugin;
 use crate::watcher::debounce::Debouncer;
 use crate::watcher::ignore_layers::GITIGNORE_FILE_NAME;
 use crate::watcher::rescan::RescanScheduler;
-use crate::watcher::{ProjectWatcher, WatchSignal};
+use crate::watcher::ProjectWatcher;
 
 /// Forces the exact shape of task 165's race deterministically, instead
 /// of relying on a real `kill -9`'s unpredictable teardown delay the way
@@ -335,12 +335,13 @@ fn registry_with(
 fn drain_startup_noise(
     watcher: &ProjectWatcher,
     debouncer: &mut Debouncer,
+    rescans: &mut Rescans,
     root: &Path,
     conn: &IndexStore,
     registry: &PluginRegistry,
 ) {
     for _ in 0..2 {
-        watch_and_route_once(watcher, debouncer, &mut Rescans::new(), root, conn, registry);
+        watch_and_route_once(watcher, debouncer, rescans, root, conn, registry);
     }
 }
 
@@ -365,7 +366,10 @@ const BURST_TEST_WINDOW: Duration = Duration::from_secs(2);
 /// [`ROUND_TRIP_DEADLINE`] passes, then keeps pumping for a settle period of
 /// `window * 2`, and returns every round trip logged by then (repeats of a
 /// path included, so the caller can assert on them). `window` is the
-/// debounce window the caller's [`Debouncer`] was built with.
+/// debounce window the caller's [`Debouncer`] was built with. `rescans` is
+/// the caller's one scheduler for the whole test, as the consumer keeps one
+/// for its life: a Rescan for dropped events, recorded here, fires in a
+/// later call and reconciles the save instead of being lost.
 ///
 /// The settle period is what lets a caller assert *exactly* `expected`:
 /// any path still in the debouncer when the last expected trip was seen
@@ -375,6 +379,7 @@ const BURST_TEST_WINDOW: Duration = Duration::from_secs(2);
 fn pump_until_round_trips(
     watcher: &ProjectWatcher,
     debouncer: &mut Debouncer,
+    rescans: &mut Rescans,
     root: &Path,
     conn: &IndexStore,
     registry: &PluginRegistry,
@@ -390,25 +395,28 @@ fn pump_until_round_trips(
         paths.len()
     };
     while distinct(plugin_dir) < expected && std::time::Instant::now() < deadline {
-        watch_and_route_once(watcher, debouncer, &mut Rescans::new(), root, conn, registry);
+        watch_and_route_once(watcher, debouncer, rescans, root, conn, registry);
     }
     let settled = std::time::Instant::now() + window * 2;
     while std::time::Instant::now() < settled {
-        watch_and_route_once(watcher, debouncer, &mut Rescans::new(), root, conn, registry);
+        watch_and_route_once(watcher, debouncer, rescans, root, conn, registry);
     }
     test_plugin::file_changed_requests(plugin_dir)
 }
 
-/// The concrete acceptance bar for task 129: a burst of rapid saves to
-/// the *same* file must cost the plugin one round trip, not one per
-/// save. Drives `watch_and_route_once` - `run`'s watcher thread's own
-/// per-iteration logic - directly, against a real `ProjectWatcher` over
-/// a real tempdir and a real `PluginRegistry` over a fake plugin that
-/// logs every `fileChanged` round trip it actually answers
-/// (`test_plugin::file_changed_requests`), rather than spawning a
-/// background thread: that lets the burst and the assertion be
-/// sequenced deterministically instead of racing a loop nothing here
-/// could join.
+/// A burst of rapid saves to the *same* file costs the plugin one round
+/// trip, not one per save: the debouncer coalesces repeats of one path that
+/// reach the consumer less than its window apart. Drives
+/// `watch_and_route_once` - `run`'s watcher thread's own per-iteration
+/// logic - directly, against a real `PluginRegistry` over a fake plugin that
+/// logs every `fileChanged` round trip it answers
+/// (`test_plugin::file_changed_requests`), so the burst and the assertion
+/// are sequenced deterministically.
+///
+/// Each save's event is injected into a watcher whose OS watch is stopped,
+/// in the spelling the OS reports: the claim is the coalescing, and OS
+/// delivery (its lag and drops) is not part of it. Delivery is covered end
+/// to end by `an_isolated_save_still_reaches_the_plugin_exactly_once`.
 #[test]
 fn a_burst_of_rapid_saves_to_the_same_file_costs_one_plugin_round_trip_not_one_per_save() {
     let (project, _plugins, dirs, registry) = registry_over(&["python"]);
@@ -416,15 +424,16 @@ fn a_burst_of_rapid_saves_to_the_same_file_costs_one_plugin_round_trip_not_one_p
     let conn = test_plugin::empty_index();
     let root = project.path().canonicalize().unwrap();
 
-    let watcher = ProjectWatcher::new(&root).unwrap();
+    let watcher = ProjectWatcher::injected_only(&root);
     let mut debouncer = Debouncer::new(BURST_TEST_WINDOW);
-    drain_startup_noise(&watcher, &mut debouncer, &root, &conn, &registry);
+    let mut rescans = Rescans::new();
 
     let file = root.join("a.python-src");
     for i in 0..5 {
         fs::write(&file, format!("v{i}")).unwrap();
+        watcher.inject_path(&file);
         thread::sleep(Duration::from_millis(20));
-        watch_and_route_once(&watcher, &mut debouncer, &mut Rescans::new(), &root, &conn, &registry);
+        watch_and_route_once(&watcher, &mut debouncer, &mut rescans, &root, &conn, &registry);
     }
 
     // Every write so far was well under BURST_TEST_WINDOW apart, so nothing
@@ -438,6 +447,7 @@ fn a_burst_of_rapid_saves_to_the_same_file_costs_one_plugin_round_trip_not_one_p
     let requested = pump_until_round_trips(
         &watcher,
         &mut debouncer,
+        &mut rescans,
         &root,
         &conn,
         &registry,
@@ -464,12 +474,14 @@ fn an_isolated_save_still_reaches_the_plugin_exactly_once() {
 
     let watcher = ProjectWatcher::new(&root).unwrap();
     let mut debouncer = Debouncer::new(DEBOUNCE_WINDOW);
-    drain_startup_noise(&watcher, &mut debouncer, &root, &conn, &registry);
+    let mut rescans = Rescans::new();
+    drain_startup_noise(&watcher, &mut debouncer, &mut rescans, &root, &conn, &registry);
 
     fs::write(root.join("a.python-src"), "v0").unwrap();
     let requested = pump_until_round_trips(
         &watcher,
         &mut debouncer,
+        &mut rescans,
         &root,
         &conn,
         &registry,
@@ -493,15 +505,17 @@ fn two_different_files_in_the_same_burst_each_get_their_own_round_trip() {
 
     let watcher = ProjectWatcher::new(&root).unwrap();
     let mut debouncer = Debouncer::new(BURST_TEST_WINDOW);
-    drain_startup_noise(&watcher, &mut debouncer, &root, &conn, &registry);
+    let mut rescans = Rescans::new();
+    drain_startup_noise(&watcher, &mut debouncer, &mut rescans, &root, &conn, &registry);
 
     fs::write(root.join("a.python-src"), "a").unwrap();
     thread::sleep(Duration::from_millis(20));
-    watch_and_route_once(&watcher, &mut debouncer, &mut Rescans::new(), &root, &conn, &registry);
+    watch_and_route_once(&watcher, &mut debouncer, &mut rescans, &root, &conn, &registry);
     fs::write(root.join("b.python-src"), "b").unwrap();
     let mut requested = pump_until_round_trips(
         &watcher,
         &mut debouncer,
+        &mut rescans,
         &root,
         &conn,
         &registry,
@@ -1027,7 +1041,7 @@ fn immediate_rescans() -> Rescans {
 fn walked_index(project: &Path) -> IndexStore {
     let conn = crate::storage::connection::open(project).unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-    schema::ensure_current(&conn, &registry::fixture_indexer_version()).unwrap();
+    schema::ensure_current(&conn, &crate::plugin_manifest::fingerprint::fixture_indexer_version()).unwrap();
     let updated = conn.execute("UPDATE meta SET bulkIndexedAt = CURRENT_TIMESTAMP WHERE id = 1", []).unwrap();
     assert_eq!(updated, 1, "the fixture index must have its meta row");
     IndexStore::new(conn)
@@ -1767,71 +1781,57 @@ fn a_file_created_and_one_deleted_while_starved_are_reconciled_by_a_sweep() {
     assert!(starving.has_baseline("new.python-src"), "the created file is indexed");
 }
 
-/// A real canary probe, heard through the OS event stream, never reaches the
-/// consumer as a signal: no signal the watcher receives names a canary path,
-/// so the watcher clock (the MCP calls' quiet hint) is stamped only by
-/// something else, and nothing is routed.
+/// A canary probe never reaches the consumer as a signal: the OS callback's
+/// routing (`forward_or_hear`) only marks the canary heard, so no signal the
+/// watcher receives names a canary path, the watcher clock (the MCP calls'
+/// quiet hint) is never stamped by a probe, and nothing is routed. A mixed
+/// event's project path still stamps the clock, so the clock assertion is
+/// live.
 ///
-/// The OS may still deliver a late root or sentinel event (FSEvents replays
-/// setup noise; GM-727/S11 saw the clock stamped once in a one-process run
-/// under load). That is a real signal and rightly stamps the clock, so the
-/// test drains with a sentinel, then asserts on what each received signal
-/// names: the clock may be stamped only when a non-canary signal arrived.
+/// The probe's event is fed through `forward_or_hear` into a watcher whose
+/// OS watch is stopped: the claim is the filtering and the clock, and OS
+/// delivery is not part of it. Delivery of a real probe is covered by the
+/// watcher's `a_real_canary_probe_is_heard_and_never_delivered_as_a_change`.
 ///
 /// Control: in `forward_or_hear`, set `heard` but forward the event
 /// unfiltered - the probe's path is among the signals received.
 #[test]
-fn a_real_canary_probe_never_stamps_the_watcher_clock() {
+fn a_canary_probe_never_stamps_the_watcher_clock() {
     let (project, _plugins, dirs, registry) = registry_over(&["python"]);
     let conn = test_plugin::empty_index();
     let root = project.path().canonicalize().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let canary_dir = state.path().join("watch-canary");
-    let watcher = ProjectWatcher::with_canary(&root, &canary_dir).unwrap();
-    let canary_dir = canary_dir.canonicalize().unwrap();
-    let canary = watcher.canary().expect("a canary outside the root is set up");
-    // The OS delivers in order: once the sentinel surfaces, the setup noise
-    // queued before it has been received.
-    let sentinel = root.join(".watcher-sync-canary-clock");
-    fs::write(&sentinel, b"").unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while watcher.next_change(Duration::from_millis(200)).map(|change| change.into_path())
-        != Some(sentinel.clone())
-    {
-        assert!(std::time::Instant::now() < deadline, "the sync sentinel never surfaced");
-    }
-    watcher.take_signal_seen();
-    watcher.take_seen_signals();
-    canary.take_heard();
+    let canary_dir = state.path().canonicalize().unwrap();
+    let heard = std::sync::atomic::AtomicBool::new(false);
+    let watcher = ProjectWatcher::injected_only(&root);
+    let tx = watcher.test_sender();
     let mut debouncer = Debouncer::new(DEBOUNCE_WINDOW);
+    let mut rescans = Rescans::new();
+    let probe = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File))
+        .add_path(canary_dir.join("probe"));
 
-    canary.probe().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let mut heard = false;
-    while !heard && std::time::Instant::now() < deadline {
-        watch_and_route_once(&watcher, &mut debouncer, &mut Rescans::new(), &root, &conn, &registry);
-        heard = canary.take_heard();
-    }
-    assert!(heard, "the probe must be heard");
-    // What the probe's write still has queued.
+    crate::watcher::forward_or_hear(probe, &root, Some((&canary_dir, &heard)), &tx);
     for _ in 0..3 {
-        watch_and_route_once(&watcher, &mut debouncer, &mut Rescans::new(), &root, &conn, &registry);
+        watch_and_route_once(&watcher, &mut debouncer, &mut rescans, &root, &conn, &registry);
     }
 
+    assert!(heard.load(std::sync::atomic::Ordering::Relaxed), "the probe must be heard");
     let seen = watcher.take_seen_signals();
-    let canary_signals: Vec<_> = seen
-        .iter()
-        .filter(|signal| match signal {
-            WatchSignal::Path(path) | WatchSignal::Rescan(path) => path.starts_with(&canary_dir),
-        })
-        .collect();
-    assert!(canary_signals.is_empty(), "a canary event reached the consumer as a signal: {seen:?}");
-    if seen.is_empty() {
-        assert_eq!(
-            registry.watcher_clock().quiet_for_at(std::time::Instant::now()),
-            None,
-            "with no signal received, nothing may stamp the watcher clock"
-        );
-    }
+    assert!(seen.is_empty(), "a canary event reached the consumer as a signal: {seen:?}");
+    assert_eq!(
+        registry.watcher_clock().quiet_for_at(std::time::Instant::now()),
+        None,
+        "a canary probe must not stamp the watcher clock"
+    );
     assert!(test_plugin::file_changed_requests(&dirs[0]).is_empty(), "nothing is routed");
+
+    let mixed = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File))
+        .add_path(canary_dir.join("probe"))
+        .add_path(root.join("notes.txt"));
+    crate::watcher::forward_or_hear(mixed, &root, Some((&canary_dir, &heard)), &tx);
+    watch_and_route_once(&watcher, &mut debouncer, &mut rescans, &root, &conn, &registry);
+    assert!(
+        registry.watcher_clock().quiet_for_at(std::time::Instant::now()).is_some(),
+        "a project path in the same event stamps the clock"
+    );
 }

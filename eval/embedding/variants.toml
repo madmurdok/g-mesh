@@ -655,3 +655,29 @@ max_tokens = 1024
 token_type_ids = false
 query_prefix = "Represent this query for searching relevant code: "
 text = "structured"
+
+# --- GM-763 teacher screen: informational arms, no [[variant]] rows ----------
+# Each arm's runs are written by `eval/embedding/gm763/screen.py score
+# --runs-out <work>/runs` to runs/gm763-<arm>/<corpus>/ (manifest.json,
+# node_ids.txt, rankings.jsonl; queryIds hold the FIT rows only). They cannot be
+# [[variant]] rows: the teachers pool the last token, and `pooling` here takes
+# only "mean" or "cls". Models, revisions and prompts are screen.py MODELS/ARMS:
+#   gm763-T-q06      Qwen/Qwen3-Embedding-0.6B@97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3, code-task instruct prompt
+#   gm763-T-q06-web  same model, the card's web-search instruct prompt
+#   gm763-T-q4       Qwen/Qwen3-Embedding-4B@5cf2132abc99cad020ac570b19d031efec650f2b, code-task instruct prompt
+#   gm763-T-nec      nomic-ai/nomic-embed-code@11114029805cee545ef111d5144b623787462a52, "Represent this query for searching relevant code: "
+#   gm763-T-x-ws     T-q06 with each node's words shuffled (control C4)
+# All: text = "structured", max_tokens = 1024, last-token pooling, left padding, L2 norm.
+
+# gm730 pins: model.onnx=f9ca7aee9eb64da32ee8a10d475d348c4622e3722de4a76e0ab107b1a8490329 tokenizer.json=91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854
+[[variant]]
+name = "gm761-cre3g-int8sq-structured"
+arm = "model"
+role = "quality"
+model_dir = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm730/models/gm761-cre3g-int8sq-structured@f9ca7aee9eb64da3"
+pooling = "cls"
+dimension = 768
+max_tokens = 1024
+token_type_ids = false
+query_prefix = "Represent this query for searching relevant code: "
+text = "structured"

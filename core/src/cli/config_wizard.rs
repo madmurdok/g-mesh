@@ -466,7 +466,7 @@ mod tests {
         let read_back = config::read_project_config(dir.path()).unwrap();
         assert_eq!(read_back.embedding.model.as_deref(), Some(jina));
         assert_eq!(
-            crate::config::embedding::select_embed_model(|_| None, &read_back.embedding, |_| {}),
+            crate::embedding::settings::select_embed_model(|_| None, &read_back.embedding, |_| {}),
             (jina.to_string(), true)
         );
     }
