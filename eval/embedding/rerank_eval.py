@@ -127,7 +127,7 @@ INT8_MODELS.update({"ce-l6-qat-quint8", "ce-l6-qat-quint8-rust"})
 SHIPPED_CE = {
     "l6": {"py": "ce-minilm-quint8", "rust": "ce-minilm-quint8-rust",
            "sha": "c80a8b34256ea453093d612e3ac48d3d965a0c0a48c7906709af8b8e28461bf9",
-           "betas": {"jina": 20.0, "cre": 40.0}},
+           "betas": {"jina": 20.0, "cre": 80.0}},
     "qat": {"py": "ce-l6-qat-quint8", "rust": "ce-l6-qat-quint8-rust",
             "sha": "9eb66866978b8b7bf02e7f46cd6f005019151a1ebf03b65e0de4883ab44ea633",
             "betas": {"jina": None, "cre": 10.0}},

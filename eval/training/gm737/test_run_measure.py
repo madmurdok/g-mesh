@@ -342,6 +342,38 @@ class Quant(QuantBase):
         for c in self.make_jobs_calls("qat"):
             self.assertEqual(c["argv"][c["argv"].index("--steps") + 1], "7")
 
+    def test_gm737_no_qat_turns_a_q1_q2_miss_into_stop_exit_3_with_no_qat_toml(self):
+        self.q2_miss()
+        self.extra_env["GM737_NO_QAT"] = "the soup run X"
+        r = self.quant()
+        self.assertEqual(r.returncode, 3, f"{r.stdout}\n{r.stderr}\n{self.summary}")
+        self.assertIn("STOP Q1-Q2 missed: QAT is not supported for the soup run X (owner question); no QAT TOML staged",
+                      self.summary)
+        self.assertNotIn("FAILED", self.summary)
+        self.assertEqual(self.make_jobs_calls("qat"), [])
+        self.assertEqual(list(self.jobs.iterdir()), [])
+        self.assertIsNone(self.recipe_json())
+        self.assertEqual(self.recipe_calls("export", "shuffled"), [])
+
+    def test_gm737_no_qat_changes_nothing_when_a_step_passes(self):
+        self.extra_env["GM737_NO_QAT"] = "x"
+        self.sweep("q1", "0.5")
+        self.assert_ok(self.quant())
+        self.assertEqual(self.recipe_json()["step"], "q1")
+        self.sweep("q1", "0.5")
+        self.scen["gate"] = {"q1": 3}  # Q1 misses, Q2 passes
+        self.recipe_json_path = self.out / "quant" / "recipe.json"
+        self.recipe_json_path.unlink()
+        self.assert_ok(self.quant())
+        self.assertEqual(self.recipe_json()["step"], "q2")
+        self.assertEqual(self.make_jobs_calls("qat"), [])
+
+    def test_an_empty_gm737_no_qat_is_unset(self):
+        self.q2_miss()
+        self.extra_env["GM737_NO_QAT"] = ""
+        self.assert_ok(self.quant())
+        self.assertEqual(sorted(c["family"] for c in self.make_jobs_calls("qat")), ["g5", "g6", "g6e"])
+
     def test_a_refused_qat_toml_is_not_installed(self):
         self.q2_miss()
         self.scen["budget"] = {"gm737-cre-qat-g6e.toml": 3}

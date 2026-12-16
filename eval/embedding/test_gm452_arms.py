@@ -1149,10 +1149,19 @@ class ShippedCe(unittest.TestCase):
         self.assertEqual(R.DEFAULT_CE, "l6")
         self.assertEqual(sorted(R.SHIPPED_CE), ["l6", "qat"])
         self.assertEqual(R.SHIPPED_CE["l6"]["py"], "ce-minilm-quint8")
-        self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 40.0})
+        self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 80.0})
         for name, const in (("l6", "L6"), ("qat", "QAT")):
             sha, betas = self.rust_spec(const)
             self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["betas"]), (sha, betas), name)
+
+    def test_variants_toml_pins_the_shipped_cre_weights(self):
+        import re
+        block = self.VARIANT.split("pub(crate) const CRE: EmbedVariantSpec = EmbedVariantSpec {", 1)[1].split("\n};", 1)[0]
+        sha = re.search(r'onnx_sha256: "([0-9a-f]{64})"', block).group(1)
+        toml = (HERE / "variants.toml").read_text()
+        row = toml.split('name = "gm761-cre3g-int8sq-structured"', 1)[1].split("[[variant]]", 1)[0]
+        self.assertIn(f"model.onnx={sha}", toml)
+        self.assertIn(f"@{sha[:16]}", row)
 
     def test_every_ce_flag_defaults_to_the_default_choice(self):
         flags = []

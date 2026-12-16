@@ -1,0 +1,35 @@
+{
+ "cre3": {
+  "args": [
+   "--mode",
+   "full",
+   "--lr",
+   "1e-5",
+   "--tau",
+   "0.05",
+   "--alpha",
+   "0"
+  ],
+  "dev": {
+   "mrr": 0.5674735730231723,
+   "nameMrr": 0.8565308946056073,
+   "resultSha256": "824fae61f69564d6acf07bd2a364290d5fd15c2afcfeefc286306f29c51fbefe",
+   "source": "gm761-cre2-grid-56cc5768d9dc-20261215T0323/out/full-lr1e-5-names/train.json history epoch 1"
+  },
+  "epoch": 1,
+  "name": "full-lr1e-5-names",
+  "reproduce": {
+   "mrrTol": 0.003,
+   "nameMrrTol": 0.01
+  },
+  "s1": {
+   "pass": true,
+   "rule": "fixed fallback G (docs/design/GM-761-round3.md section 3); the run's own dev reproduces the grid's epoch 1 before quant"
+  },
+  "s4": {
+   "pass": true,
+   "rule": "fixed fallback G (docs/design/GM-761-round3.md section 3): not selected by a dev rule"
+  },
+  "teacher": false
+ }
+}

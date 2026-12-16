@@ -32,8 +32,16 @@ target (10,000 resamples, seed 738): upper < 0 and point <= -0.05. The frozen
 args carry --mrr-ref (abs-l0's best dev MRR) so the final run picks its epoch
 online by the same band.
 
-usage: freeze.py --route rr|jina|gte|jabs|cre --run <pulled run dir> [--final final_configs.json] [--no-teacher]
-                 [--base-mrr C0]   (route cre: required)
+Route cre2 (docs/design/GM-761-round2.md, section 4) reads each config's train.json
+history: among all (config, epoch >= 1) with dev MRR >= CRE2_MRR_REF - MRR_BAND (CRE-ft's
+dev MRR, the --mrr-ref its steps ran with), the highest dev nameMrr, ties to the higher
+MRR, then the config name, then the epoch (trainlib.select_epoch "name" across the grid).
+S1 as route cre (--base-mrr C-0). S4: such an epoch exists and its nameMrr > C-0n, the
+laptop base CRE's dev name MRR (--base-name-mrr): no name forgetting against the base.
+
+usage: freeze.py --route rr|jina|gte|jabs|cre|cre2 --run <pulled run dir> [--final final_configs.json] [--no-teacher]
+                 [--base-mrr C0]   (routes cre, cre2: required)
+                 [--base-name-mrr C0n]   (route cre2: required)
 """
 
 import argparse
@@ -174,13 +182,63 @@ def select_jabs(run_dir, resamples=ABSENT_RESAMPLES):
                      for n in sorted(hist) for x in hist[n]["history"]]}
 
 
-def freeze(route, run_dir, final_path, teacher=True, base_mrr=None):
+def cre2_candidates(hist, ref, band=MRR_BAND):
+    """[(config name, history row)] of every epoch >= 1 with a dev nameMrr and dev MRR >=
+    ref - band, in selection order: highest nameMrr, higher MRR, config name, epoch."""
+    out = [(n, h) for n, t in hist.items() for h in t["history"]
+           if h["epoch"] >= 1 and h.get("nameMrr") is not None and h["mrr"] >= ref - band - 1e-12]
+    return sorted(out, key=lambda x: (-x[1]["nameMrr"], -x[1]["mrr"], x[0], x[1]["epoch"]))
+
+
+def select_cre2(run_dir, base_mrr, base_name_mrr):
+    """The final_configs.json entry of route cre2 (section 4 selection, S1, S4). A grid with no
+    eligible epoch gets an entry whose S4 fails, so make_jobs.py writes no final job."""
+    if base_mrr is None or base_name_mrr is None:
+        raise SystemExit("route cre2 needs --base-mrr (C-0) and --base-name-mrr (C-0n)")
+    grid = dict(MJ.grid("cre2"))
+    runs = collect(run_dir)
+    names = {r["name"] for r in runs}
+    missing, extra = sorted(set(grid) - names), sorted(names - set(grid))
+    if missing or extra:
+        raise SystemExit(f"{run_dir}: grid of cre2 incomplete or foreign: missing {missing}, extra {extra}")
+    for r in runs:
+        if list(r["result"].get("args") or []) != grid[r["name"]]:
+            raise SystemExit(f"{r['path']}: args {r['result'].get('args')} differ from the grid's {grid[r['name']]}")
+    hist = {r["name"]: json.loads((Path(r["path"]).parent / "train.json").read_text()) for r in runs}
+    ref = float(MJ.CRE2_MRR_REF)
+    cands = cre2_candidates(hist, ref)
+    floor = ref - MRR_BAND
+    if cands:
+        name, h = cands[0]
+        s4 = {"pass": h["nameMrr"] > base_name_mrr,
+              "rule": f"an epoch >= 1 with dev MRR >= {floor:.5f}; its dev nameMrr > C-0n {base_name_mrr}",
+              "value": h["nameMrr"]}
+        best = {"epoch": h["epoch"], "mrr": h["mrr"], "nameMrr": h["nameMrr"], "nameTop1": h.get("nameTop1")}
+    else:
+        name, h = None, None
+        s4 = {"pass": False, "rule": f"an epoch >= 1 with dev MRR >= {floor:.5f}: none (no config keeps NL)",
+              "value": float("nan")}
+        best = None
+    return {"name": name, "epoch": h["epoch"] if h else None, "args": list(grid[name]) if name else None,
+            "mrrRef": ref, "band": MRR_BAND, "best": best, "baseNameMrr": base_name_mrr,
+            "run": str(run_dir), "resultSha256": {r["name"]: r["sha256"] for r in runs}, "teacher": False,
+            "s1": s1_cre(runs, base_mrr), "s4": s4,
+            "grid": [{"name": n, "epoch": x["epoch"], "mrr": x["mrr"], "nameMrr": x.get("nameMrr")}
+                     for n in sorted(hist) for x in hist[n]["history"]]}
+
+
+def freeze(route, run_dir, final_path, teacher=True, base_mrr=None, base_name_mrr=None):
     """Add the route to final_configs.json; returns (entry, file sha256)."""
     final_path = Path(final_path)
     fc = json.loads(final_path.read_text()) if final_path.exists() else {}
     if route in fc:
         raise SystemExit(f"{final_path}: route {route} is already frozen ({fc[route]['name']}); it is never replaced")
-    fc[route] = select_jabs(run_dir) if route == "jabs" else select(route, run_dir, teacher, base_mrr)
+    if route == "jabs":
+        fc[route] = select_jabs(run_dir)
+    elif route == "cre2":
+        fc[route] = select_cre2(run_dir, base_mrr, base_name_mrr)
+    else:
+        fc[route] = select(route, run_dir, teacher, base_mrr)
     tmp = final_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(fc, indent=1, sort_keys=True) + "\n")
     tmp.replace(final_path)
@@ -195,10 +253,12 @@ def main(argv=None):
     ap.add_argument("--run", required=True, type=Path, help="pulled grid run dir (holds out/<config>/result.json)")
     ap.add_argument("--final", type=Path, default=Path("final_configs.json"))
     ap.add_argument("--no-teacher", action="store_true")
-    ap.add_argument("--base-mrr", type=float, help="route cre: the laptop C-0 dev MRR of the unmodified model (S1)")
+    ap.add_argument("--base-mrr", type=float, help="routes cre, cre2: the laptop C-0 dev MRR of the unmodified model (S1)")
+    ap.add_argument("--base-name-mrr", type=float, help="route cre2: the laptop C-0n dev name MRR of the base (S4)")
     a = ap.parse_args(argv)
-    entry, sha = freeze(a.route, a.run, a.final, not a.no_teacher, a.base_mrr)
-    print(f"{a.route}: winner {entry['name']} dev MRR {entry['best']['mrr']:.4f}; S4 {entry['s4']['rule']}: "
+    entry, sha = freeze(a.route, a.run, a.final, not a.no_teacher, a.base_mrr, a.base_name_mrr)
+    mrr = f"{entry['best']['mrr']:.4f}" if entry.get("best") else "none"
+    print(f"{a.route}: winner {entry['name']} dev MRR {mrr}; S4 {entry['s4']['rule']}: "
           f"{entry['s4']['value']:.4f} -> {'pass' if entry['s4']['pass'] else 'STOP'}")
     if "s1" in entry:
         print(f"{a.route}: S1 {entry['s1']['rule']}: {entry['s1']['value']} -> {'pass' if entry['s1']['pass'] else 'STOP'}")

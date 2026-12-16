@@ -668,3 +668,16 @@ text = "structured"
 #   gm763-T-nec      nomic-ai/nomic-embed-code@11114029805cee545ef111d5144b623787462a52, "Represent this query for searching relevant code: "
 #   gm763-T-x-ws     T-q06 with each node's words shuffled (control C4)
 # All: text = "structured", max_tokens = 1024, last-token pooling, left padding, L2 norm.
+
+# gm730 pins: model.onnx=f9ca7aee9eb64da32ee8a10d475d348c4622e3722de4a76e0ab107b1a8490329 tokenizer.json=91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854
+[[variant]]
+name = "gm761-cre3g-int8sq-structured"
+arm = "model"
+role = "quality"
+model_dir = "~/Projects/ClaudeProjects/.data/g-mesh/g-mesh-data/gm730/models/gm761-cre3g-int8sq-structured@f9ca7aee9eb64da3"
+pooling = "cls"
+dimension = 768
+max_tokens = 1024
+token_type_ids = false
+query_prefix = "Represent this query for searching relevant code: "
+text = "structured"

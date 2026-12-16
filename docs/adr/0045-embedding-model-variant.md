@@ -63,8 +63,8 @@ sit on a different scale. The similarity floors and the rerank blend
 
   | embed, rerank | beta | FIT r@10 | FIT MRR |
   |---|---|---|---|
-  | cre, `l6` | 40 | 0.809 | 0.573 |
-  | cre, `qat` | 10 | 0.827 | 0.624 |
+  | cre, `l6` | 80 | 0.796 | 0.587 |
+  | cre, `qat` | 10 | 0.819 | 0.616 |
   | jina, `l6` | 20 | 0.672 | 0.451 |
 - **Jina `l6` beta 40 -> 20.** The 40 was fitted on the Python fp32
   cross-encoder. Re-fitted on the Rust-scored quint8 logits production runs,
@@ -74,11 +74,13 @@ sit on a different scale. The similarity floors and the rerank blend
   `gm464_rerank_fixture.py --beta 20` (logits and rows unchanged, only the
   stored orders move). Results under `docs/results` that name beta 40 are
   history and stay as written.
-- **CRE floors (GM-697 method).** `gm697_floor_refit.py` fits the name-query
-  floor of each language on the CRE run's structured text: the mechanical
-  fit half of the queries, the 3% quantile of the matching name cosines. The
-  rust floor stays at the fitted 0.44 by owner decision. Go 0.38, python
-  0.50, typescript 0.48; `default` is the lowest of the four.
+- **CRE floors.** The name-query floor of each language is fitted on the
+  CRE run's structured text over the stack pool of the FIT split (not the
+  test split). Rule 3.5m: the target is the misled rate of today's
+  stack (jina, `l6` at beta 40) in that language minus a margin of 1.5
+  points, and each language's floor is the largest whose misled rate is
+  at most that target. Go 0.42, python 0.51, rust 0.45, typescript 0.45; `default` is
+  the lowest of the four, 0.42.
 
 ## Consequences
 - Two pinned embedding models to maintain until `jina` is retired.

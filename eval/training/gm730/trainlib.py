@@ -61,10 +61,11 @@ VERSION = "v0.4-full"
 # argparse dests that never change what a run computes; everything else is the config
 NOT_CONFIG = {"out", "device", "allow_device_change", "stop_after_steps", "ckpt_minutes", "threads",
               "job_steps", "eta_limit_minutes", "grad_checkpoint", "export_minutes"}
-# train_encoder.py's absent-term flags at their off values: left out of the config, so a run
-# without them has the config (and sha256) it had before they existed
+# train_encoder.py's absent-term and name-row flags at their off values: left out of the
+# config, so a run without them has the config (and sha256) it had before they existed
 OFF_DEFAULTS = {"absent_dir": None, "absent_weight": 0.0, "absent_per_step": 8, "absent_docs": 7,
-                "absent_tau": 0.05, "select": "mrr", "mrr_band": 0.010, "mrr_ref": None}
+                "absent_tau": 0.05, "select": "mrr", "mrr_band": 0.010, "mrr_ref": None, "names_dir": None,
+                "epoch": None}
 ABSENT_RATE = 0.03
 ABSENT_SEED = 738
 # exit code of a step whose S2 probe ETA for the rest of its job is over --eta-limit-minutes
@@ -490,18 +491,25 @@ def absent_paired_bootstrap(base_ind, cand_ind, resamples, seed=ABSENT_SEED, alp
     return {"point": point, "lower": float(lo), "upper": float(hi), "n": len(rows)}
 
 
-def select_epoch(history, rule="mrr", band=0.010, ref=None):
-    """The selected epoch of a run's per-epoch history ([{epoch, mrr, cwAbsent?}]).
+def select_epoch(history, rule="mrr", band=0.010, ref=None, epoch=None):
+    """The selected epoch of a run's per-epoch history ([{epoch, mrr, cwAbsent?, nameMrr?}]).
     mrr: the first maximum MRR, epoch 0 included (J's rule). absent: among epochs >= 1 with
     mrr >= ref - band (ref None: the best MRR of epochs >= 1) the lowest cwAbsent, ties to
-    the higher MRR, then the earlier epoch; None when no epoch is eligible."""
+    the higher MRR, then the earlier epoch; None when no epoch is eligible. name: the same
+    band, the highest nameMrr, ties to the higher MRR, then the earlier epoch. fixed: `epoch`
+    itself once the history reaches it, else None."""
+    if rule == "fixed":
+        return epoch if any(h["epoch"] == epoch for h in history) else None
     if rule == "mrr":
         best = history[0]
         for h in history[1:]:
             if h["mrr"] > best["mrr"]:
                 best = h
         return best["epoch"]
-    later = [h for h in history if h["epoch"] >= 1 and h.get("cwAbsent") is not None]
+    if rule not in ("absent", "name"):
+        raise ValueError(f"unknown selection rule {rule}")
+    field = "cwAbsent" if rule == "absent" else "nameMrr"
+    later = [h for h in history if h["epoch"] >= 1 and h.get(field) is not None]
     if not later:
         return None
     if ref is None:
@@ -509,6 +517,8 @@ def select_epoch(history, rule="mrr", band=0.010, ref=None):
     ok = [h for h in later if h["mrr"] >= ref - band - 1e-12]
     if not ok:
         return None
+    if rule == "name":
+        return min(ok, key=lambda h: (-h["nameMrr"], -h["mrr"], h["epoch"]))["epoch"]
     return min(ok, key=lambda h: (h["cwAbsent"], -h["mrr"], h["epoch"]))["epoch"]
 
 

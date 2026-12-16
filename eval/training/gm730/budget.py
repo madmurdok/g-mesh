@@ -21,8 +21,10 @@ GM-738 jobs (gm738-jabs-*, docs/design/GM-738-absent-negatives.md section 3, D3)
 checked against their own ledger, the pulled gm738-* runs only: refused when its spend +
 the job's worst case > $7.50 (the GM-738 cap), or its spend >= $9.00 (S3 hard stop:
 everything stops). GM-737 jobs (gm737-cre-*, docs/design/GM-737-cre-finetune.md section 4,
-D3) have their own ledger the same way: cap $8.00, hard stop $9.50. Each ledger excludes the
-others' runs.
+D3) have their own ledger the same way: cap $8.00, hard stop $9.50. GM-761 jobs (gm761-cre2-*,
+docs/design/GM-761-round2.md section 5) too: cap $8.00, hard stop $9.50; ledger gm761go (cap
+$3.00, hard stop $4.00) is reserved for the Go specialist and has no route yet. Each ledger
+excludes the others' runs.
 
 Month rule (every ledger): refused when the month total + the job's worst case > $45 (the
 $50 kill switch lags by hours; $5 margin), or when a pulled run of the month (or one whose
@@ -61,11 +63,19 @@ GM738_HARD_STOP = 9.00
 GM737_ROUTES = ("cre",)
 GM737_CAP = 8.00
 GM737_HARD_STOP = 9.50
+GM761_ROUTES = ("cre2", "cre3")
+GM761_CAP = 8.00
+GM761_HARD_STOP = 9.50
+GM761GO_ROUTES = ()
+GM761GO_CAP = 3.00
+GM761GO_HARD_STOP = 4.00
 KILL_SWITCH = 50.0
 MONTH_LIMIT = 45.0  # the kill switch less a $5 margin for its lag
-LEDGER_ROUTES = {"gm730": tuple(ROUTE_CAP), "gm738": GM738_ROUTES, "gm737": GM737_ROUTES}
+LEDGER_ROUTES = {"gm730": tuple(ROUTE_CAP), "gm738": GM738_ROUTES, "gm737": GM737_ROUTES, "gm761": GM761_ROUTES,
+                 "gm761go": GM761GO_ROUTES}
 # (task, cap, hard stop) of the single-cap ledgers; gm730 has route caps instead
-LEDGER_CAPS = {"gm738": ("GM-738", GM738_CAP, GM738_HARD_STOP), "gm737": ("GM-737", GM737_CAP, GM737_HARD_STOP)}
+LEDGER_CAPS = {"gm738": ("GM-738", GM738_CAP, GM738_HARD_STOP), "gm737": ("GM-737", GM737_CAP, GM737_HARD_STOP),
+               "gm761": ("GM-761", GM761_CAP, GM761_HARD_STOP), "gm761go": ("GM-761 Go", GM761GO_CAP, GM761GO_HARD_STOP)}
 RUN_STAMP = re.compile(r"-(\d{4})(\d{2})\d{2}T\d{4}(?:-|$)")
 
 
@@ -73,8 +83,8 @@ def ledger_of(job_name):
     """(ledger prefix, route) of a job or run name."""
     parts = job_name.split("-")
     if len(parts) < 3 or parts[0] not in LEDGER_ROUTES or parts[1] not in LEDGER_ROUTES[parts[0]]:
-        raise SystemExit(f"{job_name}: not a GM-730, GM-738 or GM-737 job name "
-                         "(gm730-<rr|jina|gte>-..., gm738-jabs-..., gm737-cre-...)")
+        raise SystemExit(f"{job_name}: not a GM-730, GM-738, GM-737 or GM-761 job name "
+                         "(gm730-<rr|jina|gte>-..., gm738-jabs-..., gm737-cre-..., gm761-cre2-..., gm761-cre3-...)")
     return parts[0], parts[1]
 
 

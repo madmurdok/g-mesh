@@ -1,0 +1,47 @@
+# GM-761 job cre2-final: frozen config lora-r16-lr2e-4-names and its shuffled control,
+# each exported, quantised and parity-checked at the end of its step
+# (final_configs.json sha256 8a53bfa2cd32299c4b2f93eeaba57aafbd69f379247669c437695ec2526187eb; written by make_jobs.py).
+name = "gm761-cre2-final"
+requirements = "eval/training/gm730/requirements-linux-cu121.txt"
+smoke = true
+max_minutes = 230
+max_minutes_scope = "job"
+checkpoint_minutes = 10
+grace_seconds = 30
+max_attempts = 5
+
+[[steps]]
+name = "final"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "final", "--model", "cre", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--names-dir", "$GM761_NAMES", "--select", "name", "--mrr-ref", "0.56357", "--mrr-band", "0.010", "--mode", "lora", "--rank", "16", "--lora-targets", "Wqkv,out_proj,fc11,fc12,fc2", "--lr", "2e-4", "--tau", "0.05", "--alpha", "0", "--export-minutes", "36", "--job-steps", "2", "--eta-limit-minutes", "200"]
+device = "cuda"
+
+[[steps]]
+name = "shuffled"
+entry = "eval/training/gm730/train_encoder.py"
+args = ["--stage", "final", "--control", "shuffled", "--model", "cre", "--epochs", "2", "--batch", "32", "--docs-per-query", "8", "--max-len-doc", "256", "--max-len-query", "64", "--bf16", "--grad-checkpoint", "--seed", "730", "--names-dir", "$GM761_NAMES", "--select", "name", "--mrr-ref", "0.56357", "--mrr-band", "0.010", "--mode", "lora", "--rank", "16", "--lora-targets", "Wqkv,out_proj,fc11,fc12,fc2", "--lr", "2e-4", "--tau", "0.05", "--alpha", "0", "--export-minutes", "36", "--job-steps", "1", "--eta-limit-minutes", "200"]
+device = "cuda"
+
+[[data]]
+name = "gm730-windows"
+env = "GM730_WINDOWS"
+local_root = "$GMESH_DATA/gm730/windows"
+include = ["train/*", "dev/*"]
+
+[[data]]
+name = "gm456-v0.4-full-gm730"
+env = "GM456_DATA"
+local_root = "$GMESH_DATA/gm456"
+include = ["v0.4-full/queries.jsonl", "v0.4-full/manifest.json", "v0.4-full/targets.jsonl"]
+
+[[data]]
+name = "gm761-names-v1"
+env = "GM761_NAMES"
+local_root = "$GMESH_DATA/gm761/names-v1"
+include = ["train.jsonl", "dev.jsonl", "manifest.json"]
+
+[[data]]
+name = "gm730-hf-cre"
+env = "GM730_HF"
+local_root = "$GMESH_DATA/gm730/hf"
+include = ["CodeRankEmbed@3c4b60807d71f79b43f3c4363786d9493691f8b1/*"]

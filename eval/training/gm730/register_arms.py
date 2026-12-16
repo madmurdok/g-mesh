@@ -20,7 +20,7 @@ eval/embedding/ce_local.json ({name: {dir, files: {file: sha256}, chunk1}})
 that rerank_eval.CrossEncoder and gm463_bakeoff.py load without Hugging Face;
 `chunk1` marks a dynamically quantised model (one pair per ORT run).
 
-usage: register_arms.py embed --name gm730-...|gm738-...|gm737-... --base jina|gte|cre --src DIR --role quality|cost|informational [--words-shuffled]
+usage: register_arms.py embed --name gm730-...|gm738-...|gm737-...|gm761-... --base jina|gte|cre --src DIR --role quality|cost|informational [--words-shuffled]
        register_arms.py ce --name ce-gm730-... --src DIR [--chunk1]
        register_arms.py verify [--names a,b]
        register_arms.py check-run --runs <v2 work>/runs [--names a,b]
@@ -44,7 +44,7 @@ VARIANTS = REPO / "eval" / "embedding" / "v2" / "variants.toml"
 CE_LOCAL = REPO / "eval" / "embedding" / "ce_local.json"
 BASE_ROW = {"jina": "jina-v2-base-code-int8-structured", "gte": "gte-small-structured",
             "cre": "coderankembed-int8sq-structured"}
-EMBED_PREFIXES = ("gm730-", "gm738-", "gm737-")
+EMBED_PREFIXES = ("gm730-", "gm738-", "gm737-", "gm761-")
 ROLES = ("quality", "cost", "informational")
 SPEC_SKIP = {"name", "arm", "role", "hf_repo", "revision", "onnx_file", "model_dir", "reference"}
 EMBED_FILES = ("model.onnx", "tokenizer.json")
@@ -151,7 +151,7 @@ def append(variants, text, new_rows):
 
 def register_embed(name, base, src, role, words_shuffled=False, variants=VARIANTS):
     if not name.startswith(EMBED_PREFIXES):
-        raise SystemExit(f"{name}: GM-730, GM-738 and GM-737 arm names start with one of {EMBED_PREFIXES}")
+        raise SystemExit(f"{name}: GM-730, GM-738, GM-737 and GM-761 arm names start with one of {EMBED_PREFIXES}")
     if role not in ROLES:
         raise SystemExit(f"role {role}: one of {ROLES}")
     text = Path(variants).read_text()
