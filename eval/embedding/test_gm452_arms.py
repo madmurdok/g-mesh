@@ -1149,7 +1149,7 @@ class ShippedCe(unittest.TestCase):
         self.assertEqual(R.DEFAULT_CE, "l6")
         self.assertEqual(sorted(R.SHIPPED_CE), ["l6", "qat"])
         self.assertEqual(R.SHIPPED_CE["l6"]["py"], "ce-minilm-quint8")
-        self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 40.0})
+        self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 80.0})
         for name, const in (("l6", "L6"), ("qat", "QAT")):
             sha, betas = self.rust_spec(const)
             self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["betas"]), (sha, betas), name)

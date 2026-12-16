@@ -87,7 +87,8 @@ pub(crate) const JINA: EmbedVariantSpec = EmbedVariantSpec {
     flat_prefix: "",
 };
 
-/// The GM-737 fine-tuned CodeRankEmbed, int8 with smoothing alpha 0.7. CLS
+/// The fine-tuned CodeRankEmbed: a full fine-tune with name rows in the
+/// training data (epoch 1), quantized to int8 with SmoothQuant alpha 0.8. CLS
 /// pooling and the query prefix are the base model's; documents take no
 /// prefix.
 pub(crate) const CRE: EmbedVariantSpec = EmbedVariantSpec {
@@ -97,7 +98,7 @@ pub(crate) const CRE: EmbedVariantSpec = EmbedVariantSpec {
     revision: UNPUBLISHED,
     onnx_remote_path: "onnx/model_int8.onnx",
     onnx_size: 139_242_905,
-    onnx_sha256: "184da66b82c540557127b6f2e581a7182cbaa2532ee6f4f3f6fa940c787617c1",
+    onnx_sha256: "f9ca7aee9eb64da32ee8a10d475d348c4622e3722de4a76e0ab107b1a8490329",
     tokenizer_size: 711_649,
     tokenizer_sha256: "91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854",
     weights_tag: "int8sq",
@@ -140,11 +141,11 @@ impl Floors {
 /// CRE's name-query similarity floors on the structured text. CRE's cosines
 /// run lower than jina's, so these sit below jina's table.
 pub(crate) const CRE_FLOORS: Floors =
-    Floors { go: 0.38, python: 0.5, rust: 0.44, typescript: 0.48, default: 0.38 };
+    Floors { go: 0.42, python: 0.51, rust: 0.45, typescript: 0.45, default: 0.42 };
 
 /// The cosine's weight in the rerank blend `logit + beta * cosine` for `l6`
 /// over CRE's cosines.
-pub(crate) const CRE_L6_BETA: f64 = 40.0;
+pub(crate) const CRE_L6_BETA: f64 = 80.0;
 
 /// The same weight for `qat` over CRE's cosines.
 pub(crate) const CRE_QAT_BETA: f64 = 10.0;
