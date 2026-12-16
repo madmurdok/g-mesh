@@ -76,9 +76,11 @@ sit on a different scale. The similarity floors and the rerank blend
   history and stay as written.
 - **CRE floors.** The name-query floor of each language is fitted on the
   CRE run's structured text over the stack pool of the FIT split (not the
-  test split). Rule 3.5m: the target is jina's misled rate minus 1.5
-  points (margin 1.5), and each language's floor is fitted to it. Go 0.42, python 0.51, rust 0.45,
-  typescript 0.45; `default` is the lowest of the four, 0.42.
+  test split). Rule 3.5m: the target is the misled rate of today's
+  stack (jina, `l6` at beta 40) in that language minus a margin of 1.5
+  points, and each language's floor is the largest whose misled rate is
+  at most that target. Go 0.42, python 0.51, rust 0.45, typescript 0.45; `default` is
+  the lowest of the four, 0.42.
 
 ## Consequences
 - Two pinned embedding models to maintain until `jina` is retired.

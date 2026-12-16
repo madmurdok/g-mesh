@@ -263,7 +263,7 @@ fn order_under(reranker: &Reranker, cosines: &[f64]) -> Vec<usize> {
     reranker.order(scorer, "q", &["a".to_string(), "b".to_string()], cosines).expect("an order")
 }
 
-/// The fitted betas: `l6` 20 over jina's cosines and 40 over CRE's; `qat`
+/// The fitted betas: `l6` 20 over jina's cosines and 80 over CRE's; `qat`
 /// none over jina's and 10 over CRE's.
 #[test]
 fn the_fitted_betas_are_per_embedding_variant() {
@@ -284,7 +284,7 @@ fn the_fitted_betas_are_per_embedding_variant() {
 }
 
 /// The blend weighs the cosine by the beta fitted for the embedding whose
-/// cosines it blends: `l6` at 20 over jina's, at 40 over CRE's.
+/// cosines it blends: `l6` at 20 over jina's, at 80 over CRE's.
 ///
 /// *Control:* `variant.beta(EmbedVariant::Jina)` in `Reranker::outcome`
 /// -> the CRE reranker blends at 20.
