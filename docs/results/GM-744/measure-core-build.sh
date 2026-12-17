@@ -30,14 +30,14 @@ ROOT="${ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}"
 REPEATS="${REPEATS:-3}"
 OUT="${OUT:-$ROOT/docs/results/GM-744/run-$(date +%Y%m%d-%H%M%S)}"
 export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.97.1
-export RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
+export RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER=""
 export CARGO_TARGET_DIR="${TARGET:-/Users/valentin/Projects/ClaudeProjects/.data/g-mesh/GM-744/target-measure}"
 TOUCHES=(core/src/cli/mod.rs core/src/mcp/mod.rs core/src/storage/mod.rs)
 [ -z "${EXTRA_FILE:-}" ] || TOUCHES+=("$EXTRA_FILE")
-PKG="-p g-mesh --lib"
-if [ "$TINY" = 1 ]; then PKG="-p g-mesh-wire --lib"; TOUCHES=(wire/src/lib.rs); REPEATS=1; fi
+PKG=(-p g-mesh --lib)
+if [ "$TINY" = 1 ]; then PKG=(-p g-mesh-wire --lib); TOUCHES=(wire/src/lib.rs); REPEATS=1; fi
 
-cargo --version | grep -q 1.97.1 || { echo "cargo is not 1.97.1: $(cargo --version)" >&2; exit 1; }
+grep -q 1.97.1 <<<"$(cargo --version)" || { echo "cargo is not 1.97.1: $(cargo --version)" >&2; exit 1; }
 [ "$DRY" = 1 ] || mkdir -p "$OUT"
 cd "$ROOT"
 
@@ -66,24 +66,25 @@ restore() { [ "$DRY" = 1 ] || git -C "$ROOT" checkout -- "${TOUCHES[@]}" 2>/dev/
 trap restore EXIT
 
 if [ "$PROBE_ONLY" = 1 ]; then
-  [ "$DRY" = 1 ] || cargo build $PKG >&2   # warm-up, not recorded
+  [ "$DRY" = 1 ] || cargo build "${PKG[@]}" >&2   # warm-up, not recorded
 elif [ "$TINY" = 0 ]; then
   if [ "$DRY" = 1 ]; then echo "rm -rf $CARGO_TARGET_DIR"; else rm -rf "$CARGO_TARGET_DIR"; fi
-  run_build cold 1 build $PKG --timings
+  run_build cold 1 build "${PKG[@]}" --timings
   if [ "$DRY" = 0 ]; then
+    # shellcheck disable=SC2012 # newest by mtime; cargo names these files without spaces
     t=$(ls -t "$CARGO_TARGET_DIR"/cargo-timings/cargo-timing-*.html | head -1)
     cp "$t" "$OUT/cold-timings.html"
     echo "timings html: $OUT/cold-timings.html ($(wc -c < "$OUT/cold-timings.html") bytes)"
   fi
 else
-  [ "$DRY" = 1 ] || cargo build $PKG >&2   # warm the tiny crate
+  [ "$DRY" = 1 ] || cargo build "${PKG[@]}" >&2   # warm the tiny crate
 fi
 
 if [ "$PROBE_ONLY" = 0 ]; then
   for f in "${TOUCHES[@]}"; do
     for r in $(seq 1 "$REPEATS"); do
       if [ "$DRY" = 1 ]; then echo "touch $f"; else touch "$f"; fi
-      run_build "touch:$f" "$r" build $PKG
+      run_build "touch:$f" "$r" build "${PKG[@]}"
     done
   done
 fi
@@ -92,7 +93,7 @@ for f in "${TOUCHES[@]}"; do
   for r in $(seq 1 "$REPEATS"); do
     if [ "$DRY" = 1 ]; then echo "append probe $r to $f"
     else printf '\n#[allow(dead_code)] const GM744_PROBE: u32 = %s;\n' "$r" >> "$f"; fi
-    run_build "probe:$f" "$r" build $PKG
+    run_build "probe:$f" "$r" build "${PKG[@]}"
     [ "$DRY" = 1 ] || git checkout -- "$f"
   done
 done
