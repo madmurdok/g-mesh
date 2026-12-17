@@ -824,7 +824,7 @@ fn the_local_profile_skips_exactly_its_heavy_list() {
         "storage::containers::tests::membership_invariants_hold_after_every_diff_of_a_random_sequence",
         "storage::containers::tests::bulk_batch_boundaries_do_not_change_the_result",
     ] {
-        let key = ("g-mesh".to_owned(), name.to_owned());
+        let key = ("g-mesh-index".to_owned(), name.to_owned());
         assert!(default.contains(&key), "{name} is not in the suite");
         assert!(local.contains(&key), "{name} is skipped locally; it should run with fewer seeds");
     }

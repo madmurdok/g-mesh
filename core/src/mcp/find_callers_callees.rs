@@ -382,8 +382,8 @@ pub(crate) struct CalleePage {
     /// from an edge the linker couldn't confirm.
     all_unresolved: bool,
     /// `anchor::file_anchor_hint`, then `session_hints::ALL_UNRESOLVED` when
-    /// `all_unresolved`, then the once-per-session sentences its rows and
-    /// `provenance` trigger; absent (not `null`) when none applies.
+    /// `all_unresolved`, then the once-per-session sentences its rows trigger and
+    /// `provenance::hint_sentences`; absent (not `null`) when none applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
     /// See [`ExcludedReferences`] - absent, not zero, when the walk left
@@ -496,6 +496,8 @@ impl CallerParts<'_> {
             touched,
         );
         let has_file_row = page.results.iter().any(|row| row.kind == pagination::FILE_KIND);
+        let [tier_cause, tier_stale, tier_empty] =
+            provenance::hint_sentences(provenance.as_ref(), page.results.is_empty(), self.hints, send);
         let once = |trigger, key, sentence| self.hints.offer(send, trigger, key, sentence);
         let hint = session_hints::join([
             self.anchor_hint,
@@ -507,7 +509,9 @@ impl CallerParts<'_> {
                 HintKey::UnresolvedRow,
                 session_hints::UNRESOLVED_ROW,
             ),
-            once(provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
+            tier_cause,
+            tier_stale,
+            tier_empty,
             once(self.overrides.is_some(), HintKey::Overrides, session_hints::OVERRIDES),
         ]);
 
@@ -583,9 +587,13 @@ pub(crate) fn handle_callers(
                 .chain(untyped.iter().flat_map(UntypedReceiverCalls::file_paths))
                 .chain(overrides.iter().flat_map(Overrides::file_paths));
             let provenance = tier.clone().disclose(&conn, &anchor.language, Some(&anchor.file_path), touched);
+            let [tier_cause, tier_stale, tier_empty] =
+                provenance::hint_sentences(provenance.as_ref(), counted.total == 0, hints, send);
             let hint = session_hints::join([
                 hint,
-                hints.offer(send, provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
+                tier_cause,
+                tier_stale,
+                tier_empty,
                 hints.offer(send, overrides.is_some(), HintKey::Overrides, session_hints::OVERRIDES),
             ]);
             let disclosures = CallerDisclosures {
@@ -686,6 +694,8 @@ impl CalleeParts<'_> {
             Some(&self.anchor.file_path),
             touched,
         );
+        let [tier_cause, tier_stale, tier_empty] =
+            provenance::hint_sentences(provenance.as_ref(), page.results.is_empty(), self.hints, send);
         let once = |trigger, key, sentence| self.hints.offer(send, trigger, key, sentence);
         let hint = session_hints::join([
             self.anchor_hint,
@@ -695,7 +705,9 @@ impl CalleeParts<'_> {
                 HintKey::UnresolvedRow,
                 session_hints::UNRESOLVED_ROW,
             ),
-            once(provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
+            tier_cause,
+            tier_stale,
+            tier_empty,
         ]);
 
         CalleePage {
@@ -750,10 +762,9 @@ pub(crate) fn handle_callees(
             let excluded = excluded.as_ref().map(|excluded| excluded.naming_only_new(&named));
             let touched = named.iter().copied().chain(excluded_paths(&excluded));
             let provenance = tier.clone().disclose(&conn, &anchor.language, Some(&anchor.file_path), touched);
-            let hint = session_hints::join([
-                hint,
-                hints.offer(send, provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
-            ]);
+            let [tier_cause, tier_stale, tier_empty] =
+                provenance::hint_sentences(provenance.as_ref(), counted.total == 0, hints, send);
+            let hint = session_hints::join([hint, tier_cause, tier_stale, tier_empty]);
             (
                 hint,
                 CalleeDisclosures {
@@ -898,7 +909,7 @@ mod tests {
         assert_eq!(body["hasMore"], false, "and still looks complete: {body}");
         assert_eq!(
             body["provenance"],
-            serde_json::json!({ "language": "rust", "semanticTier": "absent" }),
+            serde_json::json!({ "language": "rust", "semanticTier": "absent", "reason": "running" }),
             "the page must disclose which plugin answered and that its semantic tier did not: {body}"
         );
     }
@@ -951,7 +962,7 @@ mod tests {
 
         assert_eq!(
             json_body(&result)["provenance"],
-            serde_json::json!({ "language": "rust", "semanticTier": "absent" })
+            serde_json::json!({ "language": "rust", "semanticTier": "absent", "reason": "running" })
         );
     }
 

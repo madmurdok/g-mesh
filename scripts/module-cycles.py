@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Module-level dependency cycles of the core crate (top-level modules under core/src).
 
+The modules `core/src/lib.rs` re-exports from the crates split out of core (`FACADE_CRATES`:
+g-mesh-base, g-mesh-index) are modules of the same graph, read from those crates' sources; there
+a `g_mesh_base::X` or `g_mesh_index::X` path is an edge like `crate::X`.
+
 An edge A -> B means code in top-level module A refers to `crate::B` (A != B), either in a
 `use crate::...` statement (groups `use crate::{a::x, b}` give one edge per first-level target)
 or as an inline `crate::B::...` path. Comments and string literals are ignored. By default test
@@ -146,7 +150,8 @@ USE_STMT = re.compile(r"\buse\s+([^;]*);", re.S)
 
 
 def targets_of_use(body):
-    """First-level `crate::X` targets of one `use` tree body (text between `use` and `;`)."""
+    """First-level `crate::X` and `<facade crate>::X` targets of one `use` tree body (text between
+    `use` and `;`)."""
     body = re.sub(r"\s+", "", body)
     out = []
 
@@ -167,12 +172,66 @@ def targets_of_use(body):
                 walk(p, False)
         elif tree.startswith("crate::"):
             walk(tree[len("crate::"):], True)
+        else:
+            for krate in FACADE_CRATES:
+                if tree.startswith(krate + "::"):
+                    walk(tree[len(krate) + 2:], True)
+                    break
 
     walk(body.lstrip(":"), False)
     return out
 
 
-INLINE = re.compile(r"(?<![A-Za-z0-9_:])crate::([A-Za-z_][A-Za-z0-9_]*)")
+_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+
+# The crates split out of core, by the name core's code spells them with, and their sources.
+# `core/src/lib.rs` re-exports their modules, so core names them `crate::X`; their own code names
+# each other's modules `<crate>::X` and its own `crate::X`. Module names are unique across them.
+FACADE_CRATES = {
+    "g_mesh_base": os.path.join(_SCRIPTS, "..", "core-base", "src"),
+    "g_mesh_index": os.path.join(_SCRIPTS, "..", "core-index", "src"),
+}
+
+INLINE = re.compile(
+    r"(?<![A-Za-z0-9_:])(?:crate|" + "|".join(FACADE_CRATES) + r")::([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+FACADE = re.compile(
+    r"\bpub\s+use\s+(" + "|".join(FACADE_CRATES) + r")::(\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)\s*;"
+)
+
+
+def top_modules(src_root):
+    """Top-level modules of a crate's `src` directory."""
+    out = set()
+    for name in os.listdir(src_root):
+        p = os.path.join(src_root, name)
+        if os.path.isdir(p):
+            out.add(name)
+        elif name.endswith(".rs") and name not in ("lib.rs", "main.rs"):
+            out.add(name[:-3])
+    return out
+
+
+def facade_modules(src_root):
+    """Module -> source directory of its crate, for every module of a FACADE_CRATES crate that
+    `src_root/lib.rs` re-exports (`pub use g_mesh_base::...`). Code under `src_root` reaches them
+    as `crate::X`, so they are modules of the graph like local ones, and their files are scanned
+    from their own crate's sources. Re-exported macros are not modules and are left out."""
+    lib = os.path.join(src_root, "lib.rs")
+    if not os.path.isfile(lib):
+        return {}
+    with open(lib, encoding="utf-8") as fh:
+        src = strip_comments_and_strings(fh.read())
+    out = {}
+    for m in FACADE.finditer(src):
+        krate_src = os.path.normpath(FACADE_CRATES[m.group(1)])
+        names = {p.strip() for p in m.group(2).strip("{}").split(",") if p.strip()}
+        if os.path.isdir(krate_src):
+            names &= top_modules(krate_src)
+        for name in names:
+            out[name] = krate_src
+    return out
 
 
 def is_test_file(rel):
@@ -184,14 +243,18 @@ def is_test_file(rel):
 
 
 def collect(src_root, include_tests, use_only):
-    modules = set()
-    for name in os.listdir(src_root):
-        p = os.path.join(src_root, name)
-        if os.path.isdir(p):
-            modules.add(name)
-        elif name.endswith(".rs") and name not in ("lib.rs", "main.rs"):
-            modules.add(name[:-3])
+    facade = facade_modules(src_root)
+    modules = top_modules(src_root) | set(facade)
     edges = defaultdict(lambda: [0, 0])  # (a, b) -> [use sites, inline sites]
+    roots = [src_root] + sorted(set(facade.values()))
+    for root in roots:
+        # a facade crate contributes only its re-exported modules; src_root all of its own
+        owned = modules if root == src_root else {m for m, r in facade.items() if r == root}
+        _collect_under(root, owned, modules, edges, include_tests, use_only)
+    return sorted(modules), dict(edges)
+
+
+def _collect_under(src_root, owned, modules, edges, include_tests, use_only):
     for dirpath, _, files in os.walk(src_root):
         for f in sorted(files):
             if not f.endswith(".rs"):
@@ -201,7 +264,7 @@ def collect(src_root, include_tests, use_only):
             top = rel.split(os.sep)[0]
             if top.endswith(".rs"):
                 top = top[:-3]
-            if top not in modules:
+            if top not in owned:
                 continue
             if not include_tests and is_test_file(rel):
                 continue
@@ -223,7 +286,6 @@ def collect(src_root, include_tests, use_only):
                 t = m.group(1)
                 if t in modules and t != top:
                     edges[(top, t)][1] += 1
-    return sorted(modules), dict(edges)
 
 
 # Target crates of docs/design/GM-718-core-crate-decomposition.md section 2, lowest first. An edge
@@ -335,7 +397,17 @@ MACRO_EXPORT = re.compile(r"#\[macro_export\]\s*macro_rules!\s*([A-Za-z_][A-Za-z
 
 def exported_macros(src_root):
     """`#[macro_export]` macro name -> module path of the file defining it (such a macro is named
-    `crate::name` but belongs to that module's crate)."""
+    `crate::name` but belongs to that module's crate). Macros of the FACADE_CRATES are included,
+    since core names them `crate::name` through its `lib.rs` re-export; one defined under
+    `src_root` wins over a same-named one there."""
+    out = {}
+    for root in [*FACADE_CRATES.values(), src_root]:
+        if os.path.isdir(root):
+            out.update(_exported_macros_under(root))
+    return out
+
+
+def _exported_macros_under(src_root):
     out = {}
     for dirpath, _, files in os.walk(src_root):
         for f in files:
@@ -508,7 +580,11 @@ def main():
     failed = False
     for spec in args.absent:
         a, b = parse_edge(spec)
-        if (a, b) in edges:
+        unknown = [m for m in (a, b) if m not in modules]
+        if unknown:
+            print(f"FAIL: edge {a}->{b} names no known module: {', '.join(unknown)}")
+            failed = True
+        elif (a, b) in edges:
             u, i = edges[(a, b)]
             print(f"FAIL: edge {a}->{b} present ({u} use / {i} inline sites)")
             failed = True

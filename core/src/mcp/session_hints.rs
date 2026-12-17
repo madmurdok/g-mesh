@@ -17,6 +17,8 @@ pub(crate) enum HintKey {
     SearchHits,
     UnresolvedRow,
     SemanticTier,
+    SemanticTierUnavailable,
+    StaleFiles,
     Overrides,
 }
 
@@ -85,6 +87,25 @@ pub(crate) const UNRESOLVED_ROW: &str =
 pub(crate) const PROVENANCE: &str =
     "`provenance`: this language's semantic pass has not finished, so method calls through a variable \
      receiver may be missing; in `staleFiles`, edges may point at old targets. Ask again later or grep.";
+
+/// The `provenance` sentence when its `reason` is a recorded failure: the
+/// tier will not arrive by waiting. Its own key, so that seeing
+/// [`PROVENANCE`] does not suppress it.
+pub(crate) const PROVENANCE_UNAVAILABLE: &str =
+    "`provenance.reason`: this language's semantic tier is not available, so method calls through a \
+     variable receiver have no edges until that is fixed. Do not wait; grep for `.name(`.";
+
+/// Explains `staleFiles` on a block whose `reason` is a recorded failure,
+/// which [`PROVENANCE_UNAVAILABLE`] does not.
+pub(crate) const PROVENANCE_STALE: &str =
+    "`staleFiles`: a reindex changed these files and no semantic pass has re-checked them since, so \
+     their edges may point at old targets.";
+
+/// Sent on every empty page that carries `provenance`, never once per
+/// session: an empty page is where a missing edge reads as "none".
+pub(crate) const PROVENANCE_EMPTY: &str =
+    "Empty here does not mean none: with `provenance` set, edges only the semantic tier finds (method \
+     calls through a variable receiver) are missing.";
 
 /// Explains `mcp::overrides`' field, which replaces the instructions'
 /// sentence on override caller and reference pages (ADR 0022, statement 9).
@@ -246,6 +267,9 @@ mod tests {
             ALL_UNRESOLVED,
             UNRESOLVED_ROW,
             PROVENANCE,
+            PROVENANCE_UNAVAILABLE,
+            PROVENANCE_STALE,
+            PROVENANCE_EMPTY,
             AMBIGUOUS,
             AMBIGUOUS_SOURCED,
             AMBIGUOUS_PARTLY_SOURCED,

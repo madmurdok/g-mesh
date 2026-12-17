@@ -1,31 +1,18 @@
-pub mod cli;
-pub mod config;
-pub mod control;
-pub mod daemon;
-pub mod embedding;
-pub mod fsutil;
-pub mod gc;
-pub mod graph;
-pub mod index_health;
-pub mod indexing_status;
-pub mod ingest;
-pub mod ipc;
-pub mod knobs;
-pub mod languages;
-pub mod link;
-pub mod log;
-pub mod mcp;
-pub mod model;
-pub mod paths;
-pub mod plugin_manifest;
-pub mod process;
-pub mod project_detect;
-pub mod project_walk;
-pub mod protocol;
-pub mod shim;
-pub mod storage;
-/// A fake, protocol-speaking plugin for unit tests that need two languages.
+pub use g_mesh_base::{
+    config, control, fsutil, indexing_status, ipc, knobs, log, paths, process, project_walk, protocol,
+};
+pub use g_mesh_base::{log_line, log_role, log_timing};
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
-pub mod test_plugin;
+pub use g_mesh_index::test_plugin;
+pub use g_mesh_index::{
+    gc, graph, index_health, languages, link, model, plugin_manifest, project_detect, storage,
+};
+
+pub mod cli;
+pub mod daemon;
+pub mod embedding;
+pub mod ingest;
+pub mod mcp;
+pub mod shim;
 pub mod watcher;

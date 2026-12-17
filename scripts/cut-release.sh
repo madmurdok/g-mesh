@@ -250,6 +250,8 @@ EOF
 # fail-closed shape `SUPPORTED_TARGETS` in build-targets.sh already uses for
 # release targets.
 OTHER_WORKSPACE_MANIFESTS=(
+	"core-base/Cargo.toml"
+	"core-index/Cargo.toml"
 	"wire/Cargo.toml"
 	"walk/Cargo.toml"
 	"manifest/Cargo.toml"

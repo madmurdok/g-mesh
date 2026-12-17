@@ -24,6 +24,8 @@
 # - A change to anything every crate builds on (wire, the manifest schema,
 #   the SDK, cargo and nextest config, CI and this selection machinery)
 #   selects `full`.
+# - A change under `core-base/` selects every core section, in both modes:
+#   its lib tests run in `core-rest`, and every core module builds on it.
 # - A change under `core/` selects every core section; one under
 #   `core/tests/log_line/` (which the SDK's tests include) adds `sdk`. With
 #   `--narrow` only: `core/src/cli/` or `core/src/mcp/` selects that module's
@@ -32,6 +34,10 @@
 #   `core/tests/scripts/` selects `core-it` and `core-scripts`; any other
 #   `core/src/` path outside SCRIPTS_CLOSURE selects every core section but
 #   `core-scripts`.
+# - `core-index/` (the data-layer modules split out of core) is selected as
+#   `core/src/` is: every core section, and with `--narrow` a `core-index/src/`
+#   path outside SCRIPTS_CLOSURE selects every core section but
+#   `core-scripts`. Its lib tests run in `core-graph` and `core-rest`.
 # - SCRIPTS_CLOSURE holds every core source file the `g-mesh::scripts` tests
 #   reach (they use only `plugin_manifest::read_manifest` and
 #   `languages::CATALOGUE`); a new core use in core/tests/scripts extends it.
@@ -172,18 +178,20 @@ classify() {
 	scripts/test-local.sh | scripts/test-heavy-report.py) full=1 ;;
 	.gitattributes) full=1 ;;
 	core/tests/log_line/*) add sdk "${CORE[@]}" ;;
+	core-base/*) add "${CORE[@]}" ;;
 	# Leaf modules, local runs only: their lib tests and the integration tests,
 	# not the rest of the lib (docs/adr/0031-local-test-runs.md).
 	core/src/cli/*) if [ -n "$narrow" ]; then add core-cli core-rest core-it; else add "${CORE[@]}"; fi ;;
 	core/src/mcp/*) if [ -n "$narrow" ]; then add core-mcp core-it; else add "${CORE[@]}"; fi ;;
 	# SCRIPTS_CLOSURE
-	core/src/lib.rs | core/src/log.rs | core/src/languages.rs | core/src/languages/* | \
-		core/src/plugin_manifest.rs | core/src/plugin_manifest/* | core/src/project_walk.rs | \
-		core/src/storage/language_outcome.rs | \
-		core/src/link/symbol_links.rs | core/src/link/symbol_links/* | core/src/protocol/*)
+	core/src/lib.rs | core-index/src/lib.rs | core/src/log.rs | core-index/src/languages.rs | core-index/src/languages/* | \
+		core-index/src/plugin_manifest.rs | core-index/src/plugin_manifest/* | core/src/project_walk.rs | \
+		core-index/src/storage/language_outcome.rs | \
+		core-index/src/link/symbol_links.rs | core-index/src/link/symbol_links/* | core/src/protocol/*)
 		add "${CORE[@]}"
 		;;
-	core/src/*) if [ -n "$narrow" ]; then add core-it "${CORE_LIB[@]}"; else add "${CORE[@]}"; fi ;;
+	core/src/* | core-index/src/*) if [ -n "$narrow" ]; then add core-it "${CORE_LIB[@]}"; else add "${CORE[@]}"; fi ;;
+	core-index/*) add "${CORE[@]}" ;;
 	core/tests/it/*) if [ -n "$narrow" ]; then add core-it; else add "${CORE[@]}"; fi ;;
 	core/tests/scripts/*) if [ -n "$narrow" ]; then add core-it core-scripts; else add "${CORE[@]}"; fi ;;
 	core/*) add "${CORE[@]}" ;;
