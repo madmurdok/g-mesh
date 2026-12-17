@@ -251,6 +251,7 @@ EOF
 # release targets.
 OTHER_WORKSPACE_MANIFESTS=(
 	"core-base/Cargo.toml"
+	"core-index/Cargo.toml"
 	"wire/Cargo.toml"
 	"walk/Cargo.toml"
 	"manifest/Cargo.toml"

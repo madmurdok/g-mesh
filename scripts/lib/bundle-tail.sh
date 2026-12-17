@@ -12,7 +12,7 @@
 # the line <marker> replaced by `command = "./<exe name>"`, so the one place
 # [plugin.languages]/[plugin.capabilities]/[plugin.workspace] are declared
 # stays the single copy. The directory name must equal the manifest's
-# `language` (core/src/plugin_manifest.rs enforces it).
+# `language` (core-index/src/plugin_manifest.rs enforces it).
 #
 # The smoke test needs a binary this host can execute (see runnable.sh); the
 # architecture is asserted first so Rosetta cannot run a mislabelled binary.

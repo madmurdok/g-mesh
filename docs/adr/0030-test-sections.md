@@ -43,7 +43,9 @@ section has one CI step.
   `mcp`, `daemon`, `cli` and `graph`, so a new top-level module needs no edit.
   Small modules share it rather than each adding a near-empty step. It also
   holds every test of `g-mesh-base` (`core-base/`), the foundation modules
-  split out of core.
+  split out of core. The lib tests of `g-mesh-index` (`core-index/`, the
+  data-layer modules split out of core) are selected as core's own: its
+  `graph` and `link` tests in `core-graph`, the rest in `core-rest`.
 - **A partition check.** `test-sections.sh check` lists the suite once and
   each section once (ignored tests included) and
   `scripts/test-sections-check.py` fails on a test in no section, in two
