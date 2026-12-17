@@ -309,22 +309,31 @@ fn wire_len(text: &str) -> usize {
 /// The `hint` sentences a page carrying `provenance` adds, in order: the
 /// sentence for its cause once per session ([`session_hints::PROVENANCE`]
 /// while running or pending, [`session_hints::PROVENANCE_UNAVAILABLE`] for a
-/// recorded failure, each under its own key), then on an `empty` page
+/// recorded failure, each under its own key); for a recorded failure with
+/// `staleFiles`, [`session_hints::PROVENANCE_STALE`] once per session (the
+/// running sentence already explains `staleFiles`); then on an `empty` page
 /// [`session_hints::PROVENANCE_EMPTY`] on every call. `send` spends the
-/// once-per-session sentence; without it it is only peeked.
+/// once-per-session sentences; without it they are only peeked.
 pub(super) fn hint_sentences(
     provenance: Option<&Provenance>,
     empty: bool,
     hints: &SessionHints,
     send: bool,
-) -> [Option<&'static str>; 2] {
-    let Some(provenance) = provenance else { return [None, None] };
-    let cause = if provenance.is_unavailable() {
+) -> [Option<&'static str>; 3] {
+    let Some(provenance) = provenance else { return [None, None, None] };
+    let unavailable = provenance.is_unavailable();
+    let cause = if unavailable {
         hints.offer(send, true, HintKey::SemanticTierUnavailable, session_hints::PROVENANCE_UNAVAILABLE)
     } else {
         hints.offer(send, true, HintKey::SemanticTier, session_hints::PROVENANCE)
     };
-    [cause, empty.then_some(session_hints::PROVENANCE_EMPTY)]
+    let stale = hints.offer(
+        send,
+        unavailable && !provenance.stale_files.is_empty(),
+        HintKey::StaleFiles,
+        session_hints::PROVENANCE_STALE,
+    );
+    [cause, stale, empty.then_some(session_hints::PROVENANCE_EMPTY)]
 }
 
 /// What a language's semantic tier contributed to one response.
@@ -420,22 +429,34 @@ pub(super) fn resolve(
 }
 
 impl Resolved {
-    /// Bytes the response's page must hold back for this block: a pending
-    /// block's `pendingFiles` or an absent block's `staleFiles`, both capped
-    /// at [`PENDING_FILES_MAX_BYTES`], and an absent block's `reason`. Either
-    /// block may bring [`hint_sentences`] into the page's `hint` (ADR 0022),
-    /// so the longer cause sentence, the empty-page sentence, the key and the
-    /// joining spaces are held back too.
-    pub(super) fn page_reserve(&self) -> usize {
-        let cause = wire_len(session_hints::PROVENANCE).max(wire_len(session_hints::PROVENANCE_UNAVAILABLE));
-        let hint = cause + wire_len(session_hints::PROVENANCE_EMPTY) + r#","hint":"#.len() + 2;
-        let reason = |reason: &str| wire_len(reason) + r#","reason":"#.len();
+    /// Bytes the response's page must hold back for this block in
+    /// `language`: the block itself (`,"provenance":` and its object with
+    /// every field but the file list, the omitted count at its widest), its
+    /// file list's key, and the list, capped at [`PENDING_FILES_MAX_BYTES`].
+    /// Either block may bring [`hint_sentences`] into the page's `hint` (ADR
+    /// 0022), so the longest set of them, the key and the joining spaces are
+    /// held back too.
+    pub(super) fn page_reserve(&self, language: &str) -> usize {
+        let mut shell = Provenance::absent(language);
         match self {
-            Resolved::Pending { .. } => PENDING_FILES_MAX_BYTES + hint,
-            Resolved::Absent => PENDING_FILES_MAX_BYTES + hint + reason(RUNNING_REASON),
-            Resolved::Failed { reason: failure } => PENDING_FILES_MAX_BYTES + hint + reason(failure),
-            Resolved::Silent => 0,
+            Resolved::Silent => return 0,
+            Resolved::Absent => shell.reason = Some(RUNNING_REASON.to_string()),
+            Resolved::Failed { reason } => shell.reason = Some(reason.clone()),
+            Resolved::Pending { since } => {
+                shell.semantic_tier = SemanticTier::Pending;
+                shell.since = Some(since.clone());
+            }
         }
+        shell.pending_files_omitted = Some(usize::MAX);
+        shell.stale_files_omitted = Some(usize::MAX);
+        let block = r#","provenance":"#.len()
+            + serde_json::to_string(&shell).map_or(0, |json| json.len())
+            + r#","pendingFiles":"#.len();
+        let unavailable =
+            wire_len(session_hints::PROVENANCE_UNAVAILABLE) + wire_len(session_hints::PROVENANCE_STALE);
+        let cause = wire_len(session_hints::PROVENANCE).max(unavailable);
+        let hint = cause + wire_len(session_hints::PROVENANCE_EMPTY) + r#","hint":"#.len() + 2;
+        PENDING_FILES_MAX_BYTES + block + hint
     }
 
     /// The `provenance` block for a response in `language` naming `touched`
@@ -771,14 +792,14 @@ mod tests {
         );
     }
 
-    /// An `absent` block may carry a file list, so the page holds back at
-    /// least as much for it as for a `pending` one.
+    /// An `absent` block may carry a file list, so the page holds back room
+    /// for it as for a `pending` one.
     #[test]
     fn an_absent_block_reserves_room_for_its_stale_files() {
         let pending = Resolved::Pending { since: "2026-09-26T10:14:03Z".to_string() };
 
-        assert!(Resolved::Absent.page_reserve() >= PENDING_FILES_MAX_BYTES);
-        assert!(Resolved::Absent.page_reserve() >= pending.page_reserve());
+        assert!(Resolved::Absent.page_reserve("rust") >= PENDING_FILES_MAX_BYTES);
+        assert!(pending.page_reserve("rust") >= PENDING_FILES_MAX_BYTES);
     }
 
     /// The wire spelling, pinned here rather than only in the conformance

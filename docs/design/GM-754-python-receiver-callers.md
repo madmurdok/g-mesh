@@ -189,6 +189,17 @@ for that cause.
   no longer carry the once-per-session hint; the cost is 19 bytes per
   degraded answer. A failed cause is told from running by `reason` not being
   `"running"`.
+- **A reindex swap clears `semanticPassError`** (`storage::language_swap`,
+  with `semanticPassAt`). The pass the swap makes owed has not failed yet, so
+  the language reads `pending` (with `since` and `pendingFiles`) until that
+  pass completes or fails. A failed pass records its error again
+  (`record_language_semantic_pass_failure`), which also deletes the
+  `semantic_pending` row and keeps the pending files as `staleFiles`, so it
+  then reads as failed. `resolve` keeps the order error -> pending; after the
+  swap clears the error, the two can no longer meet for one language.
+- A failed block with `staleFiles` also carries, once per session under its
+  own key, the sentence explaining `staleFiles`, which the unavailable hint
+  does not.
 - Optionally (cheap, same data): the MCP `instructions` cold-start text names a
   language whose semantic engine failed to start, once per session.
 
@@ -224,7 +235,9 @@ Change:
   - `resolve` 320-336: after "not done", read the language's
     `semanticPassError` (one `SELECT` on `language_state`); error that is not
     `NOT_RUN_REASON` -> failed; else `semantic_pending` row -> pending; else
-    running/absent as decided.
+    running/absent as decided. The order is safe because the reindex swap
+    (`core/src/storage/language_swap.rs`, the `language_state` upsert) clears
+    `semanticPassError` when it writes the `semantic_pending` row.
   - `page_reserve` 344-350 and `disclose` 357-400: reserve and emit the reason.
   - module doc (top, ~lines 1-175): the "`absent` does not say why" paragraph
     becomes false; rewrite it.

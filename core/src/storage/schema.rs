@@ -498,8 +498,9 @@ CREATE INDEX IF NOT EXISTS idx_untyped_calls_nodeId ON untyped_calls(nodeId);
 -- thrown away at the one site that has it for free.
 --
 -- `semanticPassError` is why this language's most recent whole-project
--- semantic pass failed, NULL when it has not failed since its last success:
--- a completed pass clears it, a failed one overwrites it.
+-- semantic pass failed, NULL when it has not failed since its last success
+-- or reindex swap: a completed pass and a swap clear it, a failed pass
+-- overwrites it.
 CREATE TABLE IF NOT EXISTS language_state (
     language          TEXT PRIMARY KEY,
     bulkIndexedAt     TEXT,

@@ -266,7 +266,7 @@ impl ReferenceParts<'_> {
             touched,
         );
         let has_file_row = page.results.iter().any(|row| row.kind == pagination::FILE_KIND);
-        let [tier_cause, tier_empty] =
+        let [tier_cause, tier_stale, tier_empty] =
             provenance::hint_sentences(provenance.as_ref(), page.results.is_empty(), self.hints, send);
         let once = |trigger, key, sentence| self.hints.offer(send, trigger, key, sentence);
         let hint = session_hints::join([
@@ -280,6 +280,7 @@ impl ReferenceParts<'_> {
                 session_hints::UNRESOLVED_ROW,
             ),
             tier_cause,
+            tier_stale,
             tier_empty,
             once(self.overrides.is_some(), HintKey::Overrides, session_hints::OVERRIDES),
         ]);
@@ -358,11 +359,12 @@ pub(crate) fn handle(
                 .chain(untyped.iter().flat_map(UntypedReceiverCalls::file_paths))
                 .chain(overrides.iter().flat_map(Overrides::file_paths));
             let provenance = tier.clone().disclose(&conn, &anchor.language, Some(&anchor.file_path), touched);
-            let [tier_cause, tier_empty] =
+            let [tier_cause, tier_stale, tier_empty] =
                 provenance::hint_sentences(provenance.as_ref(), counted.total == 0, hints, send);
             let hint = session_hints::join([
                 hint,
                 tier_cause,
+                tier_stale,
                 tier_empty,
                 hints.offer(send, overrides.is_some(), HintKey::Overrides, session_hints::OVERRIDES),
             ]);

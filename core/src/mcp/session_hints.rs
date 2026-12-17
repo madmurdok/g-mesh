@@ -18,6 +18,7 @@ pub(crate) enum HintKey {
     UnresolvedRow,
     SemanticTier,
     SemanticTierUnavailable,
+    StaleFiles,
     Overrides,
 }
 
@@ -93,6 +94,12 @@ pub(crate) const PROVENANCE: &str =
 pub(crate) const PROVENANCE_UNAVAILABLE: &str =
     "`provenance.reason`: this language's semantic tier is not available, so method calls through a \
      variable receiver have no edges until that is fixed. Do not wait; grep for `.name(`.";
+
+/// Explains `staleFiles` on a block whose `reason` is a recorded failure,
+/// which [`PROVENANCE_UNAVAILABLE`] does not.
+pub(crate) const PROVENANCE_STALE: &str =
+    "`staleFiles`: a reindex changed these files and no semantic pass has re-checked them since, so \
+     their edges may point at old targets.";
 
 /// Sent on every empty page that carries `provenance`, never once per
 /// session: an empty page is where a missing edge reads as "none".
@@ -261,6 +268,7 @@ mod tests {
             UNRESOLVED_ROW,
             PROVENANCE,
             PROVENANCE_UNAVAILABLE,
+            PROVENANCE_STALE,
             PROVENANCE_EMPTY,
             AMBIGUOUS,
             AMBIGUOUS_SOURCED,

@@ -205,7 +205,7 @@ fn handle(
     let disclosures = |page: &pagination::Page<ImplementationSite>, send: bool| {
         let touched = page.results.iter().map(|row| row.file_path.as_str());
         let provenance = tier.clone().disclose(&conn, &anchor.language, Some(&anchor.file_path), touched);
-        let [tier_cause, tier_empty] =
+        let [tier_cause, tier_stale, tier_empty] =
             provenance::hint_sentences(provenance.as_ref(), page.results.is_empty(), hints, send);
         let hint = session_hints::join([
             hint,
@@ -217,6 +217,7 @@ fn handle(
                 session_hints::UNRESOLVED_ROW,
             ),
             tier_cause,
+            tier_stale,
             tier_empty,
         ]);
         (hint, provenance)
@@ -493,13 +494,14 @@ fn from_root(
     let result = traversal::traverse(conn, options)
         .map_err(|e| internal_error("failed to walk the implementation hierarchy", e))?;
     let tier = provenance::resolve(conn, capabilities, &anchor_node.language);
-    let framing = WalkFraming { anchor: Some(anchor_info), hint, reserve: tier.page_reserve() };
+    let framing =
+        WalkFraming { anchor: Some(anchor_info), hint, reserve: tier.page_reserve(&anchor_node.language) };
     let mut walk = bound_walk(result, max_depth, max_fanout, framing, Vec::new(), Vec::new());
     let touched = walk.results.iter().map(|row| row.file_path.as_str());
     walk.provenance = tier.disclose(conn, &anchor_node.language, Some(&anchor_node.file_path), touched);
-    let [tier_cause, tier_empty] =
+    let [tier_cause, tier_stale, tier_empty] =
         provenance::hint_sentences(walk.provenance.as_ref(), walk.results.is_empty(), hints, true);
-    walk.hint = session_hints::append(session_hints::append(walk.hint, tier_cause), tier_empty);
+    walk.hint = [tier_cause, tier_stale, tier_empty].into_iter().fold(walk.hint, session_hints::append);
     Ok(walk)
 }
 
@@ -543,7 +545,7 @@ fn continued(
             | provenance::Resolved::Absent
             | provenance::Resolved::Failed { .. } => None,
         });
-    let reserve = pending.as_ref().map_or(0, |(_, tier)| tier.page_reserve());
+    let reserve = pending.as_ref().map_or(0, |(language, tier)| tier.page_reserve(language));
     let framing = WalkFraming { anchor: None, hint: None, reserve };
     let mut walk = bound_walk(result, max_depth, max_fanout, framing, prior_visited, prior_walked);
     if let Some((language, tier)) = pending {
@@ -552,9 +554,9 @@ fn continued(
             .disclose(conn, &language, None, touched)
             .filter(|block| block.semantic_tier == provenance::SemanticTier::Pending);
     }
-    let [tier_cause, tier_empty] =
+    let [tier_cause, tier_stale, tier_empty] =
         provenance::hint_sentences(walk.provenance.as_ref(), walk.results.is_empty(), hints, true);
-    walk.hint = session_hints::append(session_hints::append(walk.hint, tier_cause), tier_empty);
+    walk.hint = [tier_cause, tier_stale, tier_empty].into_iter().fold(walk.hint, session_hints::append);
     Ok(walk)
 }
 
