@@ -24,6 +24,8 @@
 # - A change to anything every crate builds on (wire, the manifest schema,
 #   the SDK, cargo and nextest config, CI and this selection machinery)
 #   selects `full`.
+# - A change under `core-base/` selects every core section, in both modes:
+#   its lib tests run in `core-rest`, and every core module builds on it.
 # - A change under `core/` selects every core section; one under
 #   `core/tests/log_line/` (which the SDK's tests include) adds `sdk`. With
 #   `--narrow` only: `core/src/cli/` or `core/src/mcp/` selects that module's
@@ -172,6 +174,7 @@ classify() {
 	scripts/test-local.sh | scripts/test-heavy-report.py) full=1 ;;
 	.gitattributes) full=1 ;;
 	core/tests/log_line/*) add sdk "${CORE[@]}" ;;
+	core-base/*) add "${CORE[@]}" ;;
 	# Leaf modules, local runs only: their lib tests and the integration tests,
 	# not the rest of the lib (docs/adr/0031-local-test-runs.md).
 	core/src/cli/*) if [ -n "$narrow" ]; then add core-cli core-rest core-it; else add "${CORE[@]}"; fi ;;

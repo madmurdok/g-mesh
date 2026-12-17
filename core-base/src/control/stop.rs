@@ -59,7 +59,7 @@ use crate::process;
 /// harder attempt - generous, because overshooting costs a moment on a command
 /// a person is watching, while undershooting escalates against a process that
 /// was shutting down cleanly all along.
-pub(crate) const TERMINATION_TIMEOUT: Duration = Duration::from_secs(5);
+pub const TERMINATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the plugin is given to notice its core is gone and exit by
 /// itself, before it is signalled like anything else.
 const PLUGIN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,7 +78,7 @@ pub enum Stopped {
 }
 
 impl Stopped {
-    pub(crate) fn pid(self) -> u32 {
+    pub fn pid(self) -> u32 {
         match self {
             Stopped::Terminated { pid } | Stopped::Killed { pid } | Stopped::ExitedWithCore { pid } => pid,
         }
@@ -216,7 +216,7 @@ fn terminate(pid: u32, grace: Duration) -> Result<Stopped> {
 /// and must escalate the same way rather than grow a second implementation of
 /// it - the same argument `shim::retire_outdated_daemon` already makes for
 /// reusing [`stop`] itself.
-pub(crate) fn terminate_daemon(pid: u32, grace: Duration) -> Result<Stopped> {
+pub fn terminate_daemon(pid: u32, grace: Duration) -> Result<Stopped> {
     let Some(pgid) = process::own_group_of(pid) else {
         return terminate(pid, grace);
     };

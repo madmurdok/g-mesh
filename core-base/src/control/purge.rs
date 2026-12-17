@@ -31,7 +31,7 @@ use crate::paths::state_dir::{read_pid_file_result, OnUnreadable, StateDir, DEVI
 /// id, and being asked to name them is a smaller cost than a delete nobody
 /// asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RootState {
+pub enum RootState {
     /// The project is still on disk.
     Live,
     /// The project directory is gone (`NotFound`), but the directory that
@@ -51,7 +51,7 @@ pub(crate) enum RootState {
 
 /// Judges a recorded root against the disk; see [`RootState`] for the rules.
 /// `device` is the recorded `project.dev` ([`crate::paths::state_dir::read_root_device`]).
-pub(crate) fn root_state(root: Option<&Path>, device: Option<u64>) -> RootState {
+pub fn root_state(root: Option<&Path>, device: Option<u64>) -> RootState {
     let Some(root) = root else {
         return RootState::Legacy;
     };
@@ -83,7 +83,7 @@ pub(crate) fn root_state(root: Option<&Path>, device: Option<u64>) -> RootState 
 
 /// What [`purge_orphaned_state_dir`] decided for one state directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Purge {
+pub enum Purge {
     /// The directory was orphaned, idle and unlocked, and is gone.
     Deleted,
     /// The directory was left alone, for the reason given.
@@ -93,7 +93,7 @@ pub(crate) enum Purge {
 /// How [`purge_orphaned_state_dir`] treats a lock someone else holds: the
 /// project's bootstrap lock, or the daemon's singleton lock it probes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LockWait {
+pub enum LockWait {
     /// Try once and keep the directory if either lock is busy. The shim's
     /// startup sweep uses this, so it never stalls a shim's start.
     Try,
@@ -135,7 +135,7 @@ const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(15);
 /// (`daemon::lifecycle::purge_state_dir`, GM-524 D1) and the shim's startup
 /// sweep ([`sweep_orphaned`]), so the two can never disagree with
 /// `clean orphaned` on what is safe to delete.
-pub(crate) fn purge_orphaned_state_dir(state_dir: &Path, wait: LockWait) -> Result<Purge> {
+pub fn purge_orphaned_state_dir(state_dir: &Path, wait: LockWait) -> Result<Purge> {
     const RUNNING: &str = "a daemon or plugin is still running for it";
     let deadline = match wait {
         LockWait::Try => None,
@@ -264,7 +264,7 @@ fn delete_root_record_last(state_dir: &Path) -> Result<()> {
 /// only one of them is reversible - so "I could not tell" belongs with the
 /// safe one. Collapsing the error into `None` put it with the other (GM-247).
 #[allow(clippy::disallowed_macros)]
-pub(crate) fn daemon_is_running(state_dir: &Path) -> bool {
+pub fn daemon_is_running(state_dir: &Path) -> bool {
     let sd = StateDir::at(state_dir);
     let mut pid_files = vec![sd.pid_file()];
     pid_files.extend(sd.plugin_pid_files().into_iter().map(|(_, path)| path));
@@ -282,7 +282,7 @@ pub(crate) fn daemon_is_running(state_dir: &Path) -> bool {
     })
 }
 
-pub(crate) fn delete(path: &Path) -> Result<()> {
+pub fn delete(path: &Path) -> Result<()> {
     fs::remove_dir_all(path).with_context(|| format!("failed to delete {}", path.display()))
 }
 

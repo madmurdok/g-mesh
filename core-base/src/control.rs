@@ -7,5 +7,6 @@ pub mod purge;
 pub mod stop;
 pub mod sweep;
 
-#[cfg(test)]
-pub(crate) mod fixture_tests;
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub mod fixture_tests;

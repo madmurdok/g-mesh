@@ -20,7 +20,7 @@ use g_mesh_wire::native_kind::{PENDING_SYMBOL_NATIVE_KIND, REEXPORT_NATIVE_KIND}
 /// `external_module` is exempt rather than required to carry a `target`).
 /// Every one of these requires a `target` - see the `placeholder nativeKind
 /// requires a target` shape check below.
-pub(crate) const PLACEHOLDER_NATIVE_KINDS: [&str; 3] =
+pub const PLACEHOLDER_NATIVE_KINDS: [&str; 3] =
     [PENDING_SYMBOL_NATIVE_KIND, REEXPORT_NATIVE_KIND, RESOLVED_MODULE_NATIVE_KIND];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +91,7 @@ fn node_shape_violations(context: &str, node: &WireNode) -> Vec<Violation> {
 /// `ownership.no-container` check: a conformance kit whose every check must
 /// be provable by a fake plugin failing *only* that check cannot have one
 /// helper answer for two of them.
-pub(crate) fn placeholder_target_violation(node: &WireNode) -> Option<String> {
+pub fn placeholder_target_violation(node: &WireNode) -> Option<String> {
     let native_kind = node.native_kind.as_deref()?;
     (PLACEHOLDER_NATIVE_KINDS.contains(&native_kind) && node.target.is_none()).then(|| {
         format!(
@@ -104,7 +104,7 @@ pub(crate) fn placeholder_target_violation(node: &WireNode) -> Option<String> {
 /// The `alsoScopes` rule: extra waiting scopes are file paths an unresolved
 /// import also waits at, so only a `resolved_module` placeholder whose own
 /// scope is a `File` may carry them. Absent is conformant.
-pub(crate) fn also_scopes_violation(node: &WireNode) -> Option<String> {
+pub fn also_scopes_violation(node: &WireNode) -> Option<String> {
     let target = node.target.as_ref().filter(|target| !target.also_scopes.is_empty())?;
     let resolved_module = node.native_kind.as_deref() == Some(RESOLVED_MODULE_NATIVE_KIND);
     let file_scoped = matches!(target.scope, TargetScope::File(_));
@@ -120,7 +120,7 @@ pub(crate) fn also_scopes_violation(node: &WireNode) -> Option<String> {
 /// The `untypedCalls` rule (GM-486): only a `File` or `Function` node - the
 /// code a call can sit in - may carry it, and no name in it is empty.
 /// Absent is conformant.
-pub(crate) fn untyped_calls_violation(node: &WireNode) -> Option<String> {
+pub fn untyped_calls_violation(node: &WireNode) -> Option<String> {
     if node.untyped_calls.is_empty() {
         return None;
     }
@@ -141,7 +141,7 @@ pub(crate) fn untyped_calls_violation(node: &WireNode) -> Option<String> {
 /// `name`, differs from `qualifiedPath` and comes with one; a `keyPath`
 /// joins back to its `qualifiedName` key. Absent paths are conformant. Core
 /// drops a path that breaks these at ingest and keeps the node.
-pub(crate) fn qualified_path_violation(node: &WireNode) -> Option<String> {
+pub fn qualified_path_violation(node: &WireNode) -> Option<String> {
     let error = node
         .check_qualified_path()
         .map_err(|error| ("qualifiedPath", error))
@@ -167,7 +167,7 @@ pub(crate) fn qualified_path_violation(node: &WireNode) -> Option<String> {
 
 /// The "core alone materializes container nodes" rule on its own - see
 /// [`placeholder_target_violation`] for why the two are separate functions.
-pub(crate) fn plugin_emitted_container_violation(node: &WireNode) -> Option<String> {
+pub fn plugin_emitted_container_violation(node: &WireNode) -> Option<String> {
     (node.native_kind.as_deref() == Some(CONTAINER_NATIVE_KIND)).then(|| {
         format!(
             "node {:?} has nativeKind \"container\" - container nodes are never plugin-emitted, \

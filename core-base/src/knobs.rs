@@ -334,6 +334,10 @@ mod tests {
 
     use super::*;
 
+    /// The `src` directories, relative to the workspace root, whose
+    /// environment reads must go through this table.
+    const SCANNED_SRC_DIRS: [&str; 2] = ["core-base/src", "core/src"];
+
     /// Files and directories under `src` that are test code as a whole.
     fn is_test_path(path: &Path) -> bool {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
@@ -437,13 +441,17 @@ mod tests {
 
     #[test]
     fn every_env_read_goes_through_the_knob_table() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(files.len() > 50, "the scan found only {} files under {}", files.len(), src.display());
+        for src in SCANNED_SRC_DIRS.map(|dir| workspace.join(dir)) {
+            let mut found = Vec::new();
+            rust_files(&src, &mut found);
+            files.extend(found.into_iter().map(|path| (src.clone(), path)));
+        }
+        assert!(files.len() > 50, "the scan found only {} files under {SCANNED_SRC_DIRS:?}", files.len());
 
         let mut stray = Vec::new();
-        for path in files {
+        for (src, path) in files {
             if path.file_name().is_some_and(|name| name == "knobs.rs") {
                 continue;
             }

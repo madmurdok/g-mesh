@@ -80,7 +80,7 @@ pub fn project_files_under(
 }
 
 /// Whether `relative` lies in one of `subtrees` (`""` is the whole project).
-pub(crate) fn under_any(relative: &str, subtrees: &[String]) -> bool {
+pub fn under_any(relative: &str, subtrees: &[String]) -> bool {
     subtrees.iter().any(|subtree| {
         subtree.is_empty()
             || relative
@@ -91,7 +91,7 @@ pub(crate) fn under_any(relative: &str, subtrees: &[String]) -> bool {
 
 /// `src/App.TSX` -> `".tsx"`: the lowercase, leading-dot form the routing
 /// table is keyed by. `None` for a path with no (UTF-8) extension.
-pub(crate) fn extension_of(file_path: &str) -> Option<String> {
+pub fn extension_of(file_path: &str) -> Option<String> {
     let extension = Path::new(file_path).extension()?.to_str()?;
     Some(format!(".{}", extension.to_lowercase()))
 }
@@ -100,7 +100,7 @@ pub(crate) fn extension_of(file_path: &str) -> Option<String> {
 /// checked against every path segment except the file name, at any depth.
 /// Whole-segment match only: `exclude_dirs = ["vendor"]` excludes
 /// `pkg/vendor/x` but not `vendored-tools/x`.
-pub(crate) fn under_excluded_dir(file_path: &str, exclude_dirs: &[String]) -> bool {
+pub fn under_excluded_dir(file_path: &str, exclude_dirs: &[String]) -> bool {
     if exclude_dirs.is_empty() {
         return false;
     }
@@ -184,7 +184,7 @@ fn join_wire(dir: &str, name: &str) -> String {
 }
 
 /// [`BASELINE_EXCLUDED_DIRS`] and `pruned`: the names every walk here skips.
-pub(crate) fn excluded_names(pruned: &[String]) -> Vec<String> {
+pub fn excluded_names(pruned: &[String]) -> Vec<String> {
     BASELINE_EXCLUDED_DIRS.iter().map(|dir| (*dir).to_string()).chain(pruned.iter().cloned()).collect()
 }
 

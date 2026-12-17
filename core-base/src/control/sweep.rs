@@ -20,7 +20,7 @@ use crate::control::purge::{purge_orphaned_state_dir, LockWait, Purge};
 /// touched: names that are not project ids, files, and every directory whose
 /// root is live, unreachable or unrecorded are left exactly as they are.
 /// One directory failing to delete does not stop the rest.
-pub(crate) fn sweep_orphaned(projects_root: &Path) -> Result<usize> {
+pub fn sweep_orphaned(projects_root: &Path) -> Result<usize> {
     let entries = match fs::read_dir(projects_root) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -47,11 +47,11 @@ pub(crate) fn sweep_orphaned(projects_root: &Path) -> Result<usize> {
 /// across sessions and agents, the sweep is a backstop for the daemon's own
 /// purge rather than the main path, and an orphaned directory costs disk, not
 /// correctness - so a few times a day is plenty.
-pub(crate) const ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// What [`sweep_orphaned_if_due`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Sweep {
+pub enum Sweep {
     /// The last sweep was less than the interval ago.
     NotDue,
     /// Another process is sweeping right now.
@@ -67,7 +67,7 @@ pub(crate) enum Sweep {
 /// shim starting meanwhile reads it as not due or finds the lock taken. A
 /// marker that cannot be read (first run, clock skew into the future aside)
 /// counts as due.
-pub(crate) fn sweep_orphaned_if_due(home: &Path, interval: Duration) -> Result<Sweep> {
+pub fn sweep_orphaned_if_due(home: &Path, interval: Duration) -> Result<Sweep> {
     fs::create_dir_all(home).with_context(|| format!("failed to create {}", home.display()))?;
     // In the g-mesh home rather than in `projects/`, where it would be one
     // more entry for every scan.
@@ -108,7 +108,7 @@ pub(crate) fn sweep_orphaned_if_due(home: &Path, interval: Duration) -> Result<S
 /// absolute path in it would make `clean` delete a directory that has nothing
 /// to do with g-mesh. Real ids are hex hashes; alphanumeric is a shade
 /// looser, and still admits no separator, no dot, and no traversal.
-pub(crate) fn validate_id(id: &str) -> Result<()> {
+pub fn validate_id(id: &str) -> Result<()> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
         bail!(
             "`{id}` is not a project id - ids are the directory names under \

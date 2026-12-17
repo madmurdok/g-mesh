@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 
 /// Points g-mesh's state somewhere other than `~/.g-mesh`.
 ///
-/// The same shape as [`crate::embedding::model::MODEL_DIR_ENV`], and for the
+/// The same shape as `g_mesh::embedding::model::MODEL_DIR_ENV`, and for the
 /// same reason: the test suite has to be able to run without writing into the
 /// developer's own state. Before this existed, a `cargo test` run left ~350
 /// project directories a day under the real `~/.g-mesh/projects/`, and one
@@ -31,7 +31,7 @@ pub const HOME_ENV: &str = crate::knobs::HOME.name;
 ///   per-run state. Pointing it at a test root would mean re-downloading it
 ///   rather than reusing what is already on disk, which is why it keeps its
 ///   own, older `G_MESH_MODEL_DIR` override
-///   ([`crate::embedding::settings::model_dir`]).
+///   (`g_mesh::embedding::settings::model_dir`).
 /// - `bin/` - written by `scripts/install.sh`, which this binary never reads.
 ///   `G_MESH_HOME` moves where g-mesh *works*, not where it is installed.
 pub fn g_mesh_home() -> Result<PathBuf> {
