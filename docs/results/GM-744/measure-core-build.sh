@@ -2,20 +2,26 @@
 # Core build baseline (GM-744): cold `cargo build -p g-mesh --lib --timings`, then
 # incremental rebuilds after touching three module roots, REPEATS times each.
 #
-#   docs/results/GM-744/measure-core-build.sh [--dry-run] [--tiny] [repo-root]
+#   docs/results/GM-744/measure-core-build.sh [--dry-run] [--tiny] [--probe-only] [repo-root]
 #
 # --dry-run  print the commands, run nothing
+# --probe-only  skip the cold build and the touch rows; run only the content-changing
+#            variant on the existing warm target (a warm-up build runs first, unrecorded)
 # --tiny     smoke test: the toolchain assert plus one touch+build of the tiny `wire` crate
+# Each probe row appends `#[allow(dead_code)] const GM744_PROBE: u32 = <repeat>;` to the file
+# (different value per repeat), builds, and `git checkout -- <file>` restores it; an exit trap
+# restores the files so an interrupted run leaves no edit.
 # Env: REPEATS (default 3), OUT (default <repo>/docs/results/GM-744/run-<date>).
 # Invariants: toolchain is 1.97.1 (the CI pin); sccache is off (a cache hit measures
-# nothing); the target dir is <repo>/target-measure, removed before the cold build.
+# nothing); the target dir is $TARGET (outside the repo), removed before the cold build.
 set -euo pipefail
 
-DRY=0; TINY=0; ROOT=""
+DRY=0; TINY=0; PROBE_ONLY=0; ROOT=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --tiny) TINY=1 ;;
+    --probe-only) PROBE_ONLY=1 ;;
     *) ROOT="$a" ;;
   esac
 done
@@ -24,7 +30,7 @@ REPEATS="${REPEATS:-3}"
 OUT="${OUT:-$ROOT/docs/results/GM-744/run-$(date +%Y%m%d-%H%M%S)}"
 export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.97.1
 export RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
-export CARGO_TARGET_DIR="$ROOT/target-measure"
+export CARGO_TARGET_DIR="${TARGET:-/Users/valentin/Projects/ClaudeProjects/.data/g-mesh/GM-744/target-measure}"
 TOUCHES=(core/src/cli/mod.rs core/src/mcp/mod.rs core/src/storage/mod.rs)
 PKG="-p g-mesh --lib"
 if [ "$TINY" = 1 ]; then PKG="-p g-mesh-wire --lib"; TOUCHES=(wire/src/lib.rs); REPEATS=1; fi
@@ -33,7 +39,9 @@ cargo --version | grep -q 1.97.1 || { echo "cargo is not 1.97.1: $(cargo --versi
 [ "$DRY" = 1 ] || mkdir -p "$OUT"
 cd "$ROOT"
 
-TOTAL=$(( 1 + ${#TOUCHES[@]} * REPEATS ))
+if [ "$PROBE_ONLY" = 1 ]; then TOTAL=$(( ${#TOUCHES[@]} * REPEATS ))
+elif [ "$TINY" = 1 ]; then TOTAL=$(( ${#TOUCHES[@]} * REPEATS * 2 ))
+else TOTAL=$(( 1 + ${#TOUCHES[@]} * REPEATS * 2 )); fi
 N=0
 SUMMARY="$OUT/summary.tsv"
 [ "$DRY" = 1 ] || printf 'stage\trepeat\treal_s\tuser_s\tsys_s\tload_before\n' > "$SUMMARY"
@@ -52,7 +60,12 @@ run_build() {
   echo "[$N/$TOTAL] $stage #$rep: real ${real}s user ${user}s sys ${sys}s load $load"
 }
 
-if [ "$TINY" = 0 ]; then
+restore() { [ "$DRY" = 1 ] || git -C "$ROOT" checkout -- "${TOUCHES[@]}" 2>/dev/null || true; }
+trap restore EXIT
+
+if [ "$PROBE_ONLY" = 1 ]; then
+  [ "$DRY" = 1 ] || cargo build $PKG >&2   # warm-up, not recorded
+elif [ "$TINY" = 0 ]; then
   if [ "$DRY" = 1 ]; then echo "rm -rf $CARGO_TARGET_DIR"; else rm -rf "$CARGO_TARGET_DIR"; fi
   run_build cold 1 build $PKG --timings
   if [ "$DRY" = 0 ]; then
@@ -61,13 +74,24 @@ if [ "$TINY" = 0 ]; then
     echo "timings html: $OUT/cold-timings.html ($(wc -c < "$OUT/cold-timings.html") bytes)"
   fi
 else
-  N=$((N+1)); [ "$DRY" = 1 ] || cargo build $PKG >&2   # warm the tiny crate
+  [ "$DRY" = 1 ] || cargo build $PKG >&2   # warm the tiny crate
+fi
+
+if [ "$PROBE_ONLY" = 0 ]; then
+  for f in "${TOUCHES[@]}"; do
+    for r in $(seq 1 "$REPEATS"); do
+      if [ "$DRY" = 1 ]; then echo "touch $f"; else touch "$f"; fi
+      run_build "touch:$f" "$r" build $PKG
+    done
+  done
 fi
 
 for f in "${TOUCHES[@]}"; do
   for r in $(seq 1 "$REPEATS"); do
-    if [ "$DRY" = 1 ]; then echo "touch $f"; else touch "$f"; fi
-    run_build "touch:$f" "$r" build $PKG
+    if [ "$DRY" = 1 ]; then echo "append probe $r to $f"
+    else printf '\n#[allow(dead_code)] const GM744_PROBE: u32 = %s;\n' "$r" >> "$f"; fi
+    run_build "probe:$f" "$r" build $PKG
+    [ "$DRY" = 1 ] || git checkout -- "$f"
   done
 done
 
