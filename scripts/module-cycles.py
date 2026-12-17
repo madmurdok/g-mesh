@@ -146,7 +146,8 @@ USE_STMT = re.compile(r"\buse\s+([^;]*);", re.S)
 
 
 def targets_of_use(body):
-    """First-level `crate::X` targets of one `use` tree body (text between `use` and `;`)."""
+    """First-level `crate::X` and `g_mesh_base::X` targets of one `use` tree body (text between
+    `use` and `;`)."""
     body = re.sub(r"\s+", "", body)
     out = []
 
@@ -167,12 +168,45 @@ def targets_of_use(body):
                 walk(p, False)
         elif tree.startswith("crate::"):
             walk(tree[len("crate::"):], True)
+        elif tree.startswith(BASE_CRATE + "::"):
+            walk(tree[len(BASE_CRATE) + 2:], True)
 
     walk(body.lstrip(":"), False)
     return out
 
 
-INLINE = re.compile(r"(?<![A-Za-z0-9_:])crate::([A-Za-z_][A-Za-z0-9_]*)")
+INLINE = re.compile(r"(?<![A-Za-z0-9_:])(?:crate|g_mesh_base)::([A-Za-z_][A-Za-z0-9_]*)")
+
+BASE_CRATE = "g_mesh_base"
+FACADE = re.compile(r"\bpub\s+use\s+g_mesh_base::(\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)\s*;")
+
+
+def top_modules(src_root):
+    """Top-level modules of a crate's `src` directory."""
+    out = set()
+    for name in os.listdir(src_root):
+        p = os.path.join(src_root, name)
+        if os.path.isdir(p):
+            out.add(name)
+        elif name.endswith(".rs") and name not in ("lib.rs", "main.rs"):
+            out.add(name[:-3])
+    return out
+
+
+def facade_modules(src_root):
+    """`g-mesh-base` modules that `src_root/lib.rs` re-exports (`pub use g_mesh_base::...`). Code
+    under `src_root` reaches them as `crate::X`, so they are edge targets like local modules;
+    their own files are not scanned. Re-exported macros are not modules and are left out."""
+    lib = os.path.join(src_root, "lib.rs")
+    if not os.path.isfile(lib):
+        return set()
+    with open(lib, encoding="utf-8") as fh:
+        src = strip_comments_and_strings(fh.read())
+    names = set()
+    for m in FACADE.finditer(src):
+        names.update(p.strip() for p in m.group(1).strip("{}").split(",") if p.strip())
+    base = top_modules(BASE_SRC) if os.path.isdir(BASE_SRC) else names
+    return names & base
 
 
 def is_test_file(rel):
@@ -184,13 +218,7 @@ def is_test_file(rel):
 
 
 def collect(src_root, include_tests, use_only):
-    modules = set()
-    for name in os.listdir(src_root):
-        p = os.path.join(src_root, name)
-        if os.path.isdir(p):
-            modules.add(name)
-        elif name.endswith(".rs") and name not in ("lib.rs", "main.rs"):
-            modules.add(name[:-3])
+    modules = top_modules(src_root) | facade_modules(src_root)
     edges = defaultdict(lambda: [0, 0])  # (a, b) -> [use sites, inline sites]
     for dirpath, _, files in os.walk(src_root):
         for f in sorted(files):
@@ -522,7 +550,11 @@ def main():
     failed = False
     for spec in args.absent:
         a, b = parse_edge(spec)
-        if (a, b) in edges:
+        unknown = [m for m in (a, b) if m not in modules]
+        if unknown:
+            print(f"FAIL: edge {a}->{b} names no known module: {', '.join(unknown)}")
+            failed = True
+        elif (a, b) in edges:
             u, i = edges[(a, b)]
             print(f"FAIL: edge {a}->{b} present ({u} use / {i} inline sites)")
             failed = True
