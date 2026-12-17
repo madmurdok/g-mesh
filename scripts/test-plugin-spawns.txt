@@ -80,6 +80,7 @@ it:plugin_spawn_map                                      rust
 it:plugins_die_with_daemon                               typescript rust python go
 it:protocol_conformance                                  typescript
 it:python_later_binding                                  python
+it:python_without_pyright                                python
 it:reexport_linking                                      typescript rust python go
 it:reexport_member_linking                               rust python
 it:repeated_edits_through_a_warm_plugin                  typescript rust python go
