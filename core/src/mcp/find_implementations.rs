@@ -88,8 +88,8 @@ pub(crate) struct ImplementationPage {
     /// came from an edge the linker couldn't confirm.
     all_unresolved: bool,
     /// `anchor::file_anchor_hint`, then `session_hints::ALL_UNRESOLVED` when
-    /// `all_unresolved`, then the once-per-session sentences its rows and
-    /// `provenance` trigger; absent (not `null`) when none applies.
+    /// `all_unresolved`, then the once-per-session sentences its rows trigger and
+    /// `provenance::hint_sentences`; absent (not `null`) when none applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
     /// See `super::provenance` - present only when the anchor's language
@@ -205,6 +205,8 @@ fn handle(
     let disclosures = |page: &pagination::Page<ImplementationSite>, send: bool| {
         let touched = page.results.iter().map(|row| row.file_path.as_str());
         let provenance = tier.clone().disclose(&conn, &anchor.language, Some(&anchor.file_path), touched);
+        let [tier_cause, tier_empty] =
+            provenance::hint_sentences(provenance.as_ref(), page.results.is_empty(), hints, send);
         let hint = session_hints::join([
             hint,
             page.all_unresolved.then_some(session_hints::ALL_UNRESOLVED),
@@ -214,7 +216,8 @@ fn handle(
                 HintKey::UnresolvedRow,
                 session_hints::UNRESOLVED_ROW,
             ),
-            hints.offer(send, provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
+            tier_cause,
+            tier_empty,
         ]);
         (hint, provenance)
     };
@@ -324,8 +327,8 @@ pub(crate) struct TransitiveImplementationWalk {
     frontier_nodes: Vec<String>,
     resume_token: Option<String>,
     /// The anchor's `anchor::file_anchor_hint`, then `session_hints::truncated_by`
-    /// for a truncated walk, then `session_hints::PROVENANCE` once per session
-    /// when `provenance` is set; absent (not `null`) when none applies.
+    /// for a truncated walk, then `provenance::hint_sentences` when
+    /// `provenance` is set; absent (not `null`) when none applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
     /// See `super::provenance`. Present on a fresh walk under exactly the
@@ -494,10 +497,9 @@ fn from_root(
     let mut walk = bound_walk(result, max_depth, max_fanout, framing, Vec::new(), Vec::new());
     let touched = walk.results.iter().map(|row| row.file_path.as_str());
     walk.provenance = tier.disclose(conn, &anchor_node.language, Some(&anchor_node.file_path), touched);
-    walk.hint = session_hints::append(
-        walk.hint,
-        hints.once(walk.provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
-    );
+    let [tier_cause, tier_empty] =
+        provenance::hint_sentences(walk.provenance.as_ref(), walk.results.is_empty(), hints, true);
+    walk.hint = session_hints::append(session_hints::append(walk.hint, tier_cause), tier_empty);
     Ok(walk)
 }
 
@@ -537,7 +539,9 @@ fn continued(
     let pending =
         languages.into_iter().find_map(|language| match provenance::resolve(conn, capabilities, language) {
             tier @ provenance::Resolved::Pending { .. } => Some((language.to_string(), tier)),
-            provenance::Resolved::Silent | provenance::Resolved::Absent => None,
+            provenance::Resolved::Silent
+            | provenance::Resolved::Absent
+            | provenance::Resolved::Failed { .. } => None,
         });
     let reserve = pending.as_ref().map_or(0, |(_, tier)| tier.page_reserve());
     let framing = WalkFraming { anchor: None, hint: None, reserve };
@@ -548,10 +552,9 @@ fn continued(
             .disclose(conn, &language, None, touched)
             .filter(|block| block.semantic_tier == provenance::SemanticTier::Pending);
     }
-    walk.hint = session_hints::append(
-        walk.hint,
-        hints.once(walk.provenance.is_some(), HintKey::SemanticTier, session_hints::PROVENANCE),
-    );
+    let [tier_cause, tier_empty] =
+        provenance::hint_sentences(walk.provenance.as_ref(), walk.results.is_empty(), hints, true);
+    walk.hint = session_hints::append(session_hints::append(walk.hint, tier_cause), tier_empty);
     Ok(walk)
 }
 

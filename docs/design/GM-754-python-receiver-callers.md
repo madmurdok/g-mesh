@@ -179,6 +179,16 @@ for that cause.
 - An **empty** page (`results: []` or `total: 0`) with `provenance` always
   carries one short sentence ("0 here is not 'no callers': receiver calls
   are missing"), not only the first time in the session.
+- **Decided in the implement slice: running is `absent` + `"reason":"running"`.**
+  `pending` keeps meaning strictly "after a reindex": it always carries
+  `since`, its files are `pendingFiles` (re-checked by a running pass), and
+  `find_implementations`' resumed walk shows only `pending` blocks; reusing it
+  for a cold walk would break all three and turn an `absent` block's
+  `staleFiles` into `pendingFiles`. With an explicit reason, every `absent`
+  block says which cause it is, also on the later answers of a session that
+  no longer carry the once-per-session hint; the cost is 19 bytes per
+  degraded answer. A failed cause is told from running by `reason` not being
+  `"running"`.
 - Optionally (cheap, same data): the MCP `instructions` cold-start text names a
   language whose semantic engine failed to start, once per session.
 

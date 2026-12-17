@@ -538,6 +538,21 @@ pub fn semantic_stale_files(conn: &Connection) -> Result<Vec<(String, usize)>> {
     rows.collect::<rusqlite::Result<_>>().context("failed to read the stale semantic files")
 }
 
+/// The reason `language`'s last whole-project semantic pass failed, or
+/// `None` when none is recorded. [`NOT_RUN_REASON`] is returned as recorded:
+/// telling "asleep" from "failed" is the caller's.
+pub fn semantic_pass_error(conn: &Connection, language: &str) -> Result<Option<String>> {
+    let recorded: Option<Option<String>> = conn
+        .query_row(
+            "SELECT semanticPassError FROM language_state WHERE language = ?1",
+            params![language],
+            |row| row.get(0),
+        )
+        .optional()
+        .with_context(|| format!("failed to read language_state.semanticPassError for {language}"))?;
+    Ok(recorded.flatten())
+}
+
 /// Every language whose last whole-project semantic pass failed, with the
 /// recorded reason, sorted by language.
 pub fn semantic_pass_failures(conn: &Connection) -> Result<Vec<(String, String)>> {
