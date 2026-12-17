@@ -292,6 +292,23 @@ tier = "semantic"
 # the most ordinary shape in Python code that has no type hints at all.
 expect = ["pkg/mod.py:Greeter.shout", "pkg/callers.py:through_a_variable"]
 
+# --- callers: through a factory's return annotation, and through an
+#     annotated dataclass field ---------------------------------------------
+
+[[callers]]
+symbol = "Store.read"
+tier = "semantic"
+# Both calls are `<receiver>.read()` and neither receiver is a parameter of
+# the enclosing method, so the structural tier records an open site and no
+# edge for each; only pyright types them. `through_a_factory`'s `store`
+# comes from `Store.open(root)`, a `@classmethod` declared `-> "Store"`;
+# `through_an_annotated_field`'s `ctx.store` is a `@dataclass` field
+# annotated `store: Store`. Without the semantic tier this page is empty,
+# which is the shape a project without pyright meets.
+expect = ["pkg/callers.py:through_a_factory", "pkg/callers.py:through_an_annotated_field"]
+# Decision 12: both rows are in callers.py.
+files = ["pkg/callers.py:2"]
+
 # --- callers: one caller, two overloads, two rows -------------------------
 
 [[callers]]

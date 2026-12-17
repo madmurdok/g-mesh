@@ -107,8 +107,8 @@ pub fn present_languages_with_semantic_state(conn: &Connection) -> Result<Vec<(S
 /// design (`language_state`'s own DDL comment, and
 /// `docs/architecture/multi-language-plugins.md`'s "Semantic engine missing"
 /// paragraph). Anything reported to a caller from this value must therefore
-/// be true of all three, which is what `mcp::provenance` is careful to say
-/// and no more.
+/// be true of all three, which is why `mcp::provenance` reads the cause from
+/// `semanticPassError` instead.
 pub fn language_semantic_pass_done(conn: &Connection, language: &str) -> Result<bool> {
     let passed: Option<Option<String>> = conn
         .query_row(

@@ -589,11 +589,15 @@ fn swap_attached(
     }
 
     let SwapBookkeeping { language, plugin_fingerprint, semantic_pass_languages, retried } = bookkeeping;
+    // `semanticPassError` goes with `semanticPassAt`: the pass this swap makes
+    // owed has not failed yet, so the language reads `pending`, not failed,
+    // until it completes or records a failure of its own.
     tx.execute(
         "INSERT INTO language_state (language, bulkIndexedAt, pluginFingerprint, semanticPassAt)
          VALUES (?1, CURRENT_TIMESTAMP, ?2, NULL)
          ON CONFLICT(language) DO UPDATE SET bulkIndexedAt = excluded.bulkIndexedAt,
-            pluginFingerprint = excluded.pluginFingerprint, semanticPassAt = NULL",
+            pluginFingerprint = excluded.pluginFingerprint, semanticPassAt = NULL,
+            semanticPassError = NULL",
         params![language, plugin_fingerprint],
     )
     .with_context(|| format!("failed to record that {language} was reindexed"))?;

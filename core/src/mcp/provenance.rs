@@ -28,9 +28,14 @@
 //!
 //! # What this says, and the much larger thing it refuses to say
 //!
-//! [`Provenance`] carries two facts and no third: the language that
-//! answered, and that its semantic tier is absent from this answer. It does
-//! **not** estimate what the missing tier would have found.
+//! [`Provenance`] carries three facts and no fourth: the language that
+//! answered, that its semantic tier is absent from this answer, and why -
+//! `reason` is [`RUNNING_REASON`] while the pass is owed with no failure
+//! recorded (ask again later), or the failure `language_state.semanticPassError`
+//! recorded, remedy included (waiting will not help). The page's `hint` is
+//! worded by that cause ([`hint_sentences`]), and an empty page says on every
+//! call that empty is not "none". It does **not** estimate what the missing
+//! tier would have found.
 //!
 //! That refusal is the whole design, so it is worth stating why rather than
 //! leaving it as an omission somebody helpfully corrects later. "The
@@ -166,14 +171,14 @@
 //!
 //! # Cost
 //!
-//! One object, on four tools, only in the degraded case:
-//! `,"provenance":{"language":"rust","semanticTier":"absent"}` - 56 bytes at
-//! its widest for a bundled language. The block itself is bounded (a language
-//! id plus a closed enum), unlike a tally. What a degraded response holds back
-//! from its page budget is the once-per-session [`session_hints::PROVENANCE`]
-//! hint that may ride with it and its `pendingFiles` or `staleFiles` list,
-//! which [`PENDING_FILES_MAX_BYTES`] caps. A response with no `provenance` pages
-//! exactly as before.
+//! One object, on four tools, only in the degraded case. While running it is
+//! `,"provenance":{"language":"rust","semanticTier":"absent","reason":"running"}`,
+//! 82 bytes at its widest for a bundled language; a recorded failure adds at
+//! most [`REASON_MAX_BYTES`]. What a degraded response
+//! holds back from its page budget is that `reason`, the [`hint_sentences`]
+//! that may ride with it and its `pendingFiles` or `staleFiles` list, which
+//! [`PENDING_FILES_MAX_BYTES`] caps ([`Resolved::page_reserve`]). A response
+//! with no `provenance` pages exactly as before.
 
 use std::collections::HashMap;
 
@@ -184,7 +189,7 @@ use crate::mcp::response_bound;
 use crate::plugin_manifest::Capabilities;
 use crate::storage::schema;
 
-use super::session_hints;
+use super::session_hints::{self, HintKey, SessionHints};
 
 /// At most this many files in `pendingFiles`, and at most
 /// [`PENDING_FILES_MAX_BYTES`] of them; the rest are counted in
@@ -214,6 +219,12 @@ pub(super) struct Provenance {
     pub(super) language: String,
     /// What this language's semantic tier contributed to this answer.
     pub(super) semantic_tier: SemanticTier,
+    /// With `absent` only: why the tier is missing - [`RUNNING_REASON`] while
+    /// its pass is owed with no failure recorded, otherwise the recorded
+    /// failure, shortened to [`REASON_MAX_BYTES`] with its remedy (the tail)
+    /// kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reason: Option<String>,
     /// With `pending` only: when the reindex swap made the pass owed, RFC
     /// 3339 UTC.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -243,6 +254,7 @@ impl Provenance {
         Provenance {
             language: language.to_string(),
             semantic_tier: SemanticTier::Absent,
+            reason: None,
             since: None,
             pending_files: Vec::new(),
             pending_files_omitted: None,
@@ -250,16 +262,86 @@ impl Provenance {
             stale_files_omitted: None,
         }
     }
+
+    /// Whether `reason` is a recorded failure: waiting will not bring the
+    /// tier.
+    pub(super) fn is_unavailable(&self) -> bool {
+        self.reason.as_deref().is_some_and(|reason| reason != RUNNING_REASON)
+    }
+}
+
+/// `reason` of an `absent` block whose pass is owed with no failure recorded,
+/// or whose plugin was asleep ([`schema::NOT_RUN_REASON`]): asking again
+/// later may find it done.
+pub(super) const RUNNING_REASON: &str = "running";
+
+/// Ceiling on a failure `reason`, in bytes before JSON escaping.
+pub(super) const REASON_MAX_BYTES: usize = 400;
+
+/// Bytes of a cut reason kept from its start; the rest of
+/// [`REASON_MAX_BYTES`] goes to its end, where a plugin states the remedy.
+const REASON_HEAD_BYTES: usize = 120;
+
+const REASON_ELISION: &str = " ... ";
+
+/// `error` cut to [`REASON_MAX_BYTES`]: its first [`REASON_HEAD_BYTES`] and
+/// its end, joined by [`REASON_ELISION`], on char boundaries.
+fn short_reason(error: &str) -> String {
+    if error.len() <= REASON_MAX_BYTES {
+        return error.to_string();
+    }
+    let mut head = REASON_HEAD_BYTES;
+    while !error.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = error.len() - (REASON_MAX_BYTES - REASON_HEAD_BYTES - REASON_ELISION.len());
+    while !error.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!("{}{REASON_ELISION}{}", &error[..head], &error[tail..])
+}
+
+/// Bytes `text` takes as a JSON string, quotes included.
+fn wire_len(text: &str) -> usize {
+    serde_json::to_string(text).map_or(text.len() + 2, |quoted| quoted.len())
+}
+
+/// The `hint` sentences a page carrying `provenance` adds, in order: the
+/// sentence for its cause once per session ([`session_hints::PROVENANCE`]
+/// while running or pending, [`session_hints::PROVENANCE_UNAVAILABLE`] for a
+/// recorded failure, each under its own key); for a recorded failure with
+/// `staleFiles`, [`session_hints::PROVENANCE_STALE`] once per session (the
+/// running sentence already explains `staleFiles`); then on an `empty` page
+/// [`session_hints::PROVENANCE_EMPTY`] on every call. `send` spends the
+/// once-per-session sentences; without it they are only peeked.
+pub(super) fn hint_sentences(
+    provenance: Option<&Provenance>,
+    empty: bool,
+    hints: &SessionHints,
+    send: bool,
+) -> [Option<&'static str>; 3] {
+    let Some(provenance) = provenance else { return [None, None, None] };
+    let unavailable = provenance.is_unavailable();
+    let cause = if unavailable {
+        hints.offer(send, true, HintKey::SemanticTierUnavailable, session_hints::PROVENANCE_UNAVAILABLE)
+    } else {
+        hints.offer(send, true, HintKey::SemanticTier, session_hints::PROVENANCE)
+    };
+    let stale = hints.offer(
+        send,
+        unavailable && !provenance.stale_files.is_empty(),
+        HintKey::StaleFiles,
+        session_hints::PROVENANCE_STALE,
+    );
+    [cause, stale, empty.then_some(session_hints::PROVENANCE_EMPTY)]
 }
 
 /// What a language's semantic tier contributed to one response.
 ///
 /// A closed set rather than a `bool`, so each state a caller acts on
-/// differently has its own value: install the engine (`absent`) versus ask
-/// again in a moment (`pending`). `absent` still does not say *why* the tier
-/// is missing - never scheduled, not run, or answered `incomplete` - because
-/// `language_state` does not persist the difference; the plugin logs the
-/// reason and `g-mesh status` shows the recorded one.
+/// differently has its own value: the tier is missing from this answer
+/// (`absent`, whose `reason` says whether to wait or to fix something) versus
+/// a pass catching up after a reindex (`pending`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum SemanticTier {
@@ -281,17 +363,22 @@ pub(super) enum SemanticTier {
 pub(super) enum Resolved {
     /// Nothing to disclose: no semantic tier declared, or its pass is done.
     Silent,
-    /// The declared semantic tier has not completed and no pass is pending.
+    /// The declared semantic tier has not completed, no failure is recorded
+    /// (or only [`schema::NOT_RUN_REASON`]) and no pass is pending.
     Absent,
+    /// The declared semantic tier has not completed and its last pass failed
+    /// with `reason`, already shortened for the wire.
+    Failed { reason: String },
     /// A pass is owed after a reindex swapped the language in at `since`.
     Pending { since: String },
 }
 
 /// The provenance state of an answer anchored in `language`, in this order:
 /// no semantic tier declared -> [`Resolved::Silent`]; pass done ->
-/// [`Resolved::Silent`] (so a stale pending row can never speak); a
-/// `semantic_pending` row -> [`Resolved::Pending`]; otherwise
-/// [`Resolved::Absent`].
+/// [`Resolved::Silent`] (so a stale pending row or error can never speak); a
+/// recorded `semanticPassError` other than [`schema::NOT_RUN_REASON`] ->
+/// [`Resolved::Failed`]; a `semantic_pending` row -> [`Resolved::Pending`];
+/// otherwise [`Resolved::Absent`].
 ///
 /// `Silent` - the common case, and the case that costs zero bytes - covers
 /// both halves of this module's second rule:
@@ -306,8 +393,9 @@ pub(super) enum Resolved {
 ///   absent that was ever going to be there, and `mcp::instructions` already
 ///   says so once per session.
 ///
-/// A failed read of `language_state` also yields `Silent` rather than an
-/// error, and a failed read of `semantic_pending` yields `Absent`. The caller
+/// A failed read of `language_state`'s `semanticPassAt` also yields `Silent`
+/// rather than an error, and a failed read of its `semanticPassError` or of
+/// `semantic_pending` yields `Absent`. The caller
 /// asked a structural question the index could answer, and refusing it
 /// because a *footnote* could not be computed would turn an unreadable row
 /// into a dead tool surface - the same rule
@@ -329,6 +417,11 @@ pub(super) fn resolve(
         Ok(false) => {}
         Ok(true) | Err(_) => return Resolved::Silent,
     }
+    if let Ok(Some(error)) = schema::semantic_pass_error(conn, language) {
+        if error != schema::NOT_RUN_REASON {
+            return Resolved::Failed { reason: short_reason(&error) };
+        }
+    }
     match schema::semantic_pending_since(conn, language) {
         Ok(Some(since)) => Resolved::Pending { since },
         Ok(None) | Err(_) => Resolved::Absent,
@@ -336,24 +429,42 @@ pub(super) fn resolve(
 }
 
 impl Resolved {
-    /// Bytes the response's page must hold back for this block: a pending
-    /// block's `pendingFiles` or an absent block's `staleFiles`, both capped
-    /// at [`PENDING_FILES_MAX_BYTES`]. Either block may bring
-    /// `session_hints::PROVENANCE` into the page's `hint` (ADR 0022), so that
-    /// sentence, its key and a joining space are held back too.
-    pub(super) fn page_reserve(&self) -> usize {
-        let hint = session_hints::PROVENANCE.len() + r#","hint":"""#.len() + 1;
+    /// Bytes the response's page must hold back for this block in
+    /// `language`: the block itself (`,"provenance":` and its object with
+    /// every field but the file list, the omitted count at its widest), its
+    /// file list's key, and the list, capped at [`PENDING_FILES_MAX_BYTES`].
+    /// Either block may bring [`hint_sentences`] into the page's `hint` (ADR
+    /// 0022), so the longest set of them, the key and the joining spaces are
+    /// held back too.
+    pub(super) fn page_reserve(&self, language: &str) -> usize {
+        let mut shell = Provenance::absent(language);
         match self {
-            Resolved::Pending { .. } | Resolved::Absent => PENDING_FILES_MAX_BYTES + hint,
-            Resolved::Silent => 0,
+            Resolved::Silent => return 0,
+            Resolved::Absent => shell.reason = Some(RUNNING_REASON.to_string()),
+            Resolved::Failed { reason } => shell.reason = Some(reason.clone()),
+            Resolved::Pending { since } => {
+                shell.semantic_tier = SemanticTier::Pending;
+                shell.since = Some(since.clone());
+            }
         }
+        shell.pending_files_omitted = Some(usize::MAX);
+        shell.stale_files_omitted = Some(usize::MAX);
+        let block = r#","provenance":"#.len()
+            + serde_json::to_string(&shell).map_or(0, |json| json.len())
+            + r#","pendingFiles":"#.len();
+        let unavailable =
+            wire_len(session_hints::PROVENANCE_UNAVAILABLE) + wire_len(session_hints::PROVENANCE_STALE);
+        let cause = wire_len(session_hints::PROVENANCE).max(unavailable);
+        let hint = cause + wire_len(session_hints::PROVENANCE_EMPTY) + r#","hint":"#.len() + 2;
+        PENDING_FILES_MAX_BYTES + block + hint
     }
 
     /// The `provenance` block for a response in `language` naming `touched`
     /// files, `anchor_file` among them first when the response has an anchor.
     /// The response's files with `semantic_pending_files` rows are listed as
     /// `pendingFiles` when pending and as `staleFiles` when absent. A failed
-    /// read of those rows degrades to plain `absent`.
+    /// read of those rows leaves an absent block without `staleFiles`, and
+    /// turns a pending one into a running `absent`.
     pub(super) fn disclose<'a>(
         self,
         conn: &Connection,
@@ -361,16 +472,19 @@ impl Resolved {
         anchor_file: Option<&'a str>,
         touched: impl IntoIterator<Item = &'a str>,
     ) -> Option<Provenance> {
-        let since = match self {
+        let (since, reason) = match self {
             Resolved::Silent => return None,
-            Resolved::Absent => None,
-            Resolved::Pending { since } => Some(since),
+            Resolved::Absent => (None, RUNNING_REASON.to_string()),
+            Resolved::Failed { reason } => (None, reason),
+            Resolved::Pending { since } => (Some(since), RUNNING_REASON.to_string()),
         };
         let mut files: Vec<&str> = anchor_file.into_iter().chain(touched).collect();
         files.sort_unstable();
         files.dedup();
+        let mut provenance = Provenance::absent(language);
+        provenance.reason = Some(reason);
         let Ok(mut pending) = schema::semantic_pending_files_among(conn, language, &files) else {
-            return Some(Provenance::absent(language));
+            return Some(provenance);
         };
         pending.sort_unstable();
         if let Some(anchor_file) = anchor_file {
@@ -383,10 +497,10 @@ impl Resolved {
         pending.truncate(MAX_PENDING_FILES);
         response_bound::truncate_to_bytes(&mut pending, PENDING_FILES_MAX_BYTES);
         let omitted = (found > pending.len()).then_some(found - pending.len());
-        let mut provenance = Provenance::absent(language);
         match since {
             Some(since) => {
                 provenance.semantic_tier = SemanticTier::Pending;
+                provenance.reason = None;
                 provenance.since = Some(since);
                 provenance.pending_files = pending;
                 provenance.pending_files_omitted = omitted;
@@ -448,6 +562,11 @@ mod tests {
         }
     }
 
+    /// The block of a language whose pass is owed with no failure recorded.
+    fn running(language: &str) -> Provenance {
+        Provenance { reason: Some(RUNNING_REASON.to_string()), ..Provenance::absent(language) }
+    }
+
     /// The whole disclosure for `language` on a response naming `touched`.
     fn disclosed(
         conn: &Connection,
@@ -465,7 +584,7 @@ mod tests {
 
         let provenance = disclosed(&conn, &with_semantic_tier("rust"), "rust", Some("a.rs"), &[]);
 
-        assert_eq!(provenance, Some(Provenance::absent("rust")));
+        assert_eq!(provenance, Some(running("rust")));
     }
 
     /// The control for the test above: the *only* thing that changed is that
@@ -546,8 +665,8 @@ mod tests {
         assert_eq!(resolve(&conn, &with_semantic_tier("go"), "go"), Resolved::Absent);
     }
 
-    /// A recorded failure (incomplete, not run) ends `pending`: the language
-    /// reads `absent` again. Control: remove the clear from
+    /// A recorded failure ends `pending`: the language reads as failed.
+    /// Control: remove the clear from
     /// `schema::record_language_semantic_pass_failure` -> still `Pending`.
     #[test]
     fn a_recorded_failure_turns_pending_back_into_absent() {
@@ -556,7 +675,10 @@ mod tests {
 
         schema::record_language_semantic_pass_failure(&conn, "rust", "incomplete").unwrap();
 
-        assert_eq!(resolve(&conn, &with_semantic_tier("rust"), "rust"), Resolved::Absent);
+        assert_eq!(
+            resolve(&conn, &with_semantic_tier("rust"), "rust"),
+            Resolved::Failed { reason: "incomplete".to_string() }
+        );
     }
 
     /// Only the touched files that are pending are named, the anchor's file
@@ -602,7 +724,7 @@ mod tests {
     /// or failed leaves them.
     fn mark_stale(conn: &Connection, language: &str, files: &[&str]) {
         mark_pending(conn, language, "2026-09-26T10:14:03Z", files);
-        schema::record_language_semantic_pass_failure(conn, language, "not run").unwrap();
+        schema::record_language_semantic_pass_failure(conn, language, schema::NOT_RUN_REASON).unwrap();
     }
 
     /// An `absent` answer naming stale files lists exactly those, the
@@ -634,7 +756,7 @@ mod tests {
         assert_eq!(provenance.pending_files_omitted, None);
         assert_eq!(
             serde_json::to_string(&provenance).unwrap(),
-            r#"{"language":"rust","semanticTier":"absent","staleFiles":["z.rs","a.rs","m.rs"]}"#
+            r#"{"language":"rust","semanticTier":"absent","reason":"running","staleFiles":["z.rs","a.rs","m.rs"]}"#
         );
     }
 
@@ -663,21 +785,21 @@ mod tests {
 
         let provenance = disclosed(&conn, &with_semantic_tier("rust"), "rust", Some("a.rs"), &["b.rs"]);
 
-        assert_eq!(provenance, Some(Provenance::absent("rust")));
+        assert_eq!(provenance, Some(running("rust")));
         assert_eq!(
             serde_json::to_string(&provenance.unwrap()).unwrap(),
-            r#"{"language":"rust","semanticTier":"absent"}"#
+            r#"{"language":"rust","semanticTier":"absent","reason":"running"}"#
         );
     }
 
-    /// An `absent` block may carry a file list, so the page holds back as
-    /// much for it as for a `pending` one.
+    /// An `absent` block may carry a file list, so the page holds back room
+    /// for it as for a `pending` one.
     #[test]
     fn an_absent_block_reserves_room_for_its_stale_files() {
         let pending = Resolved::Pending { since: "2026-09-26T10:14:03Z".to_string() };
 
-        assert!(Resolved::Absent.page_reserve() >= PENDING_FILES_MAX_BYTES);
-        assert_eq!(Resolved::Absent.page_reserve(), pending.page_reserve());
+        assert!(Resolved::Absent.page_reserve("rust") >= PENDING_FILES_MAX_BYTES);
+        assert!(pending.page_reserve("rust") >= PENDING_FILES_MAX_BYTES);
     }
 
     /// The wire spelling, pinned here rather than only in the conformance
@@ -687,15 +809,16 @@ mod tests {
     /// says why that field must never exist.
     #[test]
     fn the_serialized_shapes_are_exact() {
-        let absent = Provenance::absent("python");
+        let absent = running("python");
         assert_eq!(
             serde_json::to_string(&absent).unwrap(),
-            r#"{"language":"python","semanticTier":"absent"}"#
+            r#"{"language":"python","semanticTier":"absent","reason":"running"}"#
         );
 
         let pending_without_files = Provenance {
             language: "rust".to_string(),
             semantic_tier: SemanticTier::Pending,
+            reason: None,
             since: Some("2026-09-26T10:14:03Z".to_string()),
             pending_files: Vec::new(),
             pending_files_omitted: None,
@@ -716,5 +839,196 @@ mod tests {
             serde_json::to_string(&pending_with_files).unwrap(),
             r#"{"language":"rust","semanticTier":"pending","since":"2026-09-26T10:14:03Z","pendingFiles":["core/src/a.rs","core/src/b.rs"],"pendingFilesOmitted":5}"#
         );
+    }
+
+    /// The error a Python plugin with no pyright on `PATH` records, its
+    /// remedy at the end.
+    const NO_PYRIGHT: &str = "the plugin reported an incomplete whole-project semantic pass: the semantic \
+         engine could not be started: no usable pyright: pyright (PATH): could not run pyright: No such \
+         file or directory (os error 2). Install it with `npm install -g pyright`";
+
+    /// A block whose `reason` is a recorded failure.
+    fn unavailable(language: &str, stale_files: &[&str]) -> Provenance {
+        Provenance {
+            reason: Some(NO_PYRIGHT.to_string()),
+            stale_files: stale_files.iter().map(|file| file.to_string()).collect(),
+            ..Provenance::absent(language)
+        }
+    }
+
+    /// A recorded engine-start failure reads as `absent` with the failure,
+    /// remedy included, as its `reason`.
+    #[test]
+    fn a_recorded_engine_failure_is_disclosed_as_absent_with_its_remedy() {
+        let conn = db();
+        schema::record_language_semantic_pass_failure(&conn, "python", NO_PYRIGHT).unwrap();
+
+        let provenance =
+            disclosed(&conn, &with_semantic_tier("python"), "python", Some("pkg/store.py"), &[]).unwrap();
+
+        assert!(provenance.is_unavailable(), "{provenance:?}");
+        assert_eq!(
+            serde_json::to_value(&provenance).unwrap(),
+            serde_json::json!({ "language": "python", "semanticTier": "absent", "reason": NO_PYRIGHT })
+        );
+    }
+
+    /// A failure longer than [`REASON_MAX_BYTES`] keeps its start and its
+    /// end (the remedy), whichever bytes of a multi-byte character the cut
+    /// points fall on.
+    #[test]
+    fn a_long_failure_keeps_its_start_and_its_remedy_within_the_cap() {
+        let remedy = "Install it with `npm install -g pyright`";
+        for head_pad in 117..=121 {
+            for tail_pad in 0..=2 {
+                let error =
+                    format!("{}{}{}{remedy}", "h".repeat(head_pad), "é".repeat(600), "t".repeat(tail_pad));
+                let conn = db();
+                schema::record_language_semantic_pass_failure(&conn, "python", &error).unwrap();
+
+                let Resolved::Failed { reason } = resolve(&conn, &with_semantic_tier("python"), "python")
+                else {
+                    panic!("a recorded failure resolves as failed")
+                };
+
+                assert!(reason.len() <= REASON_MAX_BYTES, "{} bytes: {reason}", reason.len());
+                assert!(reason.len() + 4 > REASON_MAX_BYTES, "the cap is used, not undershot: {reason}");
+                assert!(reason.starts_with(&error[..117]), "{reason}");
+                assert!(reason.contains(" ... "), "{reason}");
+                assert!(reason.ends_with(remedy), "{reason}");
+            }
+        }
+    }
+
+    /// The plugin-asleep marker is not a failure: the block reads as running.
+    #[test]
+    fn a_plugin_that_was_asleep_reads_as_running_not_failed() {
+        let conn = db();
+        schema::record_language_semantic_pass_failure(&conn, "python", schema::NOT_RUN_REASON).unwrap();
+
+        assert_eq!(resolve(&conn, &with_semantic_tier("python"), "python"), Resolved::Absent);
+        let provenance =
+            disclosed(&conn, &with_semantic_tier("python"), "python", Some("a.py"), &[]).unwrap();
+        assert_eq!(provenance, running("python"));
+        assert!(!provenance.is_unavailable());
+    }
+
+    /// A completed pass discloses nothing even with a failure still stored
+    /// beside it.
+    #[test]
+    fn a_completed_pass_wins_over_a_recorded_failure() {
+        let conn = db();
+        schema::record_language_semantic_pass_failure(&conn, "python", NO_PYRIGHT).unwrap();
+        conn.execute(
+            "UPDATE language_state SET semanticPassAt = CURRENT_TIMESTAMP WHERE language = 'python'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(resolve(&conn, &with_semantic_tier("python"), "python"), Resolved::Silent);
+    }
+
+    /// The failed-cause sentence says the tier is not available and to grep,
+    /// never to wait.
+    #[test]
+    fn the_unavailable_sentence_says_grep_and_not_wait() {
+        let sentence = session_hints::PROVENANCE_UNAVAILABLE;
+        assert!(sentence.contains("not available"), "{sentence}");
+        assert!(sentence.contains("grep"), "{sentence}");
+        assert!(!sentence.to_lowercase().contains("later"), "{sentence}");
+    }
+
+    /// A failed block gets the unavailable sentence and a running one the
+    /// running sentence, each once per session under its own key: spending
+    /// either, in either order, leaves the other to be sent.
+    #[test]
+    fn the_running_and_the_unavailable_sentences_have_separate_keys() {
+        let failed = unavailable("python", &[]);
+        let running = running("rust");
+        for (first, first_sentence, second, second_sentence) in [
+            (&failed, session_hints::PROVENANCE_UNAVAILABLE, &running, session_hints::PROVENANCE),
+            (&running, session_hints::PROVENANCE, &failed, session_hints::PROVENANCE_UNAVAILABLE),
+        ] {
+            let hints = SessionHints::default();
+            assert_eq!(hint_sentences(Some(first), false, &hints, true), [Some(first_sentence), None, None]);
+            assert_eq!(hint_sentences(Some(first), false, &hints, true), [None, None, None], "sent once");
+            assert_eq!(
+                hint_sentences(Some(second), false, &hints, true),
+                [Some(second_sentence), None, None]
+            );
+            assert_eq!(hint_sentences(Some(second), false, &hints, true), [None, None, None], "sent once");
+        }
+    }
+
+    /// The empty-page sentence comes on every empty page, whatever the cause
+    /// and whatever the session has already seen, and never on a page with
+    /// rows.
+    #[test]
+    fn the_empty_page_sentence_comes_on_every_empty_page() {
+        for block in [running("rust"), unavailable("python", &[])] {
+            let hints = SessionHints::default();
+            for call in 0..3 {
+                let [_, _, empty] = hint_sentences(Some(&block), true, &hints, true);
+                assert_eq!(empty, Some(session_hints::PROVENANCE_EMPTY), "call {call}: {block:?}");
+                let [_, _, empty] = hint_sentences(Some(&block), false, &hints, true);
+                assert_eq!(empty, None, "a page with rows, call {call}: {block:?}");
+            }
+        }
+        assert_eq!(hint_sentences(None, true, &SessionHints::default(), true), [None, None, None]);
+    }
+
+    /// A failed block naming `staleFiles` explains them once per session
+    /// under its own key; a failed block naming none neither sends nor spends
+    /// it.
+    #[test]
+    fn a_failed_block_with_stale_files_explains_them_once_per_session() {
+        let hints = SessionHints::default();
+        let plain = unavailable("python", &[]);
+        let stale = unavailable("python", &["pkg/store.py"]);
+
+        assert_eq!(
+            hint_sentences(Some(&plain), false, &hints, true),
+            [Some(session_hints::PROVENANCE_UNAVAILABLE), None, None]
+        );
+        assert_eq!(
+            hint_sentences(Some(&stale), false, &hints, true),
+            [None, Some(session_hints::PROVENANCE_STALE), None],
+            "not spent by the block without staleFiles"
+        );
+        assert_eq!(hint_sentences(Some(&stale), false, &hints, true), [None, None, None], "sent once");
+    }
+
+    /// The reserve for a failed block holds the worst block it can disclose:
+    /// a capped reason made of characters JSON escapes, a stale list at its
+    /// byte cap with a count of the rest, and every hint sentence it can
+    /// bring.
+    #[test]
+    fn a_failed_blocks_reserve_holds_its_worst_case_block_and_hints() {
+        let conn = db();
+        let files: Vec<String> = (0..40)
+            .map(|i| format!("src/stale/module_{i:02}/a_fairly_long_implementation_name.py"))
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        mark_pending(&conn, "python", "2026-09-26T10:14:03Z", &files);
+        let error = format!("{}Install it with `npm install -g pyright`", "\"\\".repeat(400));
+        schema::record_language_semantic_pass_failure(&conn, "python", &error).unwrap();
+        let tier = resolve(&conn, &with_semantic_tier("python"), "python");
+
+        let block = tier.clone().disclose(&conn, "python", None, files.iter().copied()).unwrap();
+
+        assert!(block.is_unavailable(), "{block:?}");
+        assert!(block.stale_files_omitted.is_some(), "the list is cut: {block:?}");
+        let hint = [
+            session_hints::PROVENANCE_UNAVAILABLE,
+            session_hints::PROVENANCE_STALE,
+            session_hints::PROVENANCE_EMPTY,
+        ]
+        .join(" ");
+        let needed = r#","provenance":"#.len()
+            + serde_json::to_string(&block).unwrap().len()
+            + r#","hint":"#.len()
+            + serde_json::to_string(&hint).unwrap().len();
+        let reserve = tier.page_reserve("python");
+        assert!(reserve >= needed, "reserve {reserve} < {needed} bytes the block and its hints take");
     }
 }
