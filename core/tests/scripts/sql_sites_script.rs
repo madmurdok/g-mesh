@@ -1,6 +1,7 @@
 //! `scripts/sql-sites.py`: the ratchet on SQL string literals written outside
-//! the index's own modules (`storage/`, `graph/`, `link/`, `model/`). The real
-//! tree passes its allow list; a new literal, a count above its allowance and
+//! the index's own modules (`storage/`, `graph/`, `link/`, `model/`) of
+//! `core/src`, `core-index/src` and `core-base/src`. The real tree passes its
+//! allow list; a new literal, a count above its allowance and
 //! a lowered count left unrecorded each fail; only literals that open with an
 //! uppercase SQL keyword on a live (non-test, non-comment) line count.
 
@@ -25,6 +26,24 @@ fn sql_sites(src: &Path, check: Option<&Path>) -> Output {
     }
     command.current_dir(repo_root()).output().expect("python3 must be on PATH")
 }
+
+/// A run with no `--src` (the real crates) when `base` is `None`, else over
+/// `base`'s `core/src`, `core-index/src` and `core-base/src`.
+fn sql_sites_crates(base: Option<&Path>, check: Option<&Path>) -> Output {
+    let mut command = Command::new("python3");
+    command.arg(repo_root().join("scripts/sql-sites.py"));
+    if let Some(base) = base {
+        for src in CRATE_SRCS {
+            command.arg("--src").arg(base.join(src));
+        }
+    }
+    if let Some(allow) = check {
+        command.arg("--check").arg(allow);
+    }
+    command.current_dir(repo_root()).output().expect("python3 must be on PATH")
+}
+
+const CRATE_SRCS: [&str; 3] = ["core/src", "core-index/src", "core-base/src"];
 
 fn describe(output: &Output) -> String {
     format!(
@@ -79,13 +98,16 @@ fn write(src: &Path, path: &str, contents: &str) {
     fs::write(full, contents).unwrap();
 }
 
-/// A scratch `src` holding a copy of every file the real allow list names:
-/// every other real file has no site, so this tree passes the real list
-/// exactly as `core/src` does.
+/// A scratch repository holding the three crates' `src` and a copy of every
+/// file the real allow list names: every other real file has no site, so
+/// this tree passes the real list exactly as the real crates do.
 fn copy_of_the_allowed_files() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
+    for src in CRATE_SRCS {
+        fs::create_dir_all(dir.path().join(src)).unwrap();
+    }
     for path in allowances().keys() {
-        let contents = fs::read_to_string(repo_root().join("core/src").join(path)).unwrap();
+        let contents = fs::read_to_string(repo_root().join(path)).unwrap();
         write(dir.path(), path, &contents);
     }
     dir
@@ -99,7 +121,7 @@ fn assert_fails_with(output: &Output, message: &str) {
 
 #[test]
 fn the_real_tree_passes_its_allow_list_and_counts_exactly_the_allowances() {
-    let output = sql_sites(&repo_root().join("core/src"), Some(&real_allow()));
+    let output = sql_sites_crates(None, Some(&real_allow()));
 
     assert!(output.status.success(), "{}", describe(&output));
     let (files, total) = counts(&output);
@@ -111,24 +133,24 @@ fn the_real_tree_passes_its_allow_list_and_counts_exactly_the_allowances() {
 #[test]
 fn a_new_sql_literal_fails_the_check_in_an_unlisted_file_and_in_a_listed_one() {
     let src = copy_of_the_allowed_files();
-    let passes = sql_sites(src.path(), Some(&real_allow()));
+    let passes = sql_sites_crates(Some(src.path()), Some(&real_allow()));
     assert!(passes.status.success(), "the copied tree must pass first\n{}", describe(&passes));
 
     write(
         src.path(),
-        "mcp/new_query.rs",
+        "core-index/src/gc/new_query.rs",
         "fn purge(conn: &Connection) {\n    conn.execute(\"DELETE FROM nodes\", []);\n}\n",
     );
-    let output = sql_sites(src.path(), Some(&real_allow()));
-    assert_fails_with(&output, "mcp/new_query.rs: 1 SQL site(s), not in the allow list");
+    let output = sql_sites_crates(Some(src.path()), Some(&real_allow()));
+    assert_fails_with(&output, "core-index/src/gc/new_query.rs: 1 SQL site(s), not in the allow list");
 
-    fs::remove_file(src.path().join("mcp/new_query.rs")).unwrap();
+    fs::remove_file(src.path().join("core-index/src/gc/new_query.rs")).unwrap();
     let (listed, allowed) = allowances().into_iter().next().unwrap();
     let full = src.path().join(&listed);
     let mut contents = fs::read_to_string(&full).unwrap();
     contents.push_str("\nfn one_more() -> &'static str {\n    \"SELECT 1\"\n}\n");
     fs::write(&full, contents).unwrap();
-    let output = sql_sites(src.path(), Some(&real_allow()));
+    let output = sql_sites_crates(Some(src.path()), Some(&real_allow()));
     assert_fails_with(&output, &format!("{listed}: {} SQL site(s), allowed {allowed}", allowed + 1));
 }
 
@@ -152,7 +174,7 @@ fn a_lowered_count_fails_until_its_allowance_is_lowered_too() {
     );
     fs::write(&full, spoiled).unwrap();
 
-    let output = sql_sites(src.path(), Some(&real_allow()));
+    let output = sql_sites_crates(Some(src.path()), Some(&real_allow()));
     assert_fails_with(
         &output,
         &format!(
@@ -168,11 +190,11 @@ fn a_lowered_count_fails_until_its_allowance_is_lowered_too() {
         .map(|(path, count)| format!("{path} {}\n", if path == listed { count - 1 } else { count }))
         .collect();
     fs::write(&lowered, list).unwrap();
-    let output = sql_sites(src.path(), Some(&lowered));
+    let output = sql_sites_crates(Some(src.path()), Some(&lowered));
     assert!(output.status.success(), "a recorded lower count passes\n{}", describe(&output));
 
     fs::remove_file(&full).unwrap();
-    let output = sql_sites(src.path(), Some(&lowered));
+    let output = sql_sites_crates(Some(src.path()), Some(&lowered));
     assert_fails_with(
         &output,
         &format!("{listed}: 0 SQL site(s), allowed {} (lower the allowance to 0)", allowed - 1),
