@@ -87,3 +87,20 @@ Readings:
 - Incremental rows in core are unchanged within noise (-0.1 s). The first `cli` touch (6.62 s, then 4.63, 3.79) is the first rebuild after the cold build settling (the machine was still loaded by the cold tail), not a regression; the settled value 3.79 is within 0.2 s of the baseline.
 - A change in the base crate costs about 0.4-0.6 s more than one in core (touch 3.97 vs 3.5, probe 4.29 vs 3.65): base plus core are rebuilt. The floor is small, so step 2 gives no measurable incremental gain yet; the touched modules are still in core.
 - Cold build is 45 s slower (146 vs 101 s; user 501 vs 443 s). The cold run is single-shot, so the size of the difference is not repeat-checked; the timings report (`cold-timings.html`) shows the split into base and core. Not investigated further in this slice.
+
+### Cold-build A/B check (after step 2)
+
+The single cold run above (101.3 -> 146.3 s) was rechecked with two alternating cold
+`cargo build -p g-mesh --lib` runs per arm (Rust 1.97.1, sccache off, fresh target dir each):
+
+| run | commit | real s | user s | sys s | load at start (1/5/15 min) |
+|---|---|---|---|---|---|
+| base rep1 | af0ec69d (before split) | 106.14 | 419.55 | 53.76 | 8.29 36.60 26.85 |
+| step 2 rep1 | f78f8b87 | 155.43 | 563.51 | 73.79 | 12.37 30.28 25.55 |
+| base rep2 | af0ec69d (before split) | 156.43 | 563.32 | 72.52 | 32.81 35.99 28.92 |
+| step 2 rep2 | f78f8b87 | 138.99 | 556.74 | 71.64 | 53.49 55.06 38.73 |
+
+The same commit took 106 s and 156 s, with user time rising from 420 to 563 s for identical
+work: the laptop's clock (thermal throttling under back-to-back builds) dominates. These runs
+show no evidence that the split slows the cold build; a cold-build comparison on this machine
+needs cool-down between runs and more repeats.
