@@ -136,3 +136,25 @@ Readings:
 ### Gate for steps 4-5
 
 The cli-touch and mcp-touch incremental rebuilds are shorter than the baseline: cli 2.93 s vs 3.92 s (-25%), mcp 2.78 s vs 3.61 s (-23%), probes -0.7 to -0.8 s, against a repeat spread of at most 0.3 s. Storage did not get shorter: its module is the same cost in the new crate (3.51 s vs 3.57 s touch, 3.82 s vs 3.71 s probe). The absolute rebuild is 3 s either way, and the cooldown difference between runs is an unresolved confound for the size of the cli/mcp gain. The cold build and the cold split are not resolved by this data.
+
+### Control: the baseline commit with the same cool-down (after step 3)
+
+The step-3 run used `COOLDOWN=60` and the baseline did not, so the baseline commit
+(af0ec69d, before any split) was rerun with the step-3 script, `COOLDOWN=60`, Rust 1.97.1,
+sccache off. Raw rows: `docs/results/GM-744/run-2026-12-17-step3-base-cooldown/summary.tsv`.
+Median of 3, seconds:
+
+| row | before split, COOLDOWN=60: real / user | after step 3, COOLDOWN=60: real / user |
+|---|---|---|
+| touch cli | 4.16 / 2.57 | 2.93 / 1.96 |
+| touch mcp | 4.75 / 2.80 | 2.78 / 1.87 |
+| touch storage (core, then core-index) | 4.08 / 2.77 | 3.51 / 2.38 |
+| cold | 100.49 / 420.05 (1 run) | 93.60 / 426.11 (1 run) |
+
+The touch rows of the control ran at load 3-6 and their user time (CPU work, which the clock
+speed affects less than idle waits) is steady across repeats. The control's probe rows ran
+while something else loaded the machine (load up to 75; real 4-13 s) and are not used.
+With the cool-down held equal, the split still makes a core-only change cheaper: user time
+-24% (cli) and -33% (mcp), real about 1.2-2 s shorter. A change in the storage module
+(now in g-mesh-index) is also slightly cheaper (user 2.77 -> 2.38 s). The cold build does not
+differ beyond noise.
