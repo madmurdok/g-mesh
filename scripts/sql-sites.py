@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SQL statements written outside the index's own modules (core/src).
+"""SQL statements written outside the index's own modules (core/src, core-index/src, core-base/src).
 
 A site is a string literal whose first non-whitespace text is an SQL keyword (SELECT, INSERT,
 UPDATE, DELETE, CREATE, DROP, ALTER, PRAGMA, WITH, REPLACE, ATTACH, DETACH, BEGIN, SAVEPOINT,
@@ -9,6 +9,10 @@ outside `storage/`, `graph/`, `link/` and
 the site is attributed to the line of the opening quote. Keywords are uppercase only: lowercase
 would match prose such as "update the index". Test code is `module-cycles.py`'s rule: files under `tests/` or `testdata/`, files named
 `tests.rs`, `*_tests.rs`, `*_test.rs`, and `#[cfg(test)]` items in other files.
+
+Each `--src` root is scanned (default: the three crates' `src`); the owner modules and test files
+are judged by the path relative to that root, and a file is reported by its path relative to the
+roots' common directory (the repository for the default, the root itself for a single `--src`).
 
 Prints `count path` per file with a site, then the total. With `--check ALLOW` it also compares
 each file's count with ALLOW, whose lines read `path count  # reason` (`#` starts a comment), and
@@ -102,32 +106,38 @@ def mask(src, literals=None):
     return "".join(out)
 
 
-def count_sites(src_root):
-    """`{path relative to src_root: number of sites}` for every file with at least one."""
+def count_sites(src_roots):
+    """`{path relative to the roots' common directory: number of sites}` for every file with at least one."""
     cycles = load_module_cycles()
+    roots = [os.path.abspath(root) for root in src_roots]
+    for root in roots:
+        if not os.path.isdir(root):
+            sys.exit(f"sql-sites: {root} is not a directory")
+    base = os.path.commonpath(roots)
     counts = {}
-    for dirpath, _, files in os.walk(src_root):
-        for name in files:
-            if not name.endswith(".rs"):
-                continue
-            path = os.path.join(dirpath, name)
-            rel = os.path.relpath(path, src_root)
-            top = rel.split(os.sep)[0]
-            if top.removesuffix(".rs") in OWNERS or cycles.is_test_file(rel):
-                continue
-            with open(path, encoding="utf-8") as f:
-                src = f.read()
-            literals = []
-            live = cycles.strip_cfg_test(mask(src, literals)).split("\n")
-            if len(live) != src.count("\n") + 1:
-                sys.exit(f"sql-sites: masking changed the line count of {rel}")
-            n = 0
-            for start, body, end in literals:
-                line = src.count("\n", 0, start)
-                if live[line].strip() and SQL.match(src, body, end):
-                    n += 1
-            if n:
-                counts[rel.replace(os.sep, "/")] = n
+    for src_root in roots:
+        for dirpath, _, files in os.walk(src_root):
+            for name in files:
+                if not name.endswith(".rs"):
+                    continue
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, src_root)
+                top = rel.split(os.sep)[0]
+                if top.removesuffix(".rs") in OWNERS or cycles.is_test_file(rel):
+                    continue
+                with open(path, encoding="utf-8") as f:
+                    src = f.read()
+                literals = []
+                live = cycles.strip_cfg_test(mask(src, literals)).split("\n")
+                if len(live) != src.count("\n") + 1:
+                    sys.exit(f"sql-sites: masking changed the line count of {rel}")
+                n = 0
+                for start, body, end in literals:
+                    line = src.count("\n", 0, start)
+                    if live[line].strip() and SQL.match(src, body, end):
+                        n += 1
+                if n:
+                    counts[os.path.relpath(path, base).replace(os.sep, "/")] = n
     return counts
 
 
@@ -165,11 +175,16 @@ def check(counts, allow):
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", default=os.path.join(here, "..", "core", "src"), help="crate src dir (default: core/src)")
+    ap.add_argument(
+        "--src",
+        action="append",
+        help="a crate src dir; repeatable (default: core/src, core-index/src and core-base/src)",
+    )
     ap.add_argument("--check", metavar="ALLOW", help="fail unless every file's count equals its allowance in ALLOW")
     args = ap.parse_args()
 
-    counts = count_sites(args.src)
+    roots = args.src or [os.path.join(here, "..", crate, "src") for crate in ("core", "core-index", "core-base")]
+    counts = count_sites(roots)
     for rel, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
         print(f"{n} {rel}")
     print(f"total {sum(counts.values())}")

@@ -449,12 +449,12 @@ fn core_spawns_selectors_follow_the_plugin_list_of_build_targets() {
 const SCRIPTS_CLOSURE_PATHS: [&str; 10] = [
     "core/src/lib.rs",
     "core/src/log.rs",
-    "core/src/languages.rs",
-    "core/src/languages/tests.rs",
-    "core/src/plugin_manifest.rs",
-    "core/src/plugin_manifest/tests.rs",
-    "core/src/link/symbol_links.rs",
-    "core/src/link/symbol_links/x.rs",
+    "core-index/src/languages.rs",
+    "core-index/src/languages/tests.rs",
+    "core-index/src/plugin_manifest.rs",
+    "core-index/src/plugin_manifest/tests.rs",
+    "core-index/src/link/symbol_links.rs",
+    "core-index/src/link/symbol_links/x.rs",
     "core/src/protocol/types.rs",
     "core/src/protocol/mod.rs",
 ];
@@ -543,16 +543,26 @@ fn every_core_module_the_scripts_tests_use_selects_core_scripts() {
                 continue;
             }
             let b = segments.next().unwrap_or_default();
-            let candidates = [
-                (!b.is_empty()).then(|| format!("core/src/{a}/{b}.rs")),
-                (!b.is_empty()).then(|| format!("core/src/{a}/{b}/mod.rs")),
-                Some(format!("core/src/{a}.rs")),
-                Some(format!("core/src/{a}/mod.rs")),
-            ];
-            let found =
-                candidates.into_iter().flatten().find(|c| repo_root().join(c).is_file()).unwrap_or_else(
-                    || panic!("{file}: g_mesh::{a}::{b} is not a file under {}", src.display()),
-                );
+            // `g_mesh::<module>` re-exports the modules of the crates split out of core.
+            let candidates = ["core/src", "core-index/src", "core-base/src"].map(|src| {
+                [
+                    (!b.is_empty()).then(|| format!("{src}/{a}/{b}.rs")),
+                    (!b.is_empty()).then(|| format!("{src}/{a}/{b}/mod.rs")),
+                    Some(format!("{src}/{a}.rs")),
+                    Some(format!("{src}/{a}/mod.rs")),
+                ]
+            });
+            let found = candidates
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|c| repo_root().join(c).is_file())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{file}: g_mesh::{a}::{b} is not a file under {} or a crate it re-exports",
+                        src.display()
+                    )
+                });
             uses.entry(found).or_insert(file.clone());
         }
     }

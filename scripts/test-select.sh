@@ -34,6 +34,10 @@
 #   `core/tests/scripts/` selects `core-it` and `core-scripts`; any other
 #   `core/src/` path outside SCRIPTS_CLOSURE selects every core section but
 #   `core-scripts`.
+# - `core-index/` (the data-layer modules split out of core) is selected as
+#   `core/src/` is: every core section, and with `--narrow` a `core-index/src/`
+#   path outside SCRIPTS_CLOSURE selects every core section but
+#   `core-scripts`. Its lib tests run in `core-graph` and `core-rest`.
 # - SCRIPTS_CLOSURE holds every core source file the `g-mesh::scripts` tests
 #   reach (they use only `plugin_manifest::read_manifest` and
 #   `languages::CATALOGUE`); a new core use in core/tests/scripts extends it.
@@ -180,13 +184,14 @@ classify() {
 	core/src/cli/*) if [ -n "$narrow" ]; then add core-cli core-rest core-it; else add "${CORE[@]}"; fi ;;
 	core/src/mcp/*) if [ -n "$narrow" ]; then add core-mcp core-it; else add "${CORE[@]}"; fi ;;
 	# SCRIPTS_CLOSURE
-	core/src/lib.rs | core/src/log.rs | core/src/languages.rs | core/src/languages/* | \
-		core/src/plugin_manifest.rs | core/src/plugin_manifest/* | core/src/project_walk.rs | \
-		core/src/storage/language_outcome.rs | \
-		core/src/link/symbol_links.rs | core/src/link/symbol_links/* | core/src/protocol/*)
+	core/src/lib.rs | core-index/src/lib.rs | core/src/log.rs | core-index/src/languages.rs | core-index/src/languages/* | \
+		core-index/src/plugin_manifest.rs | core-index/src/plugin_manifest/* | core/src/project_walk.rs | \
+		core-index/src/storage/language_outcome.rs | \
+		core-index/src/link/symbol_links.rs | core-index/src/link/symbol_links/* | core/src/protocol/*)
 		add "${CORE[@]}"
 		;;
-	core/src/*) if [ -n "$narrow" ]; then add core-it "${CORE_LIB[@]}"; else add "${CORE[@]}"; fi ;;
+	core/src/* | core-index/src/*) if [ -n "$narrow" ]; then add core-it "${CORE_LIB[@]}"; else add "${CORE[@]}"; fi ;;
+	core-index/*) add "${CORE[@]}" ;;
 	core/tests/it/*) if [ -n "$narrow" ]; then add core-it; else add "${CORE[@]}"; fi ;;
 	core/tests/scripts/*) if [ -n "$narrow" ]; then add core-it core-scripts; else add "${CORE[@]}"; fi ;;
 	core/*) add "${CORE[@]}" ;;

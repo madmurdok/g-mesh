@@ -13,8 +13,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn src() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+/// Core's `src` and that of `g-mesh-index`, whose modules core re-exports:
+/// a path below is relative to one of them.
+fn srcs() -> [PathBuf; 2] {
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [core.join("src"), core.join("../core-index/src")]
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -56,15 +59,18 @@ fn production_lines(source: &str) -> Vec<(usize, &str)> {
     kept
 }
 
-/// `rel:line: needle` for every non-test line of a file under `src/` that
+/// `rel:line: needle` for every non-test line of a file under [`srcs`] that
 /// `scope` accepts and that spells one of `needles`.
 fn spellings(scope: impl Fn(&str) -> bool, needles: &[&str]) -> Vec<String> {
-    let src = src();
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    for src in srcs() {
+        let mut found = Vec::new();
+        rust_files(&src, &mut found);
+        files.extend(found.into_iter().map(|file| (src.clone(), file)));
+    }
     files.sort();
     let mut found = Vec::new();
-    for file in files {
+    for (src, file) in files {
         let rel = file.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
         if is_test_file(&rel) || !scope(&rel) {
             continue;

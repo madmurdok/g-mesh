@@ -159,39 +159,37 @@ pub(crate) fn scan_imports(
         if selected.contains(&import.importer) {
             return;
         }
-        if selectors.iter().any(|selector| import.matches(selector)) {
+        if selectors.iter().any(|selector| matches(&import, selector)) {
             selected.insert(import.importer);
         }
     })
 }
 
-impl StoredImport {
-    fn matches(&self, selector: &ImportSelector) -> bool {
-        if !selector.importers.contains(&self.importer) {
-            return false;
-        }
-        match &selector.by {
-            ImportMatch::Specifier(matcher) => self.specifier.as_deref().is_some_and(|s| matcher.matches(s)),
-            ImportMatch::Target { scope_kind, matcher } => {
-                self.target(*scope_kind).is_some_and(|target| matcher.matches(target))
-            }
+fn matches(import: &StoredImport, selector: &ImportSelector) -> bool {
+    if !selector.importers.contains(&import.importer) {
+        return false;
+    }
+    match &selector.by {
+        ImportMatch::Specifier(matcher) => import.specifier.as_deref().is_some_and(|s| matcher.matches(s)),
+        ImportMatch::Target { scope_kind, matcher } => {
+            target(import, *scope_kind).is_some_and(|target| matcher.matches(target))
         }
     }
+}
 
-    /// The stored target of `kind`: the placeholder's own scope while the
-    /// edge is unlinked, otherwise the node it was linked onto.
-    fn target(&self, kind: TargetScopeKind) -> Option<&str> {
-        let wanted = match kind {
-            TargetScopeKind::File => "file",
-            TargetScopeKind::Container => "container",
-        };
-        if let Some(scope_kind) = self.placeholder_scope_kind.as_deref() {
-            return (scope_kind == wanted).then_some(self.placeholder_scope.as_deref()).flatten();
-        }
-        match kind {
-            TargetScopeKind::File => (self.target_kind == "File").then_some(self.target_file.as_str()),
-            TargetScopeKind::Container => self.container_key.as_deref(),
-        }
+/// The stored target of `kind`: the placeholder's own scope while the
+/// edge is unlinked, otherwise the node it was linked onto.
+fn target(import: &StoredImport, kind: TargetScopeKind) -> Option<&str> {
+    let wanted = match kind {
+        TargetScopeKind::File => "file",
+        TargetScopeKind::Container => "container",
+    };
+    if let Some(scope_kind) = import.placeholder_scope_kind.as_deref() {
+        return (scope_kind == wanted).then_some(import.placeholder_scope.as_deref()).flatten();
+    }
+    match kind {
+        TargetScopeKind::File => (import.target_kind == "File").then_some(import.target_file.as_str()),
+        TargetScopeKind::Container => import.container_key.as_deref(),
     }
 }
 

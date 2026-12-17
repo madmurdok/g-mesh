@@ -22,11 +22,11 @@ embed-eval = []
 # Off by default: release and CI builds stay CPU-only and the daemon never
 # reads the switch.
 ep-coreml = ["embed-eval", "ort/coreml", "dep:tracing-subscriber"]
-# Test fixtures other crates' tests link against: `test_plugin`,
-# `embedding::pipeline::test_support` and g-mesh-base's `testkit`. Off by
-# default, so the shipped binary carries none of it; this crate's own tests
-# turn it on through the self dev-dependency below.
-testkit = ["g-mesh-base/testkit"]
+# Test fixtures other crates' tests link against:
+# `embedding::pipeline::test_support` and the `testkit` of g-mesh-base and
+# g-mesh-index. Off by default, so the shipped binary carries none of it; this
+# crate's own tests turn it on through the self dev-dependency below.
+testkit = ["g-mesh-base/testkit", "g-mesh-index/testkit"]
 
 [dependencies]
 anyhow = "1"
@@ -47,6 +47,8 @@ flate2 = "1"
 globset = "0.4"
 # The foundation modules re-exported from `lib.rs`.
 g-mesh-base = { path = "../core-base" }
+# The data-layer modules re-exported from `lib.rs`.
+g-mesh-index = { path = "../core-index" }
 # The wire protocol types, shared verbatim with `plugins/sdk` so core and
 # every SDK-built plugin cannot disagree about the format - see that crate's
 # own module doc for why they were moved out of `protocol::types` rather than
