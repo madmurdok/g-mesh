@@ -41,7 +41,7 @@ pub fn inspect_daemon_lock(root: &Path) -> Result<DaemonLock> {
 /// listening" given, so the judgement is testable without a real socket.
 /// A lock file that cannot be opened reads as "not held": eviction must fail
 /// towards leaving processes alone.
-pub(crate) fn inspect_daemon_lock_in(state_dir: &StateDir, listening: bool) -> Result<DaemonLock> {
+pub fn inspect_daemon_lock_in(state_dir: &StateDir, listening: bool) -> Result<DaemonLock> {
     if listening {
         return Ok(DaemonLock::Serving);
     }

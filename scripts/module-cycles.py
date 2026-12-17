@@ -333,9 +333,23 @@ INLINE_PATH = re.compile(r"(?<![A-Za-z0-9_:])crate((?:::[A-Za-z_][A-Za-z0-9_]*)+
 MACRO_EXPORT = re.compile(r"#\[macro_export\]\s*macro_rules!\s*([A-Za-z_][A-Za-z0-9_]*)")
 
 
+# `g-mesh-base`'s sources: core names its `#[macro_export]` macros as `crate::name` through the
+# `lib.rs` re-export, so they are looked up there as well as under the scanned root.
+BASE_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core-base", "src")
+
+
 def exported_macros(src_root):
     """`#[macro_export]` macro name -> module path of the file defining it (such a macro is named
-    `crate::name` but belongs to that module's crate)."""
+    `crate::name` but belongs to that module's crate). Macros of `g-mesh-base` (BASE_SRC) are
+    included; one defined under `src_root` wins over a same-named one there."""
+    out = {}
+    for root in (BASE_SRC, src_root):
+        if os.path.isdir(root):
+            out.update(_exported_macros_under(root))
+    return out
+
+
+def _exported_macros_under(src_root):
     out = {}
     for dirpath, _, files in os.walk(src_root):
         for f in files:

@@ -129,7 +129,7 @@ pub fn project_dir(root: &Path) -> Result<PathBuf> {
 /// [`project_dir`] under the g-mesh home `home` rather than the one the
 /// environment names, so a test can point it at a temp dir without writing
 /// `G_MESH_HOME`, which every other thread in the process reads.
-pub(crate) fn project_dir_under(home: &Path, root: &Path) -> Result<PathBuf> {
+pub fn project_dir_under(home: &Path, root: &Path) -> Result<PathBuf> {
     Ok(projects_root_under(home).join(project_hash(root)?))
 }
 
@@ -170,7 +170,7 @@ pub(crate) fn ensure_project_dir_under(home: &Path, root: &Path) -> Result<PathB
 }
 
 /// The temp-then-rename write behind [`write_pid_file`], also used for the phase file.
-pub(crate) fn write_state_file_atomic(path: &Path, contents: &str, what: &str) {
+pub fn write_state_file_atomic(path: &Path, contents: &str, what: &str) {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     if let Err(err) = fs::write(&temporary, contents) {
         crate::log_role!("failed to write {what} {}: {err}", temporary.display());
@@ -270,7 +270,7 @@ impl StateDir {
     }
 
     /// [`StateDir::of`] under the g-mesh home `home`.
-    pub(crate) fn of_under(home: &Path, root: &Path) -> Result<Self> {
+    pub fn of_under(home: &Path, root: &Path) -> Result<Self> {
         project_dir_under(home, root).map(Self)
     }
 
@@ -281,7 +281,7 @@ impl StateDir {
     }
 
     /// [`StateDir::ensure`] under the g-mesh home `home`.
-    pub(crate) fn ensure_under(home: &Path, root: &Path) -> Result<Self> {
+    pub fn ensure_under(home: &Path, root: &Path) -> Result<Self> {
         ensure_project_dir_under(home, root).map(Self)
     }
 
@@ -474,14 +474,14 @@ impl StateDir {
     /// [`StateDir::serving_owner`] refuses one without it: a reader may signal
     /// the pid it reads, so a partial record must read as nothing. Best-effort:
     /// a failure reads as `Starting`, which is left alone.
-    pub(crate) fn record_serving_owner(&self, pid: u32) {
+    pub fn record_serving_owner(&self, pid: u32) {
         write_pid_file(&self.serving_file(), pid);
     }
 
     /// Removes the serving record, so a fresh lock holder does not inherit its
     /// predecessor's claim. Called under the lock, which keeps "only the holder
     /// writes this" true.
-    pub(crate) fn clear_serving_owner(&self) {
+    pub fn clear_serving_owner(&self) {
         let path = self.serving_file();
         match fs::remove_file(&path) {
             Ok(()) => {}
@@ -512,7 +512,7 @@ impl StateDir {
 
     /// Records that this process is rebuilding this index on behalf of
     /// `g-mesh <command>`.
-    pub(crate) fn write_rebuild_marker(&self, command: &str) -> Result<()> {
+    pub fn write_rebuild_marker(&self, command: &str) -> Result<()> {
         let path = self.rebuild_marker_file();
         let started =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
@@ -523,7 +523,7 @@ impl StateDir {
     /// Removes the rebuild marker a crashed `g-mesh reindex`/`init` left behind.
     /// Only a normal daemon calls this, after taking the singleton lock; never
     /// the lock acquisition itself, which the rebuild also goes through.
-    pub(crate) fn clear_stale_rebuild_marker(&self) {
+    pub fn clear_stale_rebuild_marker(&self) {
         let path = self.rebuild_marker_file();
         match fs::remove_file(&path) {
             Ok(()) => crate::log_role!("removed a stale rebuild marker {}", path.display()),
@@ -570,9 +570,10 @@ pub fn orphan_sweep_stamp(home: &Path) -> PathBuf {
 /// Creates `state_dir`'s daemon lock file and makes it unopenable (`chmod
 /// 000`). `false` when it still opens (running as root bypasses permissions):
 /// the caller then has nothing to test and says so.
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "testkit")))]
+#[doc(hidden)]
 #[allow(clippy::disallowed_macros)]
-pub(crate) fn make_daemon_lock_unopenable(state_dir: &StateDir) -> bool {
+pub fn make_daemon_lock_unopenable(state_dir: &StateDir) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let path = state_dir.daemon_lock_file();
     File::create(&path).unwrap();
@@ -789,7 +790,8 @@ mod tests {
         ("cli/status/json.rs", "\"projects\""),
     ];
 
-    /// Whether `rel` (under `core/src`, `/`-separated) is a test-only file.
+    /// Whether `rel` (under `core/src` or `core-base/src`, `/`-separated) is a
+    /// test-only file.
     fn is_test_file(rel: &str) -> bool {
         rel.ends_with("/tests.rs")
             || rel == "tests.rs"
@@ -863,11 +865,16 @@ mod tests {
         needles.push(format!("\"{STAGING_PREFIX}"));
         needles.push(format!("{SUSPENDED_SUFFIX}\""));
 
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        rust_files(&src, &mut files);
+        for src in ["core-base/src", "core/src"].map(|dir| workspace.join(dir)) {
+            let mut found = Vec::new();
+            rust_files(&src, &mut found);
+            files.extend(found.into_iter().map(|path| (src.clone(), path)));
+        }
+        assert!(files.len() > 50, "the scan found only {} files", files.len());
         let mut offenders = Vec::new();
-        for file in files {
+        for (src, file) in files {
             let rel = file.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
             if rel == "paths/state_dir.rs" || is_test_file(&rel) {
                 continue;

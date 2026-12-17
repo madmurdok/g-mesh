@@ -22,7 +22,8 @@
 #   and every step that runs a section runs a listed one. `check-ci` proves it
 #   without cargo; `check` runs it first.
 # - `core-rest` is the complement of the other core lib sections, so a new
-#   top-level core module lands in it without an edit here.
+#   top-level core module lands in it without an edit here. It also holds
+#   every test of `g-mesh-base`.
 # - `core-it` is the complement of `core-scripts` within core's `kind(test)`,
 #   so a new core test binary lands in `core-it`, never in no section.
 # - Every section runs with `--workspace` and selects by `package()`, never
@@ -126,7 +127,7 @@ section_filter() {
 	core-daemon) echo 'package(g-mesh) & kind(lib) & test(/^daemon::/)' ;;
 	core-cli) echo 'package(g-mesh) & kind(lib) & test(/^cli::/)' ;;
 	core-graph) echo 'package(g-mesh) & kind(lib) & test(/^(graph|link)::/)' ;;
-	core-rest) echo 'package(g-mesh) & (kind(bin) | (kind(lib) & !test(/^(mcp|daemon|cli|graph|link)::/)))' ;;
+	core-rest) echo '(package(g-mesh) & (kind(bin) | (kind(lib) & !test(/^(mcp|daemon|cli|graph|link)::/)))) | package(g-mesh-base)' ;;
 	sdk) echo 'package(g-mesh-plugin-sdk)' ;;
 	sdk-lsp) echo 'package(g-mesh-plugin-sdk-lsp)' ;;
 	plugin-typescript) echo 'package(g-mesh-plugin-typescript)' ;;

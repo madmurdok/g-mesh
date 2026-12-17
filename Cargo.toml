@@ -35,7 +35,7 @@
 # is exactly the ambiguity this layout is meant to remove.
 [workspace]
 resolver = "2"
-members = ["core", "manifest", "plugins/python", "plugins/rust", "plugins/sdk", "plugins/sdk-lsp", "plugins/typescript", "walk", "wire"]
+members = ["core", "core-base", "manifest", "plugins/python", "plugins/rust", "plugins/sdk", "plugins/sdk-lsp", "plugins/typescript", "walk", "wire"]
 
 [workspace.dependencies]
 tree-sitter = "0.25"

@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 /// Shared with `cli::status`, which compares the same recorded baselines to
 /// count how many files the index still owes work for - it has to read an
 /// `indexed_files` row exactly the way the code that wrote it does.
-pub(crate) fn mtime_millis(metadata: &fs::Metadata) -> Result<i64> {
+pub fn mtime_millis(metadata: &fs::Metadata) -> Result<i64> {
     let modified = metadata.modified().context("filesystem does not report mtimes")?;
     let duration = modified.duration_since(UNIX_EPOCH).context("mtime is before the Unix epoch")?;
     Ok(duration.as_millis() as i64)

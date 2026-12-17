@@ -437,7 +437,7 @@ impl IndexingStatus {
 
     /// [`attach_progress_file`](Self::attach_progress_file) with `interval`
     /// in place of [`PROGRESS_WRITE_INTERVAL`] between throttled writes.
-    pub(crate) fn attach_progress_file_every(&self, path: PathBuf, interval: Duration) {
+    pub fn attach_progress_file_every(&self, path: PathBuf, interval: Duration) {
         {
             let mut file = self.0.progress_file.lock().unwrap();
             file.path = Some(path);
@@ -453,7 +453,7 @@ impl IndexingStatus {
     /// landing during the purge left the directory behind (GM-605). Each writer
     /// holds its mutex across the whole write, so once this returns no write is
     /// in flight and none can start.
-    pub(crate) fn detach_state_files(&self) {
+    pub fn detach_state_files(&self) {
         *self.0.phase_file.lock().unwrap() = None;
         self.0.progress_file.lock().unwrap().path = None;
     }
@@ -670,7 +670,7 @@ impl IndexingStatus {
 }
 
 /// `48210` as `"48,210"`.
-pub(crate) fn group_thousands(n: u64) -> String {
+pub fn group_thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, digit) in digits.chars().enumerate() {
