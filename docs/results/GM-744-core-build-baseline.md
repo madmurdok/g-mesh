@@ -64,3 +64,26 @@ docs/results/GM-744/measure-core-build.sh [--dry-run | --tiny | --probe-only] [r
 ```
 
 `--probe-only` skips the cold build and touch rows and reuses the warm target (one unrecorded warm-up build); an exit trap restores the probed files. Env: `TARGET`, `REPEATS` (default 3), `OUT` (default `docs/results/GM-744/run-<timestamp>`). Run it as one background job with no other cargo running. CI times: `gh run list --workflow ci.yml`, pick the last `workflow_dispatch` run that succeeded, `gh run download <id> -n junit-aarch64-apple-darwin -D <dir>`, and read the `time` attribute of the root `<testsuites>` in each `junit-<section>.xml`.
+
+## After step 2 (GM-746, g-mesh-base)
+
+Measured 2026-12-17 on `release-4.38.0` at f78f8b87 (merge of GM-746: `g-mesh-base` extracted from core). Same machine, toolchain 1.97.1, sccache off, same target dir and script as the baseline; raw: `GM-744/run-2026-12-17-step2/summary.tsv` and `cold-timings.html`. The script got one optional env, `EXTRA_FILE` (a fourth touch/probe row); the default set is unchanged. Here `EXTRA_FILE=core-base/src/paths.rs`. `cargo build -p g-mesh --lib` now also builds `g-mesh-base`.
+
+Machine state: idle before the run (`uptime` load 3.50/5.31/6.72, no cargo/rustc; Chrome and Terminal in the background, as in the baseline). Cold start load 3.99. The high 1-minute loads before the touch rows are the tail of the cold build, as in the baseline. Rows are CPU-bound: real is about user + sys (3.5 s vs 2.4 + 1.2), so nothing waited.
+
+| Stage | baseline median real s | step 2 real s (3 repeats) | step 2 median real | delta real | step 2 user / sys (median) |
+|---|---|---|---|---|---|
+| cold, `--timings` | 101.30 | 146.29 | 146.29 | +45.0 (+44%) | 500.80 / 68.30 |
+| touch `core/src/cli/mod.rs` | 3.92 | 6.62 / 4.63 / 3.79 | 4.63 | +0.71 | 3.12 / 1.60 |
+| touch `core/src/mcp/mod.rs` | 3.61 | 3.49 / 3.50 / 3.51 | 3.50 | -0.11 | 2.37 / 1.23 |
+| touch `core/src/storage/mod.rs` | 3.57 | 3.47 / 3.47 / 3.55 | 3.47 | -0.10 | 2.36 / 1.23 |
+| touch `core-base/src/paths.rs` (new) | - | 3.97 / 3.98 / 3.95 | 3.97 | n/a | 2.68 / 1.73 |
+| probe `core/src/cli/mod.rs` | 3.73 | 3.65 / 3.70 / 3.60 | 3.65 | -0.08 | 2.50 / 1.25 |
+| probe `core/src/mcp/mod.rs` | 3.76 | 3.63 / 3.69 / 3.67 | 3.67 | -0.09 | 2.52 / 1.25 |
+| probe `core/src/storage/mod.rs` | 3.71 | 3.64 / 3.65 / 3.59 | 3.64 | -0.07 | 2.51 / 1.24 |
+| probe `core-base/src/paths.rs` (new) | - | 4.39 / 4.29 / 4.22 | 4.29 | n/a | 2.93 / 1.78 |
+
+Readings:
+- Incremental rows in core are unchanged within noise (-0.1 s). The first `cli` touch (6.62 s, then 4.63, 3.79) is the first rebuild after the cold build settling (the machine was still loaded by the cold tail), not a regression; the settled value 3.79 is within 0.2 s of the baseline.
+- A change in the base crate costs about 0.4-0.6 s more than one in core (touch 3.97 vs 3.5, probe 4.29 vs 3.65): base plus core are rebuilt. The floor is small, so step 2 gives no measurable incremental gain yet; the touched modules are still in core.
+- Cold build is 45 s slower (146 vs 101 s; user 501 vs 443 s). The cold run is single-shot, so the size of the difference is not repeat-checked; the timings report (`cold-timings.html`) shows the split into base and core. Not investigated further in this slice.

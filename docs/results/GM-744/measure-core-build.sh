@@ -11,7 +11,8 @@
 # Each probe row appends `#[allow(dead_code)] const GM744_PROBE: u32 = <repeat>;` to the file
 # (different value per repeat), builds, and `git checkout -- <file>` restores it; an exit trap
 # restores the files so an interrupted run leaves no edit.
-# Env: REPEATS (default 3), OUT (default <repo>/docs/results/GM-744/run-<date>).
+# Env: EXTRA_FILE (optional, repo-relative path added as a fourth touch/probe row),
+#      REPEATS (default 3), OUT (default <repo>/docs/results/GM-744/run-<date>).
 # Invariants: toolchain is 1.97.1 (the CI pin); sccache is off (a cache hit measures
 # nothing); the target dir is $TARGET (outside the repo), removed before the cold build.
 set -euo pipefail
@@ -32,6 +33,7 @@ export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.97.1
 export RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
 export CARGO_TARGET_DIR="${TARGET:-/Users/valentin/Projects/ClaudeProjects/.data/g-mesh/GM-744/target-measure}"
 TOUCHES=(core/src/cli/mod.rs core/src/mcp/mod.rs core/src/storage/mod.rs)
+[ -z "${EXTRA_FILE:-}" ] || TOUCHES+=("$EXTRA_FILE")
 PKG="-p g-mesh --lib"
 if [ "$TINY" = 1 ]; then PKG="-p g-mesh-wire --lib"; TOUCHES=(wire/src/lib.rs); REPEATS=1; fi
 
