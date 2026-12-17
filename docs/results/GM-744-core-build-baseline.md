@@ -104,3 +104,35 @@ The same commit took 106 s and 156 s, with user time rising from 420 to 563 s fo
 work: the laptop's clock (thermal throttling under back-to-back builds) dominates. These runs
 show no evidence that the split slows the cold build; a cold-build comparison on this machine
 needs cool-down between runs and more repeats.
+
+## After step 3 (GM-747, g-mesh-index)
+
+Measured 2026-12-17 on `release-4.38.0` at a854e13d (merge of GM-747: `g-mesh-index`, directory `core-index`, extracted from core; `core/src/storage` moved into it). Same machine, toolchain 1.97.1, sccache off, same target dir; raw: `GM-744/run-2026-12-17-step3/summary.tsv` and `cold-timings.html`.
+
+Script changes (defaults unchanged): optional `COOLDOWN=<seconds>` sleeps before each recorded build (this run: `COOLDOWN=60`; the baseline and step 2 ran with none, i.e. 0). A default touch point that no longer exists is skipped with a note (`core/src/storage/mod.rs` is gone after step 3; the first attempt died on it, its summary is `GM-744/run-2026-12-17-step3-aborted-summary.tsv`, cold 136.45 s). `EXTRA_FILE=core-index/src/storage/mod.rs`. The `load_before` column is read before the cooldown sleep, so it overstates the load at build start.
+
+Machine state: `uptime` at start load 2.3/9.6/14.2 (tail of the aborted first attempt), no rustc running; a brushwork Python process (about 50% of one core) and Chrome ran in the background. After the run: load 2.63/3.12/5.61. Every row is CPU-bound: real is about user + sys (for example cli touch 2.9 s vs 1.9 + 1.1), nothing waited.
+
+| Stage | baseline median real s | step 2 median real s | step 3 real s (3 repeats) | step 3 median | delta vs baseline | delta vs step 2 | step 3 user / sys (median) |
+|---|---|---|---|---|---|---|---|
+| cold, `--timings` (single run) | 101.30 | 146.29 | 93.60 | 93.60 | -7.7 (-8%) | -52.7 | 426.11 / 56.28 |
+| touch `core/src/cli/mod.rs` | 3.92 | 4.63 (settled 3.79) | 3.09 / 2.93 / 2.81 | 2.93 | -0.99 (-25%) | -1.70 | 1.96 / 1.13 |
+| touch `core/src/mcp/mod.rs` | 3.61 | 3.50 | 2.78 / 2.76 / 2.80 | 2.78 | -0.83 (-23%) | -0.72 | 1.87 / 1.10 |
+| touch `core/src/storage/mod.rs` | 3.57 | 3.47 | file moved | - | - | - | - |
+| touch `core-index/src/storage/mod.rs` (same module, new crate) | - | - | 3.55 / 3.51 / 3.41 | 3.51 | -0.06 vs old storage row | +0.04 | 2.38 / 1.70 |
+| touch `core-base/src/paths.rs` | - | 3.97 | not run | - | - | - | - |
+| probe `core/src/cli/mod.rs` | 3.73 | 3.65 | 2.95 / 2.99 / 2.99 | 2.99 | -0.74 (-20%) | -0.66 | 2.01 / 1.13 |
+| probe `core/src/mcp/mod.rs` | 3.76 | 3.67 | 3.03 / 2.91 / 2.94 | 2.94 | -0.82 (-22%) | -0.73 | 1.99 / 1.13 |
+| probe `core/src/storage/mod.rs` | 3.71 | 3.64 | file moved | - | - | - | - |
+| probe `core-index/src/storage/mod.rs` (same module, new crate) | - | - | 3.82 / 3.85 / 3.77 | 3.82 | +0.11 vs old storage row | +0.18 | 2.67 / 1.76 |
+
+Readings:
+- Noise: the spread of the 3 repeats is 0.28 s on the first row (cli touch, whose first repeat follows the cold build) and 0.04-0.12 s on every other row. Differences under about 0.15 s are noise.
+- Edits in core (cli, mcp) rebuild about 0.7-1.0 s faster than the baseline (20-25%), 3-4 repeats agree and exceed the spread. user time fell too (1.9 s vs 2.5-2.7 s), so less CPU work was done per rebuild, or the CPU ran faster.
+- An edit in `core-index` costs about 0.5-0.9 s more than one in core (touch 3.51 vs 2.8-2.9, probe 3.82 vs 3.0): index plus core are rebuilt. It is equal to the old in-core storage row (3.57 / 3.71) within noise: the module moved to a crate and its rebuild cost did not change.
+- Confound: the baseline and step 2 ran without cooldown, this run with 60 s before each build, and the Intel laptop throttles (see the A/B section above). The part of the 0.7-1.0 s gain that comes from a cooler CPU is not separable from this data; the baseline was not rerun with COOLDOWN on the pre-split commit.
+- Cold: 93.6 s, a single run (the aborted first attempt of the same commit measured 136.5 s, with the same cooldown): the two runs of one commit differ by 43 s, as in the A/B section. No cold conclusion.
+
+### Gate for steps 4-5
+
+The cli-touch and mcp-touch incremental rebuilds are shorter than the baseline: cli 2.93 s vs 3.92 s (-25%), mcp 2.78 s vs 3.61 s (-23%), probes -0.7 to -0.8 s, against a repeat spread of at most 0.3 s. Storage did not get shorter: its module is the same cost in the new crate (3.51 s vs 3.57 s touch, 3.82 s vs 3.71 s probe). The absolute rebuild is 3 s either way, and the cooldown difference between runs is an unresolved confound for the size of the cli/mcp gain. The cold build and the cold split are not resolved by this data.

@@ -12,6 +12,7 @@
 # (different value per repeat), builds, and `git checkout -- <file>` restores it; an exit trap
 # restores the files so an interrupted run leaves no edit.
 # Env: EXTRA_FILE (optional, repo-relative path added as a fourth touch/probe row),
+#      COOLDOWN (seconds slept before each recorded build, default 0),
 #      REPEATS (default 3), OUT (default <repo>/docs/results/GM-744/run-<date>).
 # Invariants: toolchain is 1.97.1 (the CI pin); sccache is off (a cache hit measures
 # nothing); the target dir is $TARGET (outside the repo), removed before the cold build.
@@ -28,6 +29,7 @@ for a in "$@"; do
 done
 ROOT="${ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}"
 REPEATS="${REPEATS:-3}"
+COOLDOWN="${COOLDOWN:-0}"
 OUT="${OUT:-$ROOT/docs/results/GM-744/run-$(date +%Y%m%d-%H%M%S)}"
 export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.97.1
 export RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER=""
@@ -35,6 +37,12 @@ export CARGO_TARGET_DIR="${TARGET:-/Users/valentin/Projects/ClaudeProjects/.data
 TOUCHES=(core/src/cli/mod.rs core/src/mcp/mod.rs core/src/storage/mod.rs)
 [ -z "${EXTRA_FILE:-}" ] || TOUCHES+=("$EXTRA_FILE")
 PKG=(-p g-mesh --lib)
+# A default touch point that a split moved out of the repo path is skipped, not fatal.
+_t=()
+for f in "${TOUCHES[@]}"; do
+  if [ -e "$ROOT/$f" ]; then _t+=("$f"); else echo "skip missing touch point: $f" >&2; fi
+done
+TOUCHES=("${_t[@]}")
 if [ "$TINY" = 1 ]; then PKG=(-p g-mesh-wire --lib); TOUCHES=(wire/src/lib.rs); REPEATS=1; fi
 
 grep -q 1.97.1 <<<"$(cargo --version)" || { echo "cargo is not 1.97.1: $(cargo --version)" >&2; exit 1; }
@@ -54,6 +62,7 @@ run_build() {
   N=$((N+1))
   local load; load=$(uptime | sed 's/.*load averages*: //')
   if [ "$DRY" = 1 ]; then echo "[$N/$TOTAL] $stage #$rep: /usr/bin/time -p cargo $* (load $load)"; return; fi
+  [ "$COOLDOWN" = 0 ] || sleep "$COOLDOWN"
   local tf="$OUT/time-$N.txt"
   /usr/bin/time -p -o "$tf" cargo "$@" > "$OUT/build-$N.log" 2>&1 || { echo "build failed, see $OUT/build-$N.log" >&2; exit 1; }
   local real user sys
