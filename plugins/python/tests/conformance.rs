@@ -127,8 +127,8 @@ const EXPECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/expect.to
 // is empty with pyright and without it, which is the hazard it records.
 // 14, and 4 semantic, with `[[callers]] coerce`: one caller of two `@overload`
 // stubs is two bound edges only when pyright's hover picks each stub (ADR 0024).
-const EXPECTATIONS: usize = 14;
-const SEMANTIC_EXPECTATIONS: usize = 4;
+const EXPECTATIONS: usize = 15;
+const SEMANTIC_EXPECTATIONS: usize = 5;
 
 /// GM-380: the tripwire above only works if tripping it says what to do.
 ///
@@ -444,17 +444,21 @@ fn the_semantic_tier_is_what_closes_the_receiver_call_gap() {
 
     // Named, not only counted - and named by the row each entry is *missing*
     // rather than by the entry's own index, which is what the report prints and
-    // what a later edit to the file would renumber. These three rows are this
-    // task's own acceptance criteria, one per shape of receiver:
+    // what a later edit to the file would renumber. One row per shape of
+    // receiver:
     //
     //   - a local whose type comes from its initializer;
     //   - a parameter annotated with a base class, and a receiver that is a
     //     call result;
-    //   - the same call spelling resolved to a *subclass's* override.
+    //   - the same call spelling resolved to a *subclass's* override;
+    //   - a local typed by a classmethod factory's return annotation;
+    //   - a dataclass field annotated with the class.
     for row in [
         "missing (expected, not found): pkg/callers.py:through_a_variable",
         "missing (expected, not found): pkg/callers.py:through_a_base_annotation",
         "missing (expected, not found): pkg/callers.py:through_a_subclass",
+        "missing (expected, not found): pkg/callers.py:through_a_factory, \
+         pkg/callers.py:through_an_annotated_field",
     ] {
         assert!(outcome.stdout.contains(row), "the report must say `{row}`:\n{}", outcome.stdout);
     }

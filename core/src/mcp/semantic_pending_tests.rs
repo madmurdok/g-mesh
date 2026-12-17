@@ -725,3 +725,315 @@ async fn a_row_hint_spent_by_find_callers_is_not_repeated_by_the_other_tools() {
     let callees = served(&other, "find_callees", "a1").await;
     assert!(hint_of(&callees).contains(UNRESOLVED_ROW), "a new session gets it: {callees}");
 }
+
+// ---------------------------------------------------------------------------
+// Why the tier is absent: a recorded failure versus a pass still owed.
+// ---------------------------------------------------------------------------
+
+use super::session_hints::{PROVENANCE_EMPTY, PROVENANCE_STALE, PROVENANCE_UNAVAILABLE};
+use super::Answer;
+
+/// A recorded engine-start failure, its remedy at the end.
+const NO_ENGINE: &str = "the plugin reported an incomplete whole-project semantic pass: the semantic engine \
+     could not be started: no usable rust-analyzer. Install it with `rustup component add rust-analyzer`";
+
+fn record_failure(store: &Arc<IndexStore>, error: &str) {
+    store.with(|conn| schema::record_language_semantic_pass_failure(conn, "rust", error)).unwrap();
+}
+
+/// [`ask`] with the whole parameter set: `answer` for the three symbol
+/// tools, `transitive` for `find_implementations`.
+fn ask_as(
+    store: &Arc<IndexStore>,
+    hints: &SessionHints,
+    tool: Tool,
+    id: &str,
+    answer: Option<Answer>,
+    transitive: bool,
+) -> serde_json::Value {
+    let ctx = QueryCtx {
+        capabilities: rust_with_a_semantic_tier(),
+        hints: hints.clone(),
+        ..QueryCtx::for_test(store)
+    };
+    let params = SymbolQueryParams { answer, ..by_id(id) };
+    let result = match tool {
+        Tool::Callers => {
+            ctx.resolve_lazily(find_callers_callees::handle_callers, params).map(|answer| answer.rendered())
+        }
+        Tool::References => {
+            ctx.resolve_lazily(find_references::handle, params).map(|answer| answer.rendered())
+        }
+        Tool::Callees => {
+            ctx.resolve_lazily(find_callers_callees::handle_callees, params).map(|answer| answer.rendered())
+        }
+        Tool::Implementations => ctx
+            .resolve_lazily(
+                find_implementations::dispatch,
+                FindImplementationsParams {
+                    symbol_id: Some(id.to_string()),
+                    transitive: Some(transitive),
+                    ..Default::default()
+                },
+            )
+            .map(|answer| answer.rendered()),
+    }
+    .unwrap();
+    body(&result).0
+}
+
+/// An anchor in [`hint_index`] each tool answers with no rows.
+fn empty_anchor(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Callers | Tool::References => "a1",
+        Tool::Callees => "lonely",
+        Tool::Implementations => "c_impl",
+    }
+}
+
+/// On each of the four tools, a recorded failure is disclosed as `absent`
+/// with the failure as `reason`, and the hint says the tier is unavailable
+/// rather than to ask again later.
+#[test]
+fn each_tool_discloses_a_recorded_failure_and_says_not_to_wait() {
+    let store = hint_index();
+    record_failure(&store, NO_ENGINE);
+    for tool in TOOLS {
+        let body = ask(&store, &SessionHints::default(), tool, mixed_anchor(tool));
+        assert_eq!(
+            body["provenance"],
+            serde_json::json!({ "language": "rust", "semanticTier": "absent", "reason": NO_ENGINE }),
+            "{tool:?}: {body}"
+        );
+        let hint = hint_of(&body);
+        assert!(hint.contains(PROVENANCE_UNAVAILABLE), "{tool:?}: {body}");
+        assert!(!hint.contains(PROVENANCE), "{tool:?}: not the running sentence: {body}");
+    }
+}
+
+/// With no failure recorded, or only the plugin-asleep marker, each tool
+/// discloses the tier as running and sends the running sentence.
+#[test]
+fn each_tool_discloses_an_owed_pass_as_running() {
+    for asleep in [false, true] {
+        let store = hint_index();
+        if asleep {
+            record_failure(&store, schema::NOT_RUN_REASON);
+        }
+        for tool in TOOLS {
+            let body = ask(&store, &SessionHints::default(), tool, mixed_anchor(tool));
+            assert_eq!(
+                body["provenance"],
+                serde_json::json!({ "language": "rust", "semanticTier": "absent", "reason": "running" }),
+                "{tool:?}, asleep {asleep}: {body}"
+            );
+            let hint = hint_of(&body);
+            assert!(hint.contains(PROVENANCE), "{tool:?}, asleep {asleep}: {body}");
+            assert!(!hint.contains(PROVENANCE_UNAVAILABLE), "{tool:?}, asleep {asleep}: {body}");
+        }
+    }
+}
+
+/// The running sentence spent on a session does not suppress the
+/// unavailable one once the pass fails.
+#[test]
+fn a_failure_after_the_running_sentence_still_sends_its_own() {
+    let store = hint_index();
+    let hints = SessionHints::default();
+    let running = ask(&store, &hints, Tool::Callers, "target");
+    assert!(hint_of(&running).contains(PROVENANCE), "{running}");
+
+    record_failure(&store, NO_ENGINE);
+    let failed = ask(&store, &hints, Tool::References, "target");
+
+    assert!(hint_of(&failed).contains(PROVENANCE_UNAVAILABLE), "{failed}");
+}
+
+/// Every empty page carrying `provenance` says that empty is not none, on
+/// every call of one session, for both causes, on rows pages, on count and
+/// files answers and on a transitive walk; a page with rows does not.
+#[test]
+fn an_empty_page_says_empty_is_not_none_on_every_call() {
+    for failed in [false, true] {
+        let store = hint_index();
+        if failed {
+            record_failure(&store, NO_ENGINE);
+        }
+        let hints = SessionHints::default();
+        for call in 0..2 {
+            for tool in TOOLS {
+                let empty = ask(&store, &hints, tool, empty_anchor(tool));
+                assert_eq!(empty["results"], serde_json::json!([]), "{tool:?}: {empty}");
+                assert!(empty["provenance"].is_object(), "{tool:?}: {empty}");
+                assert!(
+                    hint_of(&empty).contains(PROVENANCE_EMPTY),
+                    "{tool:?}, failed {failed}, call {call}: {empty}"
+                );
+
+                let rows = ask(&store, &hints, tool, mixed_anchor(tool));
+                assert!(!hint_of(&rows).contains(PROVENANCE_EMPTY), "{tool:?}: {rows}");
+            }
+            for tool in [Tool::Callers, Tool::References, Tool::Callees] {
+                for answer in [Answer::Count, Answer::Files] {
+                    let empty = ask_as(&store, &hints, tool, empty_anchor(tool), Some(answer), false);
+                    assert_eq!(empty["total"], 0, "{tool:?} {answer:?}: {empty}");
+                    assert!(
+                        hint_of(&empty).contains(PROVENANCE_EMPTY),
+                        "{tool:?} {answer:?}, failed {failed}, call {call}: {empty}"
+                    );
+                    let counted = ask_as(&store, &hints, tool, mixed_anchor(tool), Some(answer), false);
+                    assert!(!hint_of(&counted).contains(PROVENANCE_EMPTY), "{tool:?} {answer:?}: {counted}");
+                }
+            }
+            let walk = ask_as(&store, &hints, Tool::Implementations, "c_impl", None, true);
+            assert_eq!(walk["results"], serde_json::json!([]), "{walk}");
+            assert!(
+                hint_of(&walk).contains(PROVENANCE_EMPTY),
+                "transitive, failed {failed}, call {call}: {walk}"
+            );
+        }
+    }
+}
+
+/// [`after_a_swap`], with `prior` run on the live index before the swap.
+fn swapped_after(prior: impl FnOnce(&Connection)) -> (tempfile::TempDir, Arc<IndexStore>) {
+    let dir = tempfile::tempdir().unwrap();
+    let live_path = dir.path().join("index.db");
+    let staging_path = dir.path().join("staging-rust.db");
+    let mut live = open_staging(&live_path).unwrap();
+    live.execute(
+        "INSERT INTO meta (id, schema_version, indexer_version, lastUsed) VALUES (1, 'x', 'x', 'x')",
+        [],
+    )
+    .unwrap();
+    apply_diff(&mut live, &walk("fn a()")).unwrap();
+    prior(&live);
+
+    let mut staging = open_staging(&staging_path).unwrap();
+    apply_diff(&mut staging, &walk("fn a(x: u32)")).unwrap();
+    language_swap::plan(
+        &mut staging,
+        live_path.to_str().unwrap(),
+        "rust",
+        &TextRule { version: "model" },
+        true,
+    )
+    .unwrap();
+    drop(staging);
+    let capable = HashSet::from(["rust".to_string()]);
+    language_swap::swap(
+        &mut live,
+        &staging_path,
+        None,
+        &SwapBookkeeping {
+            language: "rust",
+            plugin_fingerprint: "fp",
+            semantic_pass_languages: &capable,
+            retried: false,
+        },
+    )
+    .unwrap();
+    (dir, Arc::new(IndexStore::new(live)))
+}
+
+/// A reindex after a recorded failure makes a new pass owed: the language
+/// reads `pending`, with `since` and its `pendingFiles`, not failed. A pass
+/// that then fails again reads as failed, its files as `staleFiles`, and
+/// the hint explains both.
+#[test]
+fn a_reindex_after_a_failure_reads_pending_until_the_pass_fails_again() {
+    let (_dir, store) =
+        swapped_after(|conn| schema::record_language_semantic_pass_failure(conn, "rust", NO_ENGINE).unwrap());
+
+    let pending = callers(&store, by_id("target"));
+    assert_eq!(pending_files(&pending), serde_json::json!(["p.rs"]));
+    assert!(pending["provenance"]["since"].is_string(), "{pending}");
+    assert!(pending["provenance"].get("reason").is_none(), "{pending}");
+
+    record_failure(&store, NO_ENGINE);
+    let failed = callers(&store, by_id("target"));
+    assert_eq!(
+        failed["provenance"],
+        serde_json::json!({
+            "language": "rust",
+            "semanticTier": "absent",
+            "reason": NO_ENGINE,
+            "staleFiles": ["p.rs"],
+        }),
+        "{failed}"
+    );
+    let hint = hint_of(&failed);
+    assert!(hint.contains(PROVENANCE_UNAVAILABLE), "{failed}");
+    assert!(hint.contains(PROVENANCE_STALE), "{failed}");
+}
+
+/// `iface` in `src/anchor.rs`, implemented by 50 types (the walk's fan-out
+/// cap), the first of which is implemented by 50 more; implementor `i` of
+/// each level is in `file(i)`.
+fn two_levels_of_implementors(file: impl Fn(usize) -> String) -> Diff {
+    let mut diff =
+        Diff { upsert_nodes: vec![node("iface", "src/anchor.rs", "trait Iface")], ..Default::default() };
+    for (level, parent) in [("m", "iface"), ("l", "m00")] {
+        for i in 0..50 {
+            let id = format!("{level}{i:02}");
+            diff.upsert_nodes.push(node(&id, &file(i), "struct Impl"));
+            diff.upsert_edges.push(EdgeRecord::new(
+                format!("s{id}"),
+                id,
+                parent,
+                "SUPERTYPE_OF",
+                "tree-sitter",
+                true,
+            ));
+        }
+    }
+    diff
+}
+
+/// A transitive page cut at the byte budget, disclosing a failure whose
+/// capped reason JSON escapes to twice its bytes, a stale list cut by its
+/// cap, and the unavailable and stale sentences: its rows, its `provenance`
+/// block and those sentences fit `MAX_RESPONSE_BYTES` together. Rows are
+/// shorter than the reason on the wire, so a reserve that left the reason
+/// out would overflow. The rest of the envelope (`anchor`, `resumeToken`)
+/// is not part of the block's reserve and is not counted here.
+#[test]
+fn a_page_disclosing_the_largest_failed_block_keeps_its_budget() {
+    let file = |i: usize| format!("src/stale/module_{i:02}/a_fairly_long_implementation_name.rs");
+    let files: Vec<String> = (0..30).map(file).collect();
+    let store = pending_index(&two_levels_of_implementors(file), &files);
+    let error = format!("{}Install it with `rustup component add rust-analyzer`", "\"\\".repeat(400));
+    record_failure(&store, &error);
+
+    let (body, bytes) = implementations(
+        &store,
+        FindImplementationsParams {
+            symbol_id: Some("iface".to_string()),
+            transitive: Some(true),
+            ..Default::default()
+        },
+    );
+
+    let provenance = &body["provenance"];
+    assert_eq!(provenance["semanticTier"], "absent", "{body}");
+    let reason = provenance["reason"].as_str().unwrap_or_else(|| panic!("{body}"));
+    assert!(reason.ends_with("rust-analyzer`"), "{reason}");
+    assert!(provenance["staleFilesOmitted"].as_u64().is_some(), "the stale list is cut: {body}");
+    let hint = hint_of(&body);
+    assert!(hint.contains(PROVENANCE_UNAVAILABLE) && hint.contains(PROVENANCE_STALE), "{body}");
+    assert_eq!(body["truncatedBy"], "responseSize", "rows reach the budget: {body}");
+    let longest_row =
+        body["results"].as_array().unwrap().iter().map(|row| row.to_string().len() + 1).max().unwrap();
+    let escaped_reason = serde_json::to_string(reason).unwrap().len();
+    assert!(longest_row < escaped_reason, "fixture: rows {longest_row} bytes, reason {escaped_reason}");
+    let sentences = serde_json::to_string(&format!("{PROVENANCE_UNAVAILABLE} {PROVENANCE_STALE}")).unwrap();
+    let rows_and_block = body["results"].to_string().len()
+        + r#","provenance":"#.len()
+        + provenance.to_string().len()
+        + r#","hint":"#.len()
+        + sentences.len();
+    assert!(
+        rows_and_block <= MAX_RESPONSE_BYTES,
+        "rows, block and sentences take {rows_and_block} bytes, over {MAX_RESPONSE_BYTES} (page {bytes})"
+    );
+}

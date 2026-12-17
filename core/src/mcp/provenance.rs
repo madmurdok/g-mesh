@@ -840,4 +840,195 @@ mod tests {
             r#"{"language":"rust","semanticTier":"pending","since":"2026-09-26T10:14:03Z","pendingFiles":["core/src/a.rs","core/src/b.rs"],"pendingFilesOmitted":5}"#
         );
     }
+
+    /// The error a Python plugin with no pyright on `PATH` records, its
+    /// remedy at the end.
+    const NO_PYRIGHT: &str = "the plugin reported an incomplete whole-project semantic pass: the semantic \
+         engine could not be started: no usable pyright: pyright (PATH): could not run pyright: No such \
+         file or directory (os error 2). Install it with `npm install -g pyright`";
+
+    /// A block whose `reason` is a recorded failure.
+    fn unavailable(language: &str, stale_files: &[&str]) -> Provenance {
+        Provenance {
+            reason: Some(NO_PYRIGHT.to_string()),
+            stale_files: stale_files.iter().map(|file| file.to_string()).collect(),
+            ..Provenance::absent(language)
+        }
+    }
+
+    /// A recorded engine-start failure reads as `absent` with the failure,
+    /// remedy included, as its `reason`.
+    #[test]
+    fn a_recorded_engine_failure_is_disclosed_as_absent_with_its_remedy() {
+        let conn = db();
+        schema::record_language_semantic_pass_failure(&conn, "python", NO_PYRIGHT).unwrap();
+
+        let provenance =
+            disclosed(&conn, &with_semantic_tier("python"), "python", Some("pkg/store.py"), &[]).unwrap();
+
+        assert!(provenance.is_unavailable(), "{provenance:?}");
+        assert_eq!(
+            serde_json::to_value(&provenance).unwrap(),
+            serde_json::json!({ "language": "python", "semanticTier": "absent", "reason": NO_PYRIGHT })
+        );
+    }
+
+    /// A failure longer than [`REASON_MAX_BYTES`] keeps its start and its
+    /// end (the remedy), whichever bytes of a multi-byte character the cut
+    /// points fall on.
+    #[test]
+    fn a_long_failure_keeps_its_start_and_its_remedy_within_the_cap() {
+        let remedy = "Install it with `npm install -g pyright`";
+        for head_pad in 117..=121 {
+            for tail_pad in 0..=2 {
+                let error =
+                    format!("{}{}{}{remedy}", "h".repeat(head_pad), "é".repeat(600), "t".repeat(tail_pad));
+                let conn = db();
+                schema::record_language_semantic_pass_failure(&conn, "python", &error).unwrap();
+
+                let Resolved::Failed { reason } = resolve(&conn, &with_semantic_tier("python"), "python")
+                else {
+                    panic!("a recorded failure resolves as failed")
+                };
+
+                assert!(reason.len() <= REASON_MAX_BYTES, "{} bytes: {reason}", reason.len());
+                assert!(reason.len() + 4 > REASON_MAX_BYTES, "the cap is used, not undershot: {reason}");
+                assert!(reason.starts_with(&error[..117]), "{reason}");
+                assert!(reason.contains(" ... "), "{reason}");
+                assert!(reason.ends_with(remedy), "{reason}");
+            }
+        }
+    }
+
+    /// The plugin-asleep marker is not a failure: the block reads as running.
+    #[test]
+    fn a_plugin_that_was_asleep_reads_as_running_not_failed() {
+        let conn = db();
+        schema::record_language_semantic_pass_failure(&conn, "python", schema::NOT_RUN_REASON).unwrap();
+
+        assert_eq!(resolve(&conn, &with_semantic_tier("python"), "python"), Resolved::Absent);
+        let provenance =
+            disclosed(&conn, &with_semantic_tier("python"), "python", Some("a.py"), &[]).unwrap();
+        assert_eq!(provenance, running("python"));
+        assert!(!provenance.is_unavailable());
+    }
+
+    /// A completed pass discloses nothing even with a failure still stored
+    /// beside it.
+    #[test]
+    fn a_completed_pass_wins_over_a_recorded_failure() {
+        let conn = db();
+        schema::record_language_semantic_pass_failure(&conn, "python", NO_PYRIGHT).unwrap();
+        conn.execute(
+            "UPDATE language_state SET semanticPassAt = CURRENT_TIMESTAMP WHERE language = 'python'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(resolve(&conn, &with_semantic_tier("python"), "python"), Resolved::Silent);
+    }
+
+    /// The failed-cause sentence says the tier is not available and to grep,
+    /// never to wait.
+    #[test]
+    fn the_unavailable_sentence_says_grep_and_not_wait() {
+        let sentence = session_hints::PROVENANCE_UNAVAILABLE;
+        assert!(sentence.contains("not available"), "{sentence}");
+        assert!(sentence.contains("grep"), "{sentence}");
+        assert!(!sentence.to_lowercase().contains("later"), "{sentence}");
+    }
+
+    /// A failed block gets the unavailable sentence and a running one the
+    /// running sentence, each once per session under its own key: spending
+    /// either, in either order, leaves the other to be sent.
+    #[test]
+    fn the_running_and_the_unavailable_sentences_have_separate_keys() {
+        let failed = unavailable("python", &[]);
+        let running = running("rust");
+        for (first, first_sentence, second, second_sentence) in [
+            (&failed, session_hints::PROVENANCE_UNAVAILABLE, &running, session_hints::PROVENANCE),
+            (&running, session_hints::PROVENANCE, &failed, session_hints::PROVENANCE_UNAVAILABLE),
+        ] {
+            let hints = SessionHints::default();
+            assert_eq!(hint_sentences(Some(first), false, &hints, true), [Some(first_sentence), None, None]);
+            assert_eq!(hint_sentences(Some(first), false, &hints, true), [None, None, None], "sent once");
+            assert_eq!(
+                hint_sentences(Some(second), false, &hints, true),
+                [Some(second_sentence), None, None]
+            );
+            assert_eq!(hint_sentences(Some(second), false, &hints, true), [None, None, None], "sent once");
+        }
+    }
+
+    /// The empty-page sentence comes on every empty page, whatever the cause
+    /// and whatever the session has already seen, and never on a page with
+    /// rows.
+    #[test]
+    fn the_empty_page_sentence_comes_on_every_empty_page() {
+        for block in [running("rust"), unavailable("python", &[])] {
+            let hints = SessionHints::default();
+            for call in 0..3 {
+                let [_, _, empty] = hint_sentences(Some(&block), true, &hints, true);
+                assert_eq!(empty, Some(session_hints::PROVENANCE_EMPTY), "call {call}: {block:?}");
+                let [_, _, empty] = hint_sentences(Some(&block), false, &hints, true);
+                assert_eq!(empty, None, "a page with rows, call {call}: {block:?}");
+            }
+        }
+        assert_eq!(hint_sentences(None, true, &SessionHints::default(), true), [None, None, None]);
+    }
+
+    /// A failed block naming `staleFiles` explains them once per session
+    /// under its own key; a failed block naming none neither sends nor spends
+    /// it.
+    #[test]
+    fn a_failed_block_with_stale_files_explains_them_once_per_session() {
+        let hints = SessionHints::default();
+        let plain = unavailable("python", &[]);
+        let stale = unavailable("python", &["pkg/store.py"]);
+
+        assert_eq!(
+            hint_sentences(Some(&plain), false, &hints, true),
+            [Some(session_hints::PROVENANCE_UNAVAILABLE), None, None]
+        );
+        assert_eq!(
+            hint_sentences(Some(&stale), false, &hints, true),
+            [None, Some(session_hints::PROVENANCE_STALE), None],
+            "not spent by the block without staleFiles"
+        );
+        assert_eq!(hint_sentences(Some(&stale), false, &hints, true), [None, None, None], "sent once");
+    }
+
+    /// The reserve for a failed block holds the worst block it can disclose:
+    /// a capped reason made of characters JSON escapes, a stale list at its
+    /// byte cap with a count of the rest, and every hint sentence it can
+    /// bring.
+    #[test]
+    fn a_failed_blocks_reserve_holds_its_worst_case_block_and_hints() {
+        let conn = db();
+        let files: Vec<String> = (0..40)
+            .map(|i| format!("src/stale/module_{i:02}/a_fairly_long_implementation_name.py"))
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        mark_pending(&conn, "python", "2026-09-26T10:14:03Z", &files);
+        let error = format!("{}Install it with `npm install -g pyright`", "\"\\".repeat(400));
+        schema::record_language_semantic_pass_failure(&conn, "python", &error).unwrap();
+        let tier = resolve(&conn, &with_semantic_tier("python"), "python");
+
+        let block = tier.clone().disclose(&conn, "python", None, files.iter().copied()).unwrap();
+
+        assert!(block.is_unavailable(), "{block:?}");
+        assert!(block.stale_files_omitted.is_some(), "the list is cut: {block:?}");
+        let hint = [
+            session_hints::PROVENANCE_UNAVAILABLE,
+            session_hints::PROVENANCE_STALE,
+            session_hints::PROVENANCE_EMPTY,
+        ]
+        .join(" ");
+        let needed = r#","provenance":"#.len()
+            + serde_json::to_string(&block).unwrap().len()
+            + r#","hint":"#.len()
+            + serde_json::to_string(&hint).unwrap().len();
+        let reserve = tier.page_reserve("python");
+        assert!(reserve >= needed, "reserve {reserve} < {needed} bytes the block and its hints take");
+    }
 }

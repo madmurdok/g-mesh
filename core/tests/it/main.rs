@@ -86,6 +86,7 @@ mod plugin_spawn_map;
 mod plugins_die_with_daemon;
 mod protocol_conformance;
 mod python_later_binding;
+mod python_without_pyright;
 mod reexport_linking;
 mod reexport_member_linking;
 mod repeated_edits_through_a_warm_plugin;
