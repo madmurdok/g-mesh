@@ -116,3 +116,4 @@ Each decision made from here on gets its own file, added as a row here.
 | 0043 | [The rerank runs the int8 cross-encoder one pair per run, and skips an exact-name window](0043-int8-rerank-one-pair-per-run.md) | Accepted |
 | 0044 | [The rerank model is a selectable variant](0044-qat-reranker-variant.md) | Proposed |
 | 0045 | [The embedding model is a selectable variant, with its own floors and blend weights](0045-embedding-model-variant.md) | Proposed |
+| 0046 | [Language servers are provisioned by g-mesh on a person's command](0046-language-servers-provisioned-on-command.md) | Accepted |
