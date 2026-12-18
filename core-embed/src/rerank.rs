@@ -31,9 +31,9 @@ use sha2::{Digest, Sha256};
 use tokenizers::tokenizer::Tokenizer;
 use tokenizers::TruncationParams;
 
-use crate::embedding::ce_text::split_words;
-use crate::embedding::model::{ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
-use crate::embedding::variant::{EmbedVariant, CRE_L6_BETA, CRE_QAT_BETA};
+use crate::ce_text::split_words;
+use crate::model::{ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
+use crate::variant::{EmbedVariant, CRE_L6_BETA, CRE_QAT_BETA};
 
 /// Which cross-encoder reranks: `[rerank] model` in the global config or
 /// [`RERANK_MODEL_ENV`], `l6` by default (ADR 0044).
@@ -50,32 +50,32 @@ pub enum RerankVariant {
 
 /// Everything pinned for one [`RerankVariant`].
 #[derive(Debug)]
-pub(crate) struct VariantSpec {
+pub struct VariantSpec {
     /// The value `[rerank] model` and [`RERANK_MODEL_ENV`] take.
-    pub(crate) name: &'static str,
+    pub name: &'static str,
     /// The directory name under `~/.g-mesh/models/`, and the flat mirror's
     /// prefix.
-    pub(crate) dir_name: &'static str,
-    pub(crate) repo: &'static str,
+    pub dir_name: &'static str,
+    pub repo: &'static str,
     /// A commit hash, never a branch: the shas below are its files.
-    pub(crate) revision: &'static str,
+    pub revision: &'static str,
     /// Written to [`ONNX_FILE_NAME`] in the model directory.
-    pub(crate) onnx_remote_path: &'static str,
-    pub(crate) onnx_size: u64,
-    pub(crate) onnx_sha256: &'static str,
-    pub(crate) tokenizer_size: u64,
-    pub(crate) tokenizer_sha256: &'static str,
+    pub onnx_remote_path: &'static str,
+    pub onnx_size: u64,
+    pub onnx_sha256: &'static str,
+    pub tokenizer_size: u64,
+    pub tokenizer_sha256: &'static str,
     /// The cosine's weight in the blend `logit + beta * cosine`, fitted
     /// against this variant's logits and each embedding variant's cosines.
-    pub(crate) betas: Betas,
+    pub betas: Betas,
 }
 
 /// One rerank variant's blend weight per embedding variant whose cosines it
 /// blends.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Betas {
-    pub(crate) jina: f64,
-    pub(crate) cre: f64,
+pub struct Betas {
+    pub jina: f64,
+    pub cre: f64,
 }
 
 impl Betas {
@@ -94,7 +94,7 @@ pub(crate) const UNPUBLISHED: &str = "UNPUBLISHED";
 /// Marks a beta not fitted yet: [`RerankVariant::beta`] refuses it.
 pub(crate) const UNFITTED_BETA: f64 = f64::NAN;
 
-pub(crate) const QAT: VariantSpec = VariantSpec {
+pub const QAT: VariantSpec = VariantSpec {
     name: "qat",
     dir_name: "g-mesh-reranker-l6-qat",
     repo: "UNPUBLISHED-hf-org/g-mesh-reranker-l6-qat",
@@ -107,7 +107,7 @@ pub(crate) const QAT: VariantSpec = VariantSpec {
     betas: Betas { jina: UNFITTED_BETA, cre: CRE_QAT_BETA },
 };
 
-pub(crate) const L6: VariantSpec = VariantSpec {
+pub const L6: VariantSpec = VariantSpec {
     name: "l6",
     dir_name: "ms-marco-MiniLM-L6-v2",
     repo: "cross-encoder/ms-marco-MiniLM-L6-v2",
@@ -124,7 +124,7 @@ impl RerankVariant {
     pub const DEFAULT: Self = Self::L6;
     pub const ALL: [Self; 2] = [Self::L6, Self::Qat];
 
-    pub(crate) const fn spec(self) -> &'static VariantSpec {
+    pub const fn spec(self) -> &'static VariantSpec {
         match self {
             Self::Qat => &QAT,
             Self::L6 => &L6,
@@ -158,7 +158,7 @@ impl RerankVariant {
     /// Whether its beta is fitted depends on the embedding variant loaded:
     /// [`Self::fitted_for`].
     pub fn published(self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         if PRETEND_PUBLISHED.with(std::cell::Cell::get) {
             return true;
         }
@@ -182,7 +182,7 @@ impl RerankVariant {
                 "the {} rerank model's blend weight over {embed} cosines is not fitted yet; set {} to \
                  measure it, or {}=l6",
                 self.name(),
-                crate::knobs::RERANK_BETA.name,
+                g_mesh_base::knobs::RERANK_BETA.name,
                 RERANK_MODEL_ENV
             );
         }
@@ -190,7 +190,7 @@ impl RerankVariant {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 thread_local! {
     /// Set by [`pretend_published`]: every variant reads as published on
     /// this thread.
@@ -200,8 +200,8 @@ thread_local! {
 /// Runs `body` with every variant reading as published on this thread, as
 /// publishing `qat` will leave it, so the published path is tested before
 /// the pins change.
-#[cfg(test)]
-pub(crate) fn pretend_published<R>(body: impl FnOnce() -> R) -> R {
+#[cfg(any(test, feature = "testkit"))]
+pub fn pretend_published<R>(body: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -221,7 +221,7 @@ impl std::fmt::Display for RerankVariant {
 
 impl VariantSpec {
     /// Refuses a variant whose repo or commit is still [`UNPUBLISHED`].
-    pub(crate) fn check_published(&self) -> Result<()> {
+    pub fn check_published(&self) -> Result<()> {
         if self.revision.starts_with(UNPUBLISHED) || self.repo.starts_with(UNPUBLISHED) {
             bail!(
                 "the {} rerank model is not published yet, so it cannot be downloaded; put its files \
@@ -235,7 +235,7 @@ impl VariantSpec {
     }
 
     /// Whether `dir` holds both files at their pinned sizes; no sha256.
-    pub(crate) fn sizes_match(&self, dir: &Path) -> bool {
+    pub fn sizes_match(&self, dir: &Path) -> bool {
         [(ONNX_FILE_NAME, self.onnx_size), (TOKENIZER_FILE_NAME, self.tokenizer_size)]
             .iter()
             .all(|(name, size)| std::fs::metadata(dir.join(name)).is_ok_and(|meta| meta.len() == *size))
@@ -244,13 +244,13 @@ impl VariantSpec {
 
 /// Overrides the cross-encoder's directory. Separate from
 /// `G_MESH_MODEL_DIR`, which names the embedding model's own directory.
-pub const RERANK_MODEL_DIR_ENV: &str = crate::knobs::RERANK_MODEL_DIR.name;
+pub const RERANK_MODEL_DIR_ENV: &str = g_mesh_base::knobs::RERANK_MODEL_DIR.name;
 
 /// Selects the [`RerankVariant`], over `[rerank] model`.
-pub const RERANK_MODEL_ENV: &str = crate::knobs::RERANK_MODEL.name;
+pub const RERANK_MODEL_ENV: &str = g_mesh_base::knobs::RERANK_MODEL.name;
 
 /// `off` (any case) switches the rerank off, whatever the global config says.
-pub const RERANK_ENV: &str = crate::knobs::RERANK.name;
+pub const RERANK_ENV: &str = g_mesh_base::knobs::RERANK.name;
 
 /// How many of the embedding ranking's first rows are reordered.
 pub const WINDOW: usize = 30;
@@ -275,7 +275,7 @@ const LOGITS: &str = "logits";
 
 /// Scores (query, text) pairs: one raw logit per text, higher is more
 /// relevant. [`CrossEncoder`] in production; a stub in tests.
-pub(crate) trait Scorer: Send + Sync {
+pub trait Scorer: Send + Sync {
     fn score(&self, query: &str, texts: &[String]) -> Result<Vec<f32>>;
 
     /// Tokens `text` takes on its own, special tokens excluded: the unit
@@ -298,7 +298,7 @@ pub fn rerank_model_dir_from(dir_override: Option<&Path>, variant: RerankVariant
 /// is not read. For tests that need the real cross-encoder.
 #[cfg(test)]
 pub(crate) fn env_rerank_variant() -> RerankVariant {
-    crate::knobs::lookup(RERANK_MODEL_ENV).filter(|value| !value.is_empty()).map_or(
+    g_mesh_base::knobs::lookup(RERANK_MODEL_ENV).filter(|value| !value.is_empty()).map_or(
         RerankVariant::DEFAULT,
         |value| {
             RerankVariant::parse(&value)
@@ -311,7 +311,8 @@ pub(crate) fn env_rerank_variant() -> RerankVariant {
 /// for `variant`, for tests that need the real cross-encoder.
 #[cfg(test)]
 pub(crate) fn env_rerank_model_dir(variant: RerankVariant) -> PathBuf {
-    let dir_override = crate::knobs::os_non_empty(&crate::knobs::RERANK_MODEL_DIR).map(PathBuf::from);
+    let dir_override =
+        g_mesh_base::knobs::os_non_empty(&g_mesh_base::knobs::RERANK_MODEL_DIR).map(PathBuf::from);
     rerank_model_dir_from(dir_override.as_deref(), variant).unwrap()
 }
 
@@ -380,7 +381,7 @@ pub fn blended_order(logits: &[f32], cosines: &[f64], beta: f64) -> Option<Vec<u
 /// ([`split_words`]) equal those of the row's last qualified-name segment,
 /// and are not empty. Segments are split on `::`, `.`, `/`, `#` and `\`
 /// (ADR 0043).
-pub(crate) fn confident(query: &str, top_qualified_name: &str) -> bool {
+pub fn confident(query: &str, top_qualified_name: &str) -> bool {
     let words = split_words(last_segment(top_qualified_name));
     !words.is_empty() && split_words(query) == words
 }
@@ -547,8 +548,8 @@ pub struct RerankSettings {
 
 impl RerankSettings {
     /// `l6` in `model_dir`, with no fallback and its own beta.
-    #[cfg(test)]
-    pub(crate) fn l6(enabled: bool, model_dir: Result<PathBuf>) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn l6(enabled: bool, model_dir: Result<PathBuf>) -> Self {
         Self {
             enabled,
             variant: RerankVariant::L6,
@@ -730,7 +731,7 @@ impl Reranker {
             outcome: OnceLock::new(),
             missing_hint_sent: AtomicBool::new(false),
             outcome_file: OnceLock::new(),
-            log: Box::new(|line| crate::log_line!("{line}")),
+            log: Box::new(|line| g_mesh_base::log_line!("{line}")),
             embed: EmbedVariant::DEFAULT,
         }
     }
@@ -757,8 +758,8 @@ impl Reranker {
     }
 
     /// A rerank with explicit settings and loader, logging to `log`.
-    #[cfg(test)]
-    pub(crate) fn with_parts(
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_parts(
         settings: impl Fn() -> RerankSettings + Send + Sync + 'static,
         loader: impl Fn(&Path) -> Result<Box<dyn Scorer>> + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
@@ -767,7 +768,7 @@ impl Reranker {
     }
 
     /// [`Self::with_parts`] with a loader that sees the variant it loads.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn with_variant_loader(
         settings: impl Fn() -> RerankSettings + Send + Sync + 'static,
         loader: impl Fn(&Path, RerankVariant) -> Result<Box<dyn Scorer>> + Send + Sync + 'static,
@@ -785,8 +786,8 @@ impl Reranker {
     }
 
     /// The real `l6` model in `dir`, switched on, logging to `log`.
-    #[cfg(test)]
-    pub(crate) fn real_at(dir: &Path, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn real_at(dir: &Path, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         let dir = dir.to_path_buf();
         Self::with_variant_loader(
             move || RerankSettings::l6(true, Ok(dir.clone())),
@@ -805,7 +806,7 @@ impl Reranker {
     /// The scorer, loading it on the first call. `None` when the rerank is
     /// switched off, or when the model cannot be loaded: that is logged once,
     /// and every later call answers from the same outcome.
-    pub(crate) fn scorer(&self) -> Option<&dyn Scorer> {
+    pub fn scorer(&self) -> Option<&dyn Scorer> {
         match self.outcome() {
             Outcome::Loaded { scorer, .. } => Some(scorer.as_ref()),
             Outcome::Off | Outcome::Absent | Outcome::Failed => None,
@@ -815,14 +816,14 @@ impl Reranker {
     /// Records the outcome as an [`OutcomeRecord`] at `path` once it is
     /// resolved. Set before the first `search_code` call; a later call is
     /// ignored.
-    pub(crate) fn record_outcome_to(&self, path: PathBuf) {
+    pub fn record_outcome_to(&self, path: PathBuf) {
         let _ = self.outcome_file.set(path);
     }
 
     /// `Absent` or `Failed` on the first call that finds the model so, `None`
     /// on every call after it and whenever the model is loaded or switched
     /// off. Resolves the rerank like [`Self::scorer`].
-    pub(crate) fn take_unavailable_hint(&self) -> Option<RerankOutcome> {
+    pub fn take_unavailable_hint(&self) -> Option<RerankOutcome> {
         let kind = self.outcome().kind();
         (matches!(kind, RerankOutcome::Absent | RerankOutcome::Failed)
             && !self.missing_hint_sent.swap(true, Ordering::Relaxed))
@@ -853,21 +854,21 @@ impl Reranker {
                         "{prefix}rerank model {asked} has no blend weight fitted over {embed} cosines - \
                          search_code ranks with {variant} from {shown_dir} at {variant}'s own beta; set {} \
                          to measure {asked}",
-                        crate::knobs::RERANK_BETA.name,
+                        g_mesh_base::knobs::RERANK_BETA.name,
                         embed = self.embed,
-                        prefix = crate::log::role_prefix()
+                        prefix = g_mesh_base::log::role_prefix()
                     ));
                 } else if let Some(asked) = unpublished {
                     (self.log)(&format!(
                         "{prefix}rerank model {asked} is not published yet - search_code ranks with \
                          {variant} from {shown_dir} at {variant}'s own beta",
-                        prefix = crate::log::role_prefix()
+                        prefix = g_mesh_base::log::role_prefix()
                     ));
                 } else if fallback {
                     (self.log)(&format!(
                         "{prefix}rerank model {selected} is not fetched - search_code ranks with {variant} \
                          from {shown_dir} at {variant}'s own beta until g-mesh model fetch adds it",
-                        prefix = crate::log::role_prefix()
+                        prefix = g_mesh_base::log::role_prefix()
                     ));
                 }
                 let loaded = beta_override.map_or_else(|| variant.beta(self.embed), Ok).and_then(|beta| {
@@ -880,7 +881,7 @@ impl Reranker {
                             format!(
                                 "Its blend weight over {} cosines is not fitted; set {} to measure it.",
                                 self.embed,
-                                crate::knobs::RERANK_BETA.name
+                                g_mesh_base::knobs::RERANK_BETA.name
                             )
                         } else if variant.published() {
                             "Run g-mesh model fetch to enable it.".to_string()
@@ -890,7 +891,7 @@ impl Reranker {
                         (self.log)(&format!(
                             "{prefix}rerank model {variant} is not available ({err:#}) - \
                              search_code keeps the embedding order. {advice}",
-                            prefix = crate::log::role_prefix()
+                            prefix = g_mesh_base::log::role_prefix()
                         ));
                         if dir.as_deref().is_some_and(any_file_absent) {
                             Outcome::Absent
@@ -920,7 +921,7 @@ impl Reranker {
                     (self.log)(&format!(
                         "{prefix}failed to record the rerank outcome at {} ({err:#})",
                         path.display(),
-                        prefix = crate::log::role_prefix()
+                        prefix = g_mesh_base::log::role_prefix()
                     ));
                 }
             }
@@ -932,7 +933,7 @@ impl Reranker {
     /// variant's beta) under `scorer`, or `None` when this call's scoring
     /// fails: logged once per failing call, and the caller keeps the
     /// embedding order.
-    pub(crate) fn order(
+    pub fn order(
         &self,
         scorer: &dyn Scorer,
         query: &str,
@@ -948,7 +949,7 @@ impl Reranker {
                 (self.log)(&format!(
                     "{prefix}the rerank failed for one search_code call ({err:#}) - it keeps the \
                      embedding order",
-                    prefix = crate::log::role_prefix()
+                    prefix = g_mesh_base::log::role_prefix()
                 ));
                 return None;
             }
@@ -960,7 +961,7 @@ impl Reranker {
                  search_code call keeps the embedding order",
                 logits.len(),
                 cosines.len(),
-                prefix = crate::log::role_prefix()
+                prefix = g_mesh_base::log::role_prefix()
             ));
         }
         order
@@ -1022,7 +1023,7 @@ mod tests {
     impl FixtureRow {
         /// This crate's text for the row, its body counted by `tok`.
         fn ce_text(&self, tok: &dyn Fn(&str) -> usize) -> String {
-            let node = crate::embedding::ce_text::CeNode {
+            let node = crate::ce_text::CeNode {
                 kind: self.kind.as_deref(),
                 native_kind: self.native_kind.as_deref(),
                 name: self.name.as_deref(),
@@ -1034,7 +1035,7 @@ mod tests {
                 signature: self.signature.as_deref(),
                 doc_comment: self.doc_comment.as_deref(),
             };
-            crate::embedding::ce_text::ce_text(&node, self.src_lines.as_deref(), tok)
+            crate::ce_text::ce_text(&node, self.src_lines.as_deref(), tok)
         }
     }
 

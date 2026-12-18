@@ -96,14 +96,14 @@ const DROPPED_SECTIONS: &[&str] = &[
 /// signature falls back to the untrimmed text, so the set of nodes with a
 /// vector is exactly the set [`full_text`] gives one: the trim changes what
 /// a node embeds as, never whether it is embedded.
-pub(crate) fn text_to_embed(doc_comment: Option<&str>, signature: Option<&str>) -> Option<String> {
+pub fn text_to_embed(doc_comment: Option<&str>, signature: Option<&str>) -> Option<String> {
     let trimmed = doc_comment.map(structured_doc);
     full_text(trimmed.as_deref(), signature).or_else(|| full_text(doc_comment, signature))
 }
 
-use crate::model::NodeRecord;
-pub(crate) use crate::storage::embed_row::EmbedRow;
-use crate::storage::embed_row::NodeText;
+use g_mesh_index::model::NodeRecord;
+pub(crate) use g_mesh_index::storage::embed_row::EmbedRow;
+use g_mesh_index::storage::embed_row::NodeText;
 
 /// [`node_text`] as storage's [`NodeText`] seam, tagged with the pipeline's
 /// embedding version (`EmbeddingPipeline::text_rule`): what `plan` calls to
@@ -125,16 +125,16 @@ impl NodeText for TextRule<'_> {
 
 /// What [`is_noise`] and [`node_text`] read of a node.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EmbedInput<'a> {
-    pub(crate) kind: &'a str,
-    pub(crate) name: &'a str,
-    pub(crate) qualified_name: &'a str,
+pub struct EmbedInput<'a> {
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub qualified_name: &'a str,
     /// Project-relative, `/`-separated.
-    pub(crate) file_path: &'a str,
-    pub(crate) doc: Option<&'a str>,
-    pub(crate) signature: Option<&'a str>,
+    pub file_path: &'a str,
+    pub doc: Option<&'a str>,
+    pub signature: Option<&'a str>,
     /// The node's file is generated code (`nodes.generated`).
-    pub(crate) generated: bool,
+    pub generated: bool,
 }
 
 impl<'a> From<&'a NodeRecord> for EmbedInput<'a> {
@@ -153,7 +153,7 @@ impl<'a> From<&'a NodeRecord> for EmbedInput<'a> {
 
 impl<'a> EmbedInput<'a> {
     /// Borrows `row`'s columns; the one constructor for a row read from SQL.
-    pub(crate) fn from_row(row: &'a EmbedRow) -> Self {
+    pub fn from_row(row: &'a EmbedRow) -> Self {
         EmbedInput {
             kind: &row.kind,
             name: &row.name,
@@ -192,7 +192,7 @@ pub(crate) fn node_text(input: &EmbedInput) -> Option<String> {
 /// Whether `input` is name-only noise: no doc comment, a non-blank signature
 /// with at most one identifier besides [`SIGNATURE_KEYWORDS`] (the name),
 /// and either a `Module` or a test node (see [`is_test`]).
-pub(crate) fn is_noise(input: &EmbedInput) -> bool {
+pub fn is_noise(input: &EmbedInput) -> bool {
     if input.doc.is_some_and(|doc| !doc.trim().is_empty()) {
         return false;
     }
@@ -206,7 +206,7 @@ pub(crate) fn is_noise(input: &EmbedInput) -> bool {
 /// The backfill's embedding order: every candidate of one tier is embedded
 /// before any of the next, in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum EmbedTier {
+pub enum EmbedTier {
     /// Not a test, `visibility = 'public'`.
     Public,
     /// Not a test, any other visibility.
@@ -217,9 +217,9 @@ pub(crate) enum EmbedTier {
 
 impl EmbedTier {
     /// Every tier, in embedding order.
-    pub(crate) const ALL: [EmbedTier; 3] = [EmbedTier::Public, EmbedTier::Private, EmbedTier::Test];
+    pub const ALL: [EmbedTier; 3] = [EmbedTier::Public, EmbedTier::Private, EmbedTier::Test];
 
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             EmbedTier::Public => "public",
             EmbedTier::Private => "private",
@@ -230,7 +230,7 @@ impl EmbedTier {
 
 /// The tier of a node with this `visibility` (`nodes.visibility`). A test
 /// node is [`EmbedTier::Test`] whatever its visibility.
-pub(crate) fn embed_tier(input: &EmbedInput, visibility: &str) -> EmbedTier {
+pub fn embed_tier(input: &EmbedInput, visibility: &str) -> EmbedTier {
     if is_test(input) {
         EmbedTier::Test
     } else if visibility == "public" {
@@ -301,7 +301,7 @@ fn signature_identifiers(signature: &str) -> usize {
 /// case: nothing to say about this symbol beyond what its name already
 /// carries, so no row is written at all rather than one embedding an empty
 /// or whitespace-only string.
-pub(crate) fn full_text(doc_comment: Option<&str>, signature: Option<&str>) -> Option<String> {
+pub fn full_text(doc_comment: Option<&str>, signature: Option<&str>) -> Option<String> {
     let doc_comment = doc_comment.map(str::trim).filter(|s| !s.is_empty());
     let signature = signature.map(str::trim).filter(|s| !s.is_empty());
 
@@ -462,33 +462,39 @@ fn is_link_only(line: &str) -> bool {
     (t.starts_with("https://") || t.starts_with("http://")) && !t.contains(char::is_whitespace)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
-    // Every test names its control: the code change that must make it fail.
-
+/// The structured-text fixture, shared with `g-mesh`'s eval tests.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub mod fixture {
     /// One case of the fixture `eval/embedding/gm423_text_fixture.py`
     /// writes: a real g-mesh doc comment or a written one, with the text the
     /// Python port of these rules builds for it.
     #[derive(serde::Deserialize)]
-    pub(crate) struct Case {
+    pub struct Case {
         rule: String,
         source: String,
-        pub(crate) doc: Option<String>,
-        pub(crate) signature: Option<String>,
-        pub(crate) expected: Option<String>,
+        pub doc: Option<String>,
+        pub signature: Option<String>,
+        pub expected: Option<String>,
     }
 
     impl Case {
-        pub(crate) fn label(&self) -> String {
+        pub fn label(&self) -> String {
             format!("{} ({})", self.rule, self.source)
         }
     }
 
-    pub(crate) fn fixture() -> Vec<Case> {
+    pub fn fixture() -> Vec<Case> {
         serde_json::from_str(include_str!("testdata/structured_text.json")).unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::fixture;
+    use super::*;
+
+    // Every test names its control: the code change that must make it fail.
 
     /// Production's text equals the Python port's on real doc comments and on
     /// every rule, so the eval runs scored with either describe what ships.

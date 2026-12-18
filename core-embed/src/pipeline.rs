@@ -50,7 +50,7 @@
 //!
 //! [`EmbeddingPipeline::compute`] is the one place every reindex path gets
 //! its vectors from, so it is also the one place the machine-wide embedding
-//! cache ([`crate::embedding::cache`]) sits: a text the cache already holds
+//! cache ([`crate::cache`]) sits: a text the cache already holds
 //! a vector for, under the same model fingerprint, is never embedded again,
 //! and the model is loaded only on the first text it does not hold. Design:
 //! ADR 0007 (`docs/adr/0007-embedding-cache.md`).
@@ -62,21 +62,21 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
-use crate::embedding::cache::{self, EmbeddingCache, Hash, OpenError};
-use crate::embedding::model::{
+use crate::cache::{self, EmbeddingCache, Hash, OpenError};
+use crate::model::{
     default_model_dir_from, embedding_version, EmbeddingModel, EncoderSpec, InferenceOptions, Pooling,
     DEFAULT_MODEL_NAME, ONNX_FILE_NAME, TOKENIZER_FILE_NAME,
 };
-use crate::embedding::rerank::{RerankSettings, Reranker};
-use crate::embedding::text::{node_text, EmbedInput, TextRule};
-use crate::embedding::variant::EmbedVariant;
-use crate::model::Diff;
-use crate::storage::embed_row;
-use crate::storage::vectors::{self, VectorWrite};
+use crate::rerank::{RerankSettings, Reranker};
+use crate::text::{node_text, EmbedInput, TextRule};
+use crate::variant::EmbedVariant;
+use g_mesh_index::model::Diff;
+use g_mesh_index::storage::embed_row;
+use g_mesh_index::storage::vectors::{self, VectorWrite};
 
 /// Turns one text into one vector. [`EmbeddingModel`] in production; a
 /// deterministic fake in tests that count inference calls.
-pub(crate) trait Embedder: Send + Sync {
+pub trait Embedder: Send + Sync {
     fn embed(&self, text: &str) -> Result<Vec<f32>>;
 
     /// Embeds every text; result `i` belongs to `texts[i]` and one text
@@ -98,7 +98,7 @@ impl Embedder for EmbeddingModel {
 
 type Loader = Box<dyn Fn(&Path, EncoderSpec) -> Result<Box<dyn Embedder>> + Send + Sync>;
 
-/// Where the machine-wide embedding cache ([`crate::embedding::cache`])
+/// Where the machine-wide embedding cache ([`crate::cache`])
 /// lives and how large it may grow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheSettings {
@@ -325,7 +325,7 @@ impl EmbeddingPipeline {
     /// The cache is opened at `settings.cache` when it is first needed, or
     /// never for `None`.
     pub fn load(settings: EmbeddingSettings) -> Self {
-        let resolved = resolve_model(&settings.model, |line| crate::log_role!("{line}"));
+        let resolved = resolve_model(&settings.model, |line| g_mesh_base::log_role!("{line}"));
         Self::build(
             resolved,
             settings.model.inference,
@@ -385,7 +385,7 @@ impl EmbeddingPipeline {
     /// for tests that count inference calls. `model_dir` must hold the two
     /// files the cache fingerprints (`model.onnx`, `tokenizer.json`).
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn with_loader(
+    pub fn with_loader(
         model_dir: &Path,
         loader: impl Fn(&Path) -> Result<Box<dyn Embedder>> + Send + Sync + 'static,
         cache: Option<CacheSettings>,
@@ -396,7 +396,7 @@ impl EmbeddingPipeline {
     /// [`Self::with_loader`] for `variant`, whose loader also gets the
     /// encoder spec the production loader would run.
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn with_spec_loader(
+    pub fn with_spec_loader(
         model_dir: &Path,
         variant: EmbedVariant,
         loader: impl Fn(&Path, EncoderSpec) -> Result<Box<dyn Embedder>> + Send + Sync + 'static,
@@ -420,21 +420,21 @@ impl EmbeddingPipeline {
 
     /// This pipeline with `reranker` in place of its own, blending at this
     /// pipeline's embedding variant's betas.
-    #[cfg(test)]
-    pub(crate) fn with_reranker(mut self, reranker: Reranker) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_reranker(mut self, reranker: Reranker) -> Self {
         self.reranker = reranker.for_embed(self.variant());
         self
     }
 
     /// `search_code`'s rerank.
-    pub(crate) fn reranker(&self) -> &Reranker {
+    pub fn reranker(&self) -> &Reranker {
         &self.reranker
     }
 
     /// The variant whose calibrations (similarity floors, rerank blend
     /// betas) apply to this pipeline's cosines: the variant loaded, or jina
     /// for a custom model.
-    pub(crate) fn variant(&self) -> EmbedVariant {
+    pub fn variant(&self) -> EmbedVariant {
         self.variant.unwrap_or(EmbedVariant::Jina)
     }
 
@@ -458,7 +458,7 @@ impl EmbeddingPipeline {
             .get_or_init(|| match self.model_dir().and_then(|dir| (self.loader)(&dir, self.spec)) {
                 Ok(model) => Some(model),
                 Err(err) => {
-                    crate::log_role!(
+                    g_mesh_base::log_role!(
                         "embedding model {:?} is not available ({err:#}) - \
                          indexing will continue without semantic search",
                         self.model_name
@@ -470,7 +470,7 @@ impl EmbeddingPipeline {
     }
 
     /// The `embeddingVersion` this pipeline tags every vector it stores with.
-    pub(crate) fn embedding_version(&self) -> &str {
+    pub fn embedding_version(&self) -> &str {
         &self.version
     }
 
@@ -521,7 +521,7 @@ impl EmbeddingPipeline {
     /// trying anything. Unlike [`is_available`](Self::is_available) this
     /// touches no file: it reads the cached outcome only, and `false` says
     /// nothing either way about a model not yet loaded.
-    pub(crate) fn known_unavailable(&self) -> bool {
+    pub fn known_unavailable(&self) -> bool {
         matches!(self.model.get(), Some(None))
     }
 
@@ -550,7 +550,7 @@ impl EmbeddingPipeline {
         match embedded {
             Ok(embedding) => Some(embedding),
             Err(err) => {
-                crate::log_role!("failed to embed search query ({err:#})");
+                g_mesh_base::log_role!("failed to embed search query ({err:#})");
                 None
             }
         }
@@ -579,7 +579,7 @@ impl EmbeddingPipeline {
     /// The database-free half of [`apply`](Self::apply): returns one
     /// [`ComputedEmbedding`] for each upserted node in `diff` with embeddable
     /// text ([`node_text`]), in `diff`'s order, plus the ids of the upserted
-    /// nodes [`is_noise`](crate::embedding::text::is_noise) filtered out, and
+    /// nodes [`is_noise`](crate::text::is_noise) filtered out, and
     /// adds what it did to `stats`. No embeddings, quickly, if there is
     /// neither a model nor a cache to answer from; the filtered ids are
     /// returned either way, since deleting their vectors needs no model.
@@ -604,7 +604,7 @@ impl EmbeddingPipeline {
         for node in &diff.upsert_nodes {
             let input = EmbedInput::from(node);
             // A generated node's old vector goes the way a noise node's does.
-            if input.generated || crate::embedding::text::is_noise(&input) {
+            if input.generated || crate::text::is_noise(&input) {
                 dropped.push(node.id.clone());
             } else if let Some(text) = node_text(&input) {
                 pending.push((node.id.as_str(), text));
@@ -633,7 +633,7 @@ impl EmbeddingPipeline {
                 let texts: Vec<&str> = misses.iter().map(|&index| pending[index].1.as_str()).collect();
                 let embedded = model.embed_batch(&texts);
                 if embedded.len() != misses.len() {
-                    crate::log_role!(
+                    g_mesh_base::log_role!(
                         "the model returned {} vectors for {} texts - the rest are left unembedded",
                         embedded.len(),
                         misses.len()
@@ -661,7 +661,7 @@ impl EmbeddingPipeline {
                     computed.push(ComputedEmbedding { node_id: node_id.to_string(), embedding, text });
                 }
                 Err(err) => {
-                    crate::log_role!("failed to embed node {node_id} ({err:#}) - it is left unembedded")
+                    g_mesh_base::log_role!("failed to embed node {node_id} ({err:#}) - it is left unembedded")
                 }
             }
         }
@@ -730,11 +730,13 @@ impl EmbeddingPipeline {
         let CacheSlot::Active(active) = &mut *slot else { return };
         let max_bytes = active.settings.max_bytes;
         match active.cache.gc(active.model_id, max_bytes, cache::today()) {
-            Ok(outcome) if outcome.models_dropped > 0 || outcome.entries_evicted > 0 => crate::log_line!(
-                "g-mesh: embedding cache trimmed - {} unused model(s) dropped, {} entries evicted",
-                outcome.models_dropped,
-                outcome.entries_evicted
-            ),
+            Ok(outcome) if outcome.models_dropped > 0 || outcome.entries_evicted > 0 => {
+                g_mesh_base::log_line!(
+                    "g-mesh: embedding cache trimmed - {} unused model(s) dropped, {} entries evicted",
+                    outcome.models_dropped,
+                    outcome.entries_evicted
+                )
+            }
             Ok(_) => {}
             Err(err) => recover(&mut slot, &err, "trim"),
         }
@@ -858,20 +860,20 @@ impl EmbeddingPipeline {
                 None => vectors::delete(conn, node_id),
             });
             if let Err(err) = deleted {
-                crate::log_role!("failed to delete the vector of filtered node {node_id} ({err:#})");
+                g_mesh_base::log_role!("failed to delete the vector of filtered node {node_id} ({err:#})");
             }
         }
         if computed.embeddings.is_empty() {
             return;
         }
-        if let Err(err) = crate::storage::schema::set_embedding_model(conn, &self.version) {
-            crate::log_role!("failed to record the active embedding model ({err:#})");
+        if let Err(err) = g_mesh_index::storage::schema::set_embedding_model(conn, &self.version) {
+            g_mesh_base::log_role!("failed to record the active embedding model ({err:#})");
         }
         for entry in &computed.embeddings {
             match current_embeddable_text(conn, &entry.node_id) {
                 Ok(Some(current_text)) if current_text == entry.text => {
                     if let Err(err) = vectors::insert(conn, &entry.node_id, &entry.embedding, &self.version) {
-                        crate::log_role!(
+                        g_mesh_base::log_role!(
                             "failed to store the embedding for node {} ({err:#}) - it is \
                              left unembedded",
                             entry.node_id
@@ -884,7 +886,7 @@ impl EmbeddingPipeline {
                 // newer content owns re-embedding it; this vector would only
                 // ever be stale.
                 Ok(_) => {}
-                Err(err) => crate::log_role!(
+                Err(err) => g_mesh_base::log_role!(
                     "failed to verify node {} before storing its embedding ({err:#}) - it is \
                      left unembedded",
                     entry.node_id
@@ -907,7 +909,7 @@ fn model_files_exist(dir: &Path) -> bool {
 }
 
 fn log_stats(label: &str, stats: &EmbedStats, elapsed: Duration) {
-    crate::log_role!(
+    g_mesh_base::log_role!(
         "embeddings [{label}]: {} texts, {} cache hits, {} embedded, {} cache errors, {:.1}s",
         stats.texts,
         stats.hits,
@@ -918,7 +920,7 @@ fn log_stats(label: &str, stats: &EmbedStats, elapsed: Duration) {
 }
 
 fn disable_notice(path: &Path, err: &anyhow::Error) {
-    crate::log_line!(
+    g_mesh_base::log_line!(
         "g-mesh: the embedding cache {} cannot be used ({err:#}) - embedding without it until this process exits",
         path.display()
     );
@@ -937,7 +939,7 @@ fn recover(slot: &mut CacheSlot, err: &anyhow::Error, operation: &str) {
         drop(cache);
         reopen(slot, settings, fingerprint, err);
     } else {
-        crate::log_line!("g-mesh: failed to {operation} the embedding cache ({err:#})");
+        g_mesh_base::log_line!("g-mesh: failed to {operation} the embedding cache ({err:#})");
         disable_notice(&settings.path, err);
     }
 }
@@ -982,7 +984,7 @@ pub struct ComputedBatch {
 }
 
 impl ComputedBatch {
-    /// How many of the batch's nodes [`is_noise`](crate::embedding::text::is_noise)
+    /// How many of the batch's nodes [`is_noise`](crate::text::is_noise)
     /// filtered out.
     pub(crate) fn dropped_len(&self) -> usize {
         self.dropped.len()
@@ -1016,8 +1018,8 @@ fn current_embeddable_text(conn: &Connection, node_id: &str) -> Result<Option<St
 /// Embeds one node's [`node_text`] and stores the result, or does nothing
 /// if it has none - the acceptance criterion that a node with neither doc
 /// comment nor signature must not embed an empty string.
-#[cfg(test)]
-pub(crate) fn embed_node(
+#[cfg(any(test, feature = "testkit"))]
+pub fn embed_node(
     model: &EmbeddingModel,
     conn: &Connection,
     node_id: &str,
@@ -1042,9 +1044,9 @@ pub mod test_support {
     use anyhow::Result;
 
     use super::{CacheSettings, Embedder, EmbeddingPipeline};
-    use crate::embedding::cache;
-    use crate::embedding::model::{EncoderSpec, EMBEDDING_DIM, ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
-    use crate::embedding::variant::EmbedVariant;
+    use crate::cache;
+    use crate::model::{EncoderSpec, EMBEDDING_DIM, ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
+    use crate::variant::EmbedVariant;
 
     /// How many times the fake model was loaded, and which texts it
     /// embedded, across every pipeline sharing these counters.
@@ -1214,8 +1216,8 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedding::text::text_to_embed;
-    use crate::model::NodeRecord;
+    use crate::text::text_to_embed;
+    use g_mesh_index::model::NodeRecord;
 
     /// `name`'s settings with its weights in `dir`.
     fn model_at(name: &str, dir: &Path) -> ModelSettings {
@@ -1286,7 +1288,7 @@ mod tests {
         assert!(err.contains("g-mesh model fetch"), "{err}");
         assert!(err.contains("641517466 bytes"), "{err}");
 
-        let int8 = sized_model_dir(crate::embedding::model::DEFAULT_ONNX_SIZE);
+        let int8 = sized_model_dir(crate::model::DEFAULT_ONNX_SIZE);
         let pipeline = EmbeddingPipeline::build_from(
             model_at(DEFAULT_MODEL_NAME, int8.path()),
             CacheSlot::Off,
@@ -1342,13 +1344,13 @@ mod tests {
 
     #[test]
     fn a_disabled_pipeline_applies_as_a_no_op() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
 
         let pipeline = EmbeddingPipeline::disabled();
         let diff = Diff {
-            upsert_nodes: vec![crate::model::NodeRecord::new(
+            upsert_nodes: vec![g_mesh_index::model::NodeRecord::new(
                 "n1",
                 "Function",
                 "foo",
@@ -1379,13 +1381,13 @@ mod tests {
     /// real model.
     #[test]
     fn compute_and_store_compose_to_the_same_no_op_a_disabled_pipeline_gives_apply() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
 
         let pipeline = EmbeddingPipeline::disabled();
         let diff = Diff {
-            upsert_nodes: vec![crate::model::NodeRecord::new(
+            upsert_nodes: vec![g_mesh_index::model::NodeRecord::new(
                 "n1",
                 "Function",
                 "foo",
@@ -1433,9 +1435,9 @@ mod tests {
     /// lock-free window is supposed to cost nothing.
     #[test]
     fn store_writes_the_vector_when_the_nodes_current_content_still_matches_what_was_computed() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         insert_node(&conn, "n1", "Reads a file.", "fn foo()");
 
         let pipeline = EmbeddingPipeline::disabled();
@@ -1473,9 +1475,9 @@ mod tests {
     /// exercising the staleness check and not some other reason.
     #[test]
     fn store_skips_a_node_whose_content_changed_since_the_embedding_was_computed() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         // The node's *current* row - as if a second writer already committed
         // an edit to this file's signature after `compute` read the old one.
         insert_node(&conn, "n1", "Reads a file, now with a path argument.", "fn foo(path: &Path)");
@@ -1507,9 +1509,9 @@ mod tests {
     /// `store`'s own existence check is what actually prevents that orphan.
     #[test]
     fn store_skips_a_node_that_no_longer_exists() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         // No `nodes` row for "n1" at all.
 
         let pipeline = EmbeddingPipeline::disabled();
@@ -1538,8 +1540,8 @@ mod tests {
         cache_at, fake_batching_pipeline, fake_model_dir, fake_pipeline, fake_vector, Counters,
     };
 
-    fn documented(id: &str, doc: &str) -> crate::model::NodeRecord {
-        let mut node = crate::model::NodeRecord::new(id, "Function", id, id, "src/lib.rs", "rust");
+    fn documented(id: &str, doc: &str) -> g_mesh_index::model::NodeRecord {
+        let mut node = g_mesh_index::model::NodeRecord::new(id, "Function", id, id, "src/lib.rs", "rust");
         node.doc_comment = Some(doc.to_string());
         node.signature = Some(format!("fn {id}()"));
         node
@@ -1610,7 +1612,7 @@ mod tests {
         let model_dir = fake_model_dir(&dir.path().join("model"), "fp32 weights");
         assert_ne!(
             std::fs::metadata(model_dir.join(ONNX_FILE_NAME)).unwrap().len(),
-            crate::embedding::model::DEFAULT_ONNX_SIZE
+            crate::model::DEFAULT_ONNX_SIZE
         );
         let diff = diff_of(3);
 
@@ -1693,9 +1695,9 @@ mod tests {
     }
 
     fn index_with(diff: &Diff) -> Connection {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         for node in &diff.upsert_nodes {
             insert_node(
                 &conn,
@@ -1836,7 +1838,7 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&dir.path().join("model"), "unused");
-        let onnx = model_dir.join(crate::embedding::model::ONNX_FILE_NAME);
+        let onnx = model_dir.join(crate::model::ONNX_FILE_NAME);
         std::fs::remove_file(&onnx).unwrap();
         let status = std::process::Command::new("mkfifo").arg(&onnx).status().unwrap();
         assert!(status.success(), "mkfifo failed");
@@ -1948,7 +1950,7 @@ mod tests {
         }
         let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
-            (crate::embedding::model::TEXT_FORM_TAG, digest.as_str()),
+            (crate::model::TEXT_FORM_TAG, digest.as_str()),
             ("structured", "e01665d9df57555d954646f4c91bee489f90d6e07648c9acc4e72a2632d9bb89"),
             "text_to_embed's output changed: change TEXT_FORM_TAG and update this digest"
         );
@@ -2054,14 +2056,14 @@ mod tests {
     /// its pipeline's case.
     #[test]
     fn without_a_model_compute_still_drops_the_noise_and_store_deletes_its_vector() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let failing =
             || EmbeddingPipeline::with_loader(&model_dir, |_dir| anyhow::bail!("no weights here"), None);
         for (label, pipeline) in [("disabled", EmbeddingPipeline::disabled()), ("failing load", failing())] {
             let conn = rusqlite::Connection::open_in_memory().unwrap();
-            crate::storage::schema::ensure_current(&conn, "test").unwrap();
+            g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
             insert_noise_module(&conn, "semantic");
             insert_node(&conn, "read", "Reads a file.", "fn read()");
             vectors::insert(&conn, "semantic", &[1.0, 0.0, 0.0], "v1").unwrap();
@@ -2089,9 +2091,9 @@ mod tests {
     /// signature)` instead of `node_text` stores it.
     #[test]
     fn store_skips_a_vector_for_a_node_that_turned_into_noise() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         insert_noise_module(&conn, "semantic");
 
         let computed = ComputedBatch {
@@ -2223,13 +2225,13 @@ mod tests {
     /// `node_text`, which then embeds it): the generated text reaches the model.
     #[test]
     fn compute_gives_a_generated_node_no_vector_and_embeds_its_sibling() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let counters = Counters::default();
         let pipeline = fake_pipeline(&model_dir, None, &counters);
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         insert_node(&conn, "stub", "Gets the stub.", "fn stub()");
         mark_generated(&conn, "stub", true);
         insert_node(&conn, "hand", "Written by hand.", "fn hand()");
@@ -2259,12 +2261,12 @@ mod tests {
     /// re-send leaves the old vector in place.
     #[test]
     fn a_node_that_turns_generated_loses_its_vector_and_gets_one_back_when_it_stops() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let pipeline = fake_pipeline(&model_dir, None, &Counters::default());
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         insert_node(&conn, "stub", "Gets the stub.", "fn stub()");
         vectors::insert(&conn, "stub", &[1.0, 0.0, 0.0], "v1").unwrap();
 
@@ -2286,9 +2288,9 @@ mod tests {
     /// `node_text` instead of the row's value stores it.
     #[test]
     fn store_skips_a_vector_for_a_node_that_turned_generated() {
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         insert_node(&conn, "stub", "Gets the stub.", "fn stub()");
         mark_generated(&conn, "stub", true);
 
@@ -2314,14 +2316,14 @@ mod tests {
     /// rollback.
     #[test]
     fn vector_write_writes_inside_the_callers_transaction() {
-        use crate::storage::embed_row::NodeText;
+        use g_mesh_index::storage::embed_row::NodeText;
 
-        crate::storage::vectors::register_extension();
+        g_mesh_index::storage::vectors::register_extension();
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let pipeline = fake_pipeline(&model_dir, None, &Counters::default());
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::storage::schema::ensure_current(&conn, "test").unwrap();
+        g_mesh_index::storage::schema::ensure_current(&conn, "test").unwrap();
         insert_node(&conn, "hand", "Written by hand.", "fn hand()");
         let diff = Diff { upsert_nodes: vec![documented("hand", "Written by hand.")], ..Default::default() };
         let computed = pipeline.compute(&diff, &mut EmbedStats::default());
@@ -2345,7 +2347,7 @@ mod tests {
     // -----------------------------------------------------------------
 
     use super::test_support::fake_pipeline_of;
-    use crate::embedding::variant::pretend_published;
+    use crate::variant::pretend_published;
 
     const CRE_PREFIX: &str = "Represent this query for searching relevant code: ";
 
@@ -2531,7 +2533,7 @@ mod tests {
     /// vectors are never stored under CRE's `embeddingVersion`.
     #[test]
     fn a_cre_pipeline_refuses_a_directory_holding_jina() {
-        let jina = sized_model_dir(crate::embedding::model::DEFAULT_ONNX_SIZE);
+        let jina = sized_model_dir(crate::model::DEFAULT_ONNX_SIZE);
         let pipeline =
             EmbeddingPipeline::build_from(model_at("cre", jina.path()), CacheSlot::Off, Reranker::off());
         assert_eq!(pipeline.loaded_variant(), (Some(EmbedVariant::Cre), None));
@@ -2567,7 +2569,7 @@ mod tests {
     fn a_default_cre_not_fetched_falls_back_to_a_fetched_jina() {
         let home = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "embedding::pipeline::tests::not_fetched_child", "--nocapture"])
+            .args(["--exact", "pipeline::tests::not_fetched_child", "--nocapture"])
             .env(NOT_FETCHED_HOME_ENV, home.path())
             .env("HOME", home.path())
             .output()

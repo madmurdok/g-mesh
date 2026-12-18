@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Downloads the weights g-mesh's embedding model needs (see
-# core/src/embedding/model.rs). This is the one network step in the embedding
+# core-embed/src/model.rs). This is the one network step in the embedding
 # path and it is deliberately explicit: nothing in the daemon downloads
 # anything by itself.
 #

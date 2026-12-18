@@ -9,7 +9,7 @@ Arms (each runs in a fresh daemon, so the first search pays the model load):
   off  rerank disabled (G_MESH_RERANK=off), the 4-thread binary
   t4   rerank on, the branch's binary: intra-op threads min(4, physical cores)
   t1   rerank on, a binary built from the same commit with MAX_THREADS = 1
-       (core/src/embedding/rerank.rs) in a throwaway worktree - the design has
+       (core-embed/src/rerank.rs) in a throwaway worktree - the design has
        no runtime thread knob
 
 Per arm: start the shim, outline one file (starts the walk), wait for
@@ -227,7 +227,7 @@ def env_for(arm):
     return env
 
 
-# embeddingVersion of each variant's vectors (core/src/embedding/variant.rs)
+# embeddingVersion of each variant's vectors (core-embed/src/variant.rs)
 EMBED_VERSIONS = {"jina": "jina-embeddings-v2-base-code+int8+structured",
                   "cre": "g-mesh-coderankembed-ft+int8sq+structured"}
 

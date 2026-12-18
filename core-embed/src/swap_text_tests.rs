@@ -4,12 +4,12 @@ use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use crate::embedding::text::TextRule;
-use crate::embedding::EMBEDDING_DIM;
-use crate::model::{Diff, NodeRecord};
-use crate::storage::connection::open_staging;
-use crate::storage::language_swap::{plan, swap, SwapBookkeeping};
-use crate::storage::write::apply_diff;
+use crate::text::TextRule;
+use crate::EMBEDDING_DIM;
+use g_mesh_index::model::{Diff, NodeRecord};
+use g_mesh_index::storage::connection::open_staging;
+use g_mesh_index::storage::language_swap::{plan, swap, SwapBookkeeping};
+use g_mesh_index::storage::write::apply_diff;
 
 /// A rust node `id` in `file`, with `signature`.
 fn node_in(id: &str, file: &str, signature: &str) -> NodeRecord {
@@ -69,7 +69,7 @@ fn a_swap_stages_no_generated_node_and_deletes_the_vector_of_one_that_turned_gen
     )
     .unwrap();
     for id in ["x", "keep"] {
-        crate::storage::vectors::insert(&live, id, &[0.0; EMBEDDING_DIM], "model").unwrap();
+        g_mesh_index::storage::vectors::insert(&live, id, &[0.0; EMBEDDING_DIM], "model").unwrap();
     }
     let mut staging = open_staging(&staging_path).unwrap();
     apply_diff(

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GM-464: the order-parity fixture for search_code's cross-encoder rerank.
 
-Writes core/src/embedding/testdata/rerank_parity.json: for a few NL and name
+Writes core-embed/src/testdata/rerank_parity.json: for a few NL and name
 queries per eval corpus, int8-structured's top-30 (the node's columns,
 cosine), the text search_code's rerank reads for each node
 (gm462_ce_text.build(row, src, "EPB", ce-minilm tokenizer, 48), GM-698), the
@@ -77,7 +77,7 @@ def main():
     ap.add_argument("--corpora", type=Path, help="corpus checkouts (default <work>/corpora)")
     ap.add_argument("--eval-dir", type=Path, default=HERE / "v2", help="holds queries/ (default eval/embedding/v2)")
     ap.add_argument("--st-runs", type=Path, help="int8-structured runs root (default <work>/runs-gm465/<ST>)")
-    ap.add_argument("--out", type=Path, default=HERE.parents[1] / "core/src/embedding/testdata/rerank_parity.json")
+    ap.add_argument("--out", type=Path, default=HERE.parents[1] / "core-embed/src/testdata/rerank_parity.json")
     ap.add_argument("--ce", choices=sorted(R.SHIPPED_CE), default=R.DEFAULT_CE)
     ap.add_argument("--beta", type=float, help="blend beta (default the --ce choice's fitted jina beta)")
     a = ap.parse_args()

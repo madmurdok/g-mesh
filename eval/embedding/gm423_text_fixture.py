@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GM-423: the fixture that pins production's embedded text to the Python port.
 
-Writes core/src/embedding/testdata/structured_text.json: real doc comments
+Writes core-embed/src/testdata/structured_text.json: real doc comments
 from the g-mesh snapshot (work/g-mesh.sqlite) that exercise the structured
 rules (fenced code, indented code, headings, a long later paragraph), plus
 hand-written docs for the rules g-mesh's own code does not use (Google-style
@@ -23,7 +23,7 @@ from pathlib import Path
 from gm423_token_lengths import structured_doc, text_to_embed
 
 EVAL = Path(__file__).resolve().parent
-OUT = EVAL.parent.parent / "core/src/embedding/testdata/structured_text.json"
+OUT = EVAL.parent.parent / "core-embed/src/testdata/structured_text.json"
 PER_RULE = 3
 MAX_DOC_CHARS = 2500
 
