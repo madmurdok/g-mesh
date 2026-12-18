@@ -12,6 +12,10 @@
 //!   - `stop.rs`: a module-level `use` (the control that always worked);
 //!   - `unrelated.rs`: names nothing of `clean`, and must stay out.
 //!
+//! `get_dependencies` Outgoing on `crate_inline.rs`, whose only mention of
+//! its `serde_json` dependency is `serde_json::to_string(..)` with no `use`,
+//! lists that crate's row.
+//!
 //! Control: in `plugins/rust/src/extractor/bodies.rs`, make
 //! `Bodies::visit` skip `block_use_imports` and `Bodies::path_import` return
 //! at once - only `stop.rs` is left, and this fails.
@@ -35,9 +39,15 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-const FILES: [(&str, &str); 8] = [
-    ("Cargo.toml", "[package]\nname = \"krate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-    ("src/lib.rs", "pub mod cli;\npub mod closure;\npub mod inline;\npub mod stop;\npub mod unrelated;\n"),
+const FILES: [(&str, &str); 9] = [
+    (
+        "Cargo.toml",
+        "[package]\nname = \"krate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde_json = \"1\"\n",
+    ),
+    (
+        "src/lib.rs",
+        "pub mod cli;\npub mod closure;\npub mod crate_inline;\npub mod inline;\npub mod stop;\npub mod unrelated;\n",
+    ),
     ("src/cli.rs", "pub mod clean;\n\npub fn dispatch() {\n    clean::run();\n}\n"),
     ("src/cli/clean.rs", "pub fn run() {}\n"),
     (
@@ -47,6 +57,7 @@ const FILES: [(&str, &str); 8] = [
     ("src/inline.rs", "pub fn go() {\n    crate::cli::clean::run();\n}\n"),
     ("src/stop.rs", "use crate::cli::clean::run;\n\npub fn go() {\n    run();\n}\n"),
     ("src/unrelated.rs", "pub fn go() {}\n"),
+    ("src/crate_inline.rs", "pub fn go() -> String {\n    serde_json::to_string(&1).unwrap()\n}\n"),
 ];
 
 struct Project {
@@ -172,4 +183,44 @@ async fn incoming_lists_block_use_inline_path_and_parent_module_importers() {
         "closure `use`, inline path, parent module and module-level `use` must all be importers: {page}"
     );
     assert!(rows.iter().all(|(_, depth)| *depth == 1), "{page}");
+}
+
+/// The `qualifiedName`s of the `Module` rows of `get_dependencies` Outgoing
+/// from `file_path`, one hop, sorted.
+async fn imported_modules(client: &RunningService<RoleClient, ()>, file_path: &str) -> (Vec<String>, Value) {
+    let arguments = json!({ "file_path": file_path, "direction": "Outgoing", "max_depth": 1 })
+        .as_object()
+        .cloned()
+        .expect("arguments are an object");
+    let result = client
+        .call_tool(CallToolRequestParams::new("get_dependencies").with_arguments(arguments))
+        .await
+        .expect("tools/call failed");
+    let page = body(&result);
+    let mut modules: Vec<String> = page["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("results is not an array: {page}"))
+        .iter()
+        .filter(|row| row["kind"] == "Module")
+        .map(|row| {
+            row["qualifiedName"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a row has no qualifiedName: {row}"))
+                .to_string()
+        })
+        .collect();
+    modules.sort();
+    (modules, page)
+}
+
+/// Control: restore the `Container`-only `let ... else { return }` in
+/// `Bodies::path_import` - no row.
+#[tokio::test]
+async fn outgoing_lists_a_crate_named_only_inline() {
+    let project = Project::new();
+    let client = project.connect().await;
+    wait_until_indexed(project.root());
+
+    let (modules, page) = imported_modules(&client, "src/crate_inline.rs").await;
+    assert_eq!(modules, vec!["serde_json".to_string()], "the inline-only dependency must be a row: {page}");
 }
