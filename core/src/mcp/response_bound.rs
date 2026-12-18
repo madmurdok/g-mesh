@@ -73,7 +73,8 @@ pub fn longest_prefix_fitting<T: Serialize>(items: &[T], budget: usize) -> Optio
         serde_json::to_vec(&items[..n]).map(|v| v.len()).unwrap_or(usize::MAX) <= budget
     };
 
-    if fits(items.len()) {
+    // An empty slice is never cut, whatever `budget`: there is no row to keep.
+    if items.is_empty() || fits(items.len()) {
         return None;
     }
 
