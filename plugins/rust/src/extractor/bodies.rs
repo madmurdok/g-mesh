@@ -1365,7 +1365,9 @@ impl Bodies<'_, '_> {
                 }
                 PathTarget::Container(container)
             }
-            PathTarget::ExternalCrate(name) if self.is_known_crate(&name, module) => {
+            PathTarget::ExternalCrate(name)
+                if self.is_known_crate(&name, module) && !self.glob_may_shadow_crate(&name, module) =>
+            {
                 PathTarget::ExternalCrate(name)
             }
             PathTarget::ExternalCrate(_) | PathTarget::Unresolved => return,
@@ -1438,6 +1440,18 @@ impl Bodies<'_, '_> {
             && !PRIMITIVE_TYPES.contains(&first)
             && self.model.lookup_import(&module.key, first).is_none()
             && !self.is_known_crate(first, module)
+    }
+
+    /// Whether `name`, a known crate, may instead name a project module a
+    /// glob `use` of `module` brought in (`pub mod core;` in the crate root,
+    /// then `use crate::*;` and `core::f()`): the conditions of
+    /// [`Self::glob_may_bind`] other than the known-crate exclusion, and a
+    /// module of that name somewhere in this crate. Such a root draws no
+    /// crate edge: a missing edge, never a wrong one.
+    fn glob_may_shadow_crate(&self, name: &str, module: &ModuleCtx) -> bool {
+        self.model.has_glob(&module.key)
+            && self.model.lookup_import(&module.key, name).is_none()
+            && self.project.has_module_named(&module.crate_root, name)
     }
 
     /// Whether `name`, a path root that names no workspace crate, declared
