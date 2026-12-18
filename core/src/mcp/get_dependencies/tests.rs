@@ -389,7 +389,7 @@ fn a_fanout_cut_reports_max_fanout_and_hands_back_no_continuation_field() {
 /// `..._a_resume_chain_covers_the_whole_walk_exactly_once`); what this
 /// tool-level test proves is the same "no continuation is dropped or
 /// double-counted" property one layer up, at the response-size scale
-/// (`bound_walk`'s `prior_visited`/`prior_walked` accumulation) that
+/// (`bound_walk`'s `prior.visited`/`prior.walked` accumulation) that
 /// callers actually see.
 #[test]
 fn a_response_size_cut_is_continued_by_its_token_and_the_chain_covers_everything_once() {
@@ -1526,4 +1526,414 @@ fn a_module_id_miss_never_carries_the_not_indexed_reason() {
     };
     let result = covered(setup(), Some(&python_absent()), params);
     plain_error(&result);
+}
+
+// -----------------------------------------------------------------
+// the whole page, not just its rows, fits MAX_RESPONSE_BYTES
+// -----------------------------------------------------------------
+
+/// A pseudo-random hex string of `len` characters seeded by `seed`: ids gzip
+/// barely shrinks, so a resume token grows with every row it marks visited.
+fn noisy_hex(seed: u64, len: usize) -> String {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from_digit((x & 0xf) as u32, 16).unwrap()
+        })
+        .collect()
+}
+
+/// `a.rs` importing `count` nodes with noisy 68-byte ids, noisy edge ids and
+/// ~470-byte qualified names (a row is ~600 bytes on the wire).
+fn noisy_star(count: usize) -> Arc<IndexStore> {
+    let mut conn = setup();
+    let mut diff = Diff { upsert_nodes: vec![file("a.rs")], ..Default::default() };
+    for i in 0..count as u64 {
+        let id = format!("dep_{}", noisy_hex(i, 64));
+        let qualified = format!("pkg::{}::{id}", "q".repeat(400));
+        diff.upsert_nodes.push(NodeRecord::new(&id, "Type", &id, qualified, "dep.rs", "rust"));
+        let edge = noisy_hex(i + 1_000_000, 64);
+        diff.upsert_edges.push(EdgeRecord::new(edge, "a.rs", &id, "IMPORTS", "tree-sitter", true));
+    }
+    write::apply_diff(&mut conn, &diff).unwrap();
+    Arc::new(IndexStore::new(conn))
+}
+
+/// `a.rs` importing `count` files whose paths are `pad` bytes longer than
+/// `dep000.rs`, all rows the same length.
+fn padded_star(anchor: &str, count: usize, pad: usize) -> Arc<IndexStore> {
+    let mut conn = setup();
+    let mut diff = Diff { upsert_nodes: vec![file(anchor)], ..Default::default() };
+    for i in 0..count {
+        let path = format!("{}dep{i:03}.rs", "p".repeat(pad));
+        diff.upsert_edges.push(EdgeRecord::new(
+            format!("e{i:03}"),
+            anchor,
+            &path,
+            "IMPORTS",
+            "tree-sitter",
+            true,
+        ));
+        diff.upsert_nodes.push(file(&path));
+    }
+    write::apply_diff(&mut conn, &diff).unwrap();
+    Arc::new(IndexStore::new(conn))
+}
+
+/// A session whose once-per-session complete-walk hint is already spent.
+fn spent_session() -> SessionHints {
+    let session = SessionHints::default();
+    let chain = Arc::new(IndexStore::new(import_chain()));
+    assert_eq!(
+        walk_hint_on(&chain, anchored_at("a.rs", Direction::Outgoing), &session),
+        session_hints::WALK_COMPLETE_RUST
+    );
+    session
+}
+
+/// A walk out of (or into) `file_path` wide enough that only the byte cap
+/// can cut it.
+fn wide_walk(file_path: &str, direction: Direction) -> GetDependenciesParams {
+    GetDependenciesParams { max_fanout: Some(10_000), ..anchored_at(file_path, direction) }
+}
+
+/// The continuation of a walk by `token` alone.
+fn resume_with(token: &str) -> GetDependenciesParams {
+    GetDependenciesParams {
+        file_path: None,
+        module_id: None,
+        direction: Direction::Outgoing,
+        max_depth: None,
+        max_fanout: None,
+        resume_token: Some(token.to_string()),
+    }
+}
+
+/// The page `params` answer on `session`: its JSON and its bytes as sent,
+/// the one text block the tool renders.
+fn sent_page(
+    conn: &Arc<IndexStore>,
+    params: GetDependenciesParams,
+    session: &SessionHints,
+) -> (serde_json::Value, usize) {
+    let ctx = QueryCtx {
+        entry_points: ts_entry_points().to_vec(),
+        hints: session.clone(),
+        ..QueryCtx::for_test(conn)
+    };
+    let rendered = super::handle(&ctx, params).unwrap().rendered();
+    assert_eq!(rendered.content.len(), 1, "a walk page renders as one block: {:?}", rendered.content);
+    let text = match &rendered.content[0] {
+        rmcp::model::ContentBlock::Text(text) => text.text.clone(),
+        other => panic!("expected text/json content, got {other:?}"),
+    };
+    (serde_json::from_str(&text).unwrap(), text.len())
+}
+
+/// Every page of the walk `params` starts, following resume tokens to the
+/// end, on one session.
+fn whole_chain(
+    conn: &Arc<IndexStore>,
+    params: GetDependenciesParams,
+    session: &SessionHints,
+) -> Vec<(serde_json::Value, usize)> {
+    let mut pages = vec![sent_page(conn, params, session)];
+    while let Some(token) = pages.last().unwrap().0["resumeToken"].as_str().map(str::to_string) {
+        pages.push(sent_page(conn, resume_with(&token), session));
+        assert!(pages.len() < 1_000, "the chain must converge: {} pages so far", pages.len());
+    }
+    pages
+}
+
+/// Every row id across `pages`, in the order sent.
+fn chain_ids(pages: &[(serde_json::Value, usize)]) -> Vec<String> {
+    pages
+        .iter()
+        .flat_map(|(body, _)| body["results"].as_array().unwrap().iter())
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The pad at which `padded_star`'s page, measured by `bytes_at`, is as long
+/// as it can be within the cap: less than one pad step below it.
+fn pad_just_under_the_cap(bytes_at: impl Fn(usize) -> usize) -> (usize, usize, usize) {
+    let (b0, b1) = (bytes_at(0), bytes_at(1));
+    let step = b1 - b0;
+    let pad = (response_bound::MAX_RESPONSE_BYTES - b0) / step;
+    (pad, bytes_at(pad), step)
+}
+
+/// A fresh page cut by size fits the cap whole: its rows and its resume
+/// token, which marks each of those noisy rows visited, together.
+#[test]
+fn a_size_cut_fresh_page_fits_the_cap_with_its_resume_token() {
+    let conn = noisy_star(120);
+    let (body, bytes) = sent_page(&conn, wide_walk("a.rs", Direction::Outgoing), &SessionHints::default());
+
+    assert_eq!(body["truncatedBy"], "responseSize");
+    let token = body["resumeToken"].as_str().expect("a size cut hands back a token").len();
+    assert!(token > 2_000, "fixture: the token is only {token} bytes");
+    assert!(
+        bytes <= response_bound::MAX_RESPONSE_BYTES,
+        "the page takes {bytes} bytes, over {} ({} rows, token {token} bytes)",
+        response_bound::MAX_RESPONSE_BYTES,
+        body["results"].as_array().unwrap().len()
+    );
+}
+
+/// Each resumed page fits the cap whole, though its token carries the
+/// history of every page before it.
+#[test]
+fn a_resumed_page_with_a_long_resume_history_fits_the_cap_whole() {
+    let conn = noisy_star(120);
+    let pages = whole_chain(&conn, wide_walk("a.rs", Direction::Outgoing), &SessionHints::default());
+
+    assert!(pages.len() >= 4, "fixture: {} pages", pages.len());
+    let longest_token = pages[1..]
+        .iter()
+        .filter_map(|(body, _)| body["resumeToken"].as_str().map(str::len))
+        .max()
+        .unwrap_or(0);
+    assert!(longest_token > 4_000, "fixture: the longest resumed token is {longest_token} bytes");
+    for (body, bytes) in &pages {
+        assert!(
+            *bytes <= response_bound::MAX_RESPONSE_BYTES,
+            "a page takes {bytes} bytes, over {}: {} rows, token {} bytes",
+            response_bound::MAX_RESPONSE_BYTES,
+            body["results"].as_array().unwrap().len(),
+            body["resumeToken"].as_str().map_or(0, str::len)
+        );
+    }
+}
+
+/// Following the tokens of whole-page cuts to the end returns every
+/// dependency exactly once.
+#[test]
+fn following_whole_page_cuts_returns_every_dependency_exactly_once() {
+    let count = 120;
+    let conn = noisy_star(count);
+    let pages = whole_chain(&conn, wide_walk("a.rs", Direction::Outgoing), &SessionHints::default());
+
+    assert!(pages.len() >= 4, "fixture: {} pages", pages.len());
+    assert_eq!(pages.last().unwrap().0["truncated"], false, "the chain ends on the walk's own end");
+    let all = chain_ids(&pages);
+    let mut deduped = all.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!(deduped.len(), all.len(), "no dependency may be returned twice across the chain");
+    assert_eq!(deduped.len(), count, "the chain's union must be every dependency");
+}
+
+/// Rows that fit the cap, and fit it with the page around them once the
+/// complete-walk hint is spent, are cut when that hint would take the page
+/// over: the page hands back a token resuming after its last row.
+#[test]
+fn rows_that_fit_alone_are_cut_when_the_hint_takes_the_page_over() {
+    let count = 40;
+    let (pad, spent_bytes, step) = pad_just_under_the_cap(|pad| {
+        let (body, bytes) = sent_page(
+            &padded_star("a.rs", count, pad),
+            wide_walk("a.rs", Direction::Outgoing),
+            &spent_session(),
+        );
+        assert_eq!(body["truncated"], false, "fixture: pad {pad} is cut without the hint ({bytes} bytes)");
+        bytes
+    });
+    let hint = serde_json::to_string(session_hints::WALK_COMPLETE_RUST).unwrap().len();
+    assert!(
+        response_bound::MAX_RESPONSE_BYTES - spent_bytes < step && step + 4 < hint,
+        "fixture: the hint ({hint} bytes) must not fit the {} bytes left",
+        response_bound::MAX_RESPONSE_BYTES - spent_bytes
+    );
+
+    let conn = padded_star("a.rs", count, pad);
+    let (body, bytes) = sent_page(&conn, wide_walk("a.rs", Direction::Outgoing), &SessionHints::default());
+    assert_eq!(body["truncated"], true);
+    assert_eq!(body["truncatedBy"], "responseSize");
+    assert!(body["resumeToken"].is_string(), "a cut page must hand back a token");
+    let kept = body["results"].as_array().unwrap().len();
+    assert!(kept > 0 && kept < count, "{kept} rows kept");
+    assert!(bytes <= response_bound::MAX_RESPONSE_BYTES, "the page takes {bytes} bytes");
+}
+
+/// The complete-walk hint is recorded as shown only on a page that is sent:
+/// a cut page measured with it first does not spend it, so the walk's last
+/// page carries it, and no later page in the session does.
+#[test]
+fn the_complete_walk_hint_is_spent_only_by_the_page_that_carries_it() {
+    let count = 40;
+    let (pad, _, _) = pad_just_under_the_cap(|pad| {
+        sent_page(&padded_star("a.rs", count, pad), wide_walk("a.rs", Direction::Outgoing), &spent_session())
+            .1
+    });
+    let conn = padded_star("a.rs", count, pad);
+    let session = SessionHints::default();
+    let pages = whole_chain(&conn, wide_walk("a.rs", Direction::Outgoing), &session);
+
+    assert!(pages.len() >= 2, "fixture: the hint cuts the first page ({} pages)", pages.len());
+    let hints: Vec<&str> = pages.iter().map(|(body, _)| body["hint"].as_str().unwrap_or_default()).collect();
+    assert_eq!(hints[0], session_hints::truncated_by("responseSize").unwrap(), "the cut page's hint");
+    assert_eq!(*hints.last().unwrap(), session_hints::WALK_COMPLETE_RUST, "the walk's last page: {hints:?}");
+    assert_eq!(
+        hints.iter().filter(|h| h.contains(session_hints::WALK_COMPLETE_RUST)).count(),
+        1,
+        "shown once: {hints:?}"
+    );
+    let chain = Arc::new(IndexStore::new(import_chain()));
+    assert_eq!(
+        walk_hint_on(&chain, anchored_at("a.rs", Direction::Outgoing), &session),
+        "",
+        "once per session"
+    );
+}
+
+/// A walk substituted for a directory's entry point whose rows fit the cap
+/// beside everything but its `resolvedFrom` is cut so the page, `resolvedFrom`
+/// included, fits.
+#[test]
+fn a_page_cut_for_its_resolved_from_fits_the_cap_whole() {
+    let count = 40;
+    let dir = format!("pkg_{}", "r".repeat(600));
+    let entry = format!("{dir}/index.ts");
+    let (pad, exact_bytes, _) = pad_just_under_the_cap(|pad| {
+        let (body, bytes) = sent_page(
+            &padded_star(&entry, count, pad),
+            wide_walk(&entry, Direction::Outgoing),
+            &spent_session(),
+        );
+        assert_eq!(
+            body["truncated"], false,
+            "fixture: pad {pad} is cut when anchored exactly ({bytes} bytes)"
+        );
+        assert!(body["resolvedFrom"].is_null(), "fixture: an exact anchor substitutes nothing");
+        bytes
+    });
+    assert!(
+        response_bound::MAX_RESPONSE_BYTES - exact_bytes < dir.len(),
+        "fixture: resolvedFrom fits beside the rows"
+    );
+
+    let conn = padded_star(&entry, count, pad);
+    let (body, bytes) = sent_page(&conn, wide_walk(&dir, Direction::Outgoing), &spent_session());
+    assert_eq!(body["resolvedFrom"]["filePath"], entry.as_str());
+    assert_eq!(body["truncatedBy"], "responseSize");
+    assert!(body["resumeToken"].is_string(), "a cut page must hand back a token");
+    assert!(bytes <= response_bound::MAX_RESPONSE_BYTES, "the page takes {bytes} bytes");
+}
+
+/// `a.rs` importing `count` files at depth 1, each importing one file of its
+/// own, with paths `pad` bytes longer than `src/mid000.rs`.
+fn two_levels(count: usize, pad: usize) -> Arc<IndexStore> {
+    let mut conn = setup();
+    let mut diff = Diff { upsert_nodes: vec![file("a.rs")], ..Default::default() };
+    for i in 0..count {
+        let mid = format!("src/{}mid{i:03}.rs", "m".repeat(pad));
+        let leaf = format!("src/leaf{i:03}.rs");
+        diff.upsert_edges.push(EdgeRecord::new(
+            format!("e{i:03}"),
+            "a.rs",
+            &mid,
+            "IMPORTS",
+            "tree-sitter",
+            true,
+        ));
+        diff.upsert_edges.push(EdgeRecord::new(
+            format!("f{i:03}"),
+            &mid,
+            &leaf,
+            "IMPORTS",
+            "tree-sitter",
+            true,
+        ));
+        diff.upsert_nodes.push(file(&mid));
+        diff.upsert_nodes.push(file(&leaf));
+    }
+    write::apply_diff(&mut conn, &diff).unwrap();
+    Arc::new(IndexStore::new(conn))
+}
+
+/// A depth cut whose rows fit the cap alone, but whose `frontierNodes` take
+/// the page over it, is cut by size instead; the chain's pages all fit, its
+/// rows come back once each, and its last page carries the whole frontier.
+#[test]
+fn a_depth_cut_whose_frontier_takes_the_page_over_is_cut_to_fit() {
+    let count = 100;
+    let conn = two_levels(count, 50);
+    let params = GetDependenciesParams { max_depth: Some(1), ..wide_walk("a.rs", Direction::Outgoing) };
+    let pages = whole_chain(&conn, params, &SessionHints::default());
+
+    let rows: Vec<serde_json::Value> =
+        pages.iter().flat_map(|(body, _)| body["results"].as_array().unwrap().iter().cloned()).collect();
+    let rows_bytes = response_bound::wire_len(&rows);
+    let last = &pages.last().unwrap().0;
+    let frontier_bytes = response_bound::wire_len(&last["frontierNodes"]);
+    assert!(
+        rows_bytes <= response_bound::MAX_RESPONSE_BYTES,
+        "fixture: the rows alone take {rows_bytes} bytes"
+    );
+    assert!(
+        rows_bytes + frontier_bytes > response_bound::MAX_RESPONSE_BYTES,
+        "fixture: rows {rows_bytes} and frontier {frontier_bytes} bytes fit together"
+    );
+
+    let first = &pages[0].0;
+    assert_eq!(first["truncatedBy"], "responseSize", "the frontier takes the uncut page over the cap");
+    assert_eq!(first["frontierNodes"].as_array().unwrap().len(), 0, "a size cut is resumed, not re-rooted");
+    assert!(first["resumeToken"].is_string());
+    for (body, bytes) in &pages {
+        assert!(
+            *bytes <= response_bound::MAX_RESPONSE_BYTES,
+            "a page takes {bytes} bytes, over {}: {} rows, {} frontier nodes",
+            response_bound::MAX_RESPONSE_BYTES,
+            body["results"].as_array().unwrap().len(),
+            body["frontierNodes"].as_array().unwrap().len()
+        );
+    }
+
+    assert_eq!(last["truncatedBy"], "maxDepth");
+    let ids = chain_ids(&pages);
+    let mut deduped = ids.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!((ids.len(), deduped.len()), (count, count), "every depth-1 row exactly once");
+    let mut frontier: Vec<String> =
+        last["frontierNodes"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    frontier.sort();
+    assert_eq!(frontier, deduped, "the last page re-roots on the whole depth-1 level");
+}
+
+/// A frontier level larger than the cap on its own is the accepted floor:
+/// the chain still converges without a panic, returns each row once, and
+/// only a page with no rows, carrying that whole frontier, exceeds the cap.
+#[test]
+fn a_frontier_larger_than_the_cap_alone_still_ends_its_chain() {
+    let count = 300;
+    let conn = two_levels(count, 60);
+    let params = GetDependenciesParams { max_depth: Some(1), ..wide_walk("a.rs", Direction::Outgoing) };
+    let pages = whole_chain(&conn, params, &SessionHints::default());
+
+    let last = &pages.last().unwrap().0;
+    let frontier_bytes = response_bound::wire_len(&last["frontierNodes"]);
+    assert!(
+        frontier_bytes > response_bound::MAX_RESPONSE_BYTES,
+        "fixture: the frontier takes {frontier_bytes} bytes"
+    );
+    assert_eq!(last["truncatedBy"], "maxDepth");
+    assert_eq!(last["frontierNodes"].as_array().unwrap().len(), count);
+    let ids = chain_ids(&pages);
+    let mut deduped = ids.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!((ids.len(), deduped.len()), (count, count), "every depth-1 row exactly once");
+    for (body, bytes) in &pages {
+        let rows = body["results"].as_array().unwrap().len();
+        assert!(
+            *bytes <= response_bound::MAX_RESPONSE_BYTES || rows == 0,
+            "a page with {rows} rows takes {bytes} bytes, over {}",
+            response_bound::MAX_RESPONSE_BYTES
+        );
+    }
 }
