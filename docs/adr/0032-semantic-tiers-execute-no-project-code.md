@@ -62,7 +62,7 @@ Nothing the project's files name is executed.
   `python.analysis.extraPaths`.
 - **D4 - pyright is never taken from the project's `node_modules/.bin`,
   and never through `npx`.** Python resolves `PATH` only
-  (`lsp::npm_candidates_on_path`). `npx --yes --package pyright`, run with
+  (`lsp::npm_candidates_on_path`), or the g-mesh managed directory (ADR 0046). `npx --yes --package pyright`, run with
   the project as its cwd, executes the project's own `node_modules/pyright`
   (measured, npm 9.8.1: a directory holding only that package and its
   `.bin` links ran the project's script with no `pyright` on `PATH`), so it
@@ -77,7 +77,7 @@ Nothing the project's files name is executed.
   Added 2026-10-13 (GM-566; options in
   [`GM-566-typescript-no-project-code.md`](../design/GM-566-typescript-no-project-code.md)).
   A bare `vtsls` resolves through `lsp::npm_candidates_on_path`, as pyright
-  does: never `<root>/node_modules/.bin`, never `npx` (which, as in D4, runs
+  does, or the g-mesh managed directory (ADR 0046): never `<root>/node_modules/.bin`, never `npx` (which, as in D4, runs
   the project's own `node_modules/@vtsls/language-server`). The SDK's
   project-local and `npx` origins are removed. `vtsls.autoUseWorkspaceTsdk =
   false` is written in `plugins/typescript/plugin.toml` although it is
