@@ -229,6 +229,9 @@ plugin lib.
 
 ## 6. Owner decisions
 
+Owner decisions (2026-12-18): D1 "Да, показывать (Recommended)", D2 "Да, как
+любую библиотеку (Recommended)"; option C approved.
+
 **D1. Should "what does this file depend on" list a library the file uses
 only by its full name?** Today, if a file writes `serde_json::to_string(x)`
 without a `use serde_json` line at the top, asking g-mesh for that file's

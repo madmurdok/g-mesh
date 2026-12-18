@@ -1387,9 +1387,10 @@ fn the_import_type_clause_is_only_for_a_typescript_anchor() {
 fn a_rust_walk_hint_names_the_uncovered_forms_and_another_language_does_not_get_it() {
     let rust = Arc::new(IndexStore::new(import_chain()));
     let hint = walk_hint_on(&rust, anchored_at("c.rs", Direction::Incoming), &SessionHints::default());
-    for named in ["glob `use`", "`macro_rules!`", "`mod`", "external crate"] {
+    for named in ["glob `use`", "`macro_rules!`", "`mod`"] {
         assert!(hint.contains(named), "the Rust hint must name {named}: {hint}");
     }
+    assert!(!hint.contains("external crate"), "an inline external crate path draws an edge: {hint}");
 
     let mut conn = setup();
     for path in ["a.py", "b.py"] {
