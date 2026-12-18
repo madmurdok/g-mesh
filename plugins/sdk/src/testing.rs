@@ -773,6 +773,40 @@ not a check line
         PluginCheck::from_manifest(&path, "/bin/toy", ".");
     }
 
+    /// The core binary's file name as `core_binary_near` looks for it.
+    fn core_binary_name() -> &'static str {
+        if cfg!(windows) {
+            "g-mesh.exe"
+        } else {
+            "g-mesh"
+        }
+    }
+
+    /// In cargo's per-package build layout the g-mesh package's own build
+    /// directory, `build/g-mesh/`, is one of the ancestors searched; being a
+    /// directory, it is passed over for the binary in the profile directory.
+    #[test]
+    fn core_binary_near_finds_the_profile_binary_above_a_per_package_build_test_exe() {
+        let target = tempfile::tempdir().unwrap();
+        let debug = target.path().join("debug");
+        let out = debug.join("build").join(core_binary_name()).join("0123abcd").join("out");
+        fs::create_dir_all(&out).unwrap();
+        let binary = debug.join(core_binary_name());
+        fs::write(&binary, "").unwrap();
+        assert_eq!(core_binary_near(&out.join("g_mesh-abc123")), Some(binary));
+    }
+
+    #[test]
+    fn core_binary_near_finds_the_profile_binary_above_a_deps_test_exe() {
+        let target = tempfile::tempdir().unwrap();
+        let debug = target.path().join("debug");
+        let deps = debug.join("deps");
+        fs::create_dir_all(&deps).unwrap();
+        let binary = debug.join(core_binary_name());
+        fs::write(&binary, "").unwrap();
+        assert_eq!(core_binary_near(&deps.join("g_mesh-abc123")), Some(binary));
+    }
+
     #[test]
     fn a_scratch_directory_is_removed_when_it_is_dropped() {
         let path = {
