@@ -571,6 +571,24 @@ fn bin_dir_of_steps_over_a_cargo_test_deps_directory() {
     assert_eq!(bin_dir_of(&debug.join("g-mesh")), Some(debug));
 }
 
+#[test]
+fn bin_dir_of_steps_over_a_per_package_build_out_directory() {
+    let debug = Path::new("/ws").join("target").join("debug");
+    let exe = debug.join("build").join("g-mesh").join("0123abcd").join("out").join("g_mesh-abc123");
+    assert_eq!(bin_dir_of(&exe), Some(debug));
+}
+
+/// Only `out` with `build` exactly four levels above the executable is
+/// cargo's per-package layout; any other `out` parent is an ordinary directory.
+#[test]
+fn bin_dir_of_does_not_step_over_an_out_directory_outside_the_build_layout() {
+    let ws = Path::new("/ws");
+    let no_build = ws.join("x").join("out");
+    assert_eq!(bin_dir_of(&no_build.join("g-mesh")), Some(no_build));
+    let too_shallow = ws.join("x").join("build").join("a").join("out");
+    assert_eq!(bin_dir_of(&too_shallow.join("g-mesh")), Some(too_shallow));
+}
+
 /// Both checked-in cargo-workspace plugin manifests, read in place, must
 /// resolve their `command` inside the running executable's own profile
 /// directory - the directory this test binary itself was built into -

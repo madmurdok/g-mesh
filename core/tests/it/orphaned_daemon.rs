@@ -473,16 +473,20 @@ fn a_daemon_whose_root_and_its_parent_are_gone_keeps_its_state() {
 /// discover, not listed here: a hard-coded list silently went stale when the
 /// TypeScript plugin moved under `${G_MESH_BIN_DIR}` (GM-351), and the
 /// fixtures' `src/alpha.ts` then waited 60s for a plugin that was never
-/// beside the copy. This process resolves `${G_MESH_BIN_DIR}` to the same
-/// profile directory `BIN` sits in (`deps/` is stepped over), so a manifest
+/// beside the copy. This process resolves `${G_MESH_BIN_DIR}` to the directory
+/// `BIN` sits in (asserted below), so a manifest
 /// whose resolved `command` lives there is one the copy needs - with the
 /// platform's `.exe` already applied by the resolver.
 fn daemon_from_a_copy_of_the_binary() -> (tempfile::TempDir, PathBuf) {
     let bin_dir = tempfile::tempdir().expect("failed to create a directory for the daemon's binary");
     let copied_bin = bin_dir.path().join(Path::new(BIN).file_name().expect("the test binary has a name"));
     std::fs::copy(BIN, &copied_bin).expect("failed to copy the g-mesh binary");
-    let built_dir =
-        manifest::current_bin_dir().expect("this test can resolve its own executable's directory");
+    let built_dir = Path::new(BIN).parent().expect("the g-mesh binary has a directory").to_path_buf();
+    assert_eq!(
+        manifest::current_bin_dir().as_deref(),
+        Some(built_dir.as_path()),
+        "`${{G_MESH_BIN_DIR}}` must resolve to the directory of the g-mesh binary"
+    );
     let discovered =
         manifest::discover(&manifest::bundled_roots()).expect("the bundled plugin manifests parse");
     let beside_the_binary: Vec<&Path> = discovered
