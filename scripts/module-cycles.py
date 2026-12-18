@@ -2,8 +2,10 @@
 """Module-level dependency cycles of the core crate (top-level modules under core/src).
 
 The modules `core/src/lib.rs` re-exports from the crates split out of core (`FACADE_CRATES`:
-g-mesh-base, g-mesh-index) are modules of the same graph, read from those crates' sources; there
-a `g_mesh_base::X` or `g_mesh_index::X` path is an edge like `crate::X`.
+g-mesh-base, g-mesh-index, g-mesh-embed) are modules of the same graph, read from those crates'
+sources; there a `g_mesh_base::X` or `g_mesh_index::X` path is an edge like `crate::X`. A crate
+re-exported whole as one module (`pub use g_mesh_embed as embedding;`) is that one module: every
+file of it belongs to it, its own `crate::` paths stay inside it, and `g_mesh_embed::...` names it.
 
 An edge A -> B means code in top-level module A refers to `crate::B` (A != B), either in a
 `use crate::...` statement (groups `use crate::{a::x, b}` give one edge per first-level target)
@@ -149,9 +151,11 @@ def split_top(s):
 USE_STMT = re.compile(r"\buse\s+([^;]*);", re.S)
 
 
-def targets_of_use(body):
+def targets_of_use(body, mounts=None, own_crate=True):
     """First-level `crate::X` and `<facade crate>::X` targets of one `use` tree body (text between
-    `use` and `;`)."""
+    `use` and `;`). A path into a crate of `mounts` (crate -> module) targets that module;
+    `own_crate=False` drops `crate::` paths."""
+    mounts = mounts or {}
     body = re.sub(r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*", "", body)
     body = re.sub(r"\s+", "", body)
     out = []
@@ -172,11 +176,15 @@ def targets_of_use(body):
             for p in split_top(tree[1:-1]):
                 walk(p, False)
         elif tree.startswith("crate::"):
-            walk(tree[len("crate::"):], True)
+            if own_crate:
+                walk(tree[len("crate::"):], True)
         else:
             for krate in FACADE_CRATES:
                 if tree.startswith(krate + "::"):
-                    walk(tree[len(krate) + 2:], True)
+                    if krate in mounts:
+                        out.append(mounts[krate])
+                    else:
+                        walk(tree[len(krate) + 2:], True)
                     break
 
     walk(body.lstrip(":"), False)
@@ -191,10 +199,14 @@ _SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 FACADE_CRATES = {
     "g_mesh_base": os.path.join(_SCRIPTS, "..", "core-base", "src"),
     "g_mesh_index": os.path.join(_SCRIPTS, "..", "core-index", "src"),
+    "g_mesh_embed": os.path.join(_SCRIPTS, "..", "core-embed", "src"),
 }
 
+# A FACADE_CRATES crate `lib.rs` re-exports whole, as one module.
+MOUNT = re.compile(r"\bpub\s+use\s+(" + "|".join(FACADE_CRATES) + r")\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+
 INLINE = re.compile(
-    r"(?<![A-Za-z0-9_:])(?:crate|" + "|".join(FACADE_CRATES) + r")::([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?<![A-Za-z0-9_:])(crate|" + "|".join(FACADE_CRATES) + r")::([A-Za-z_][A-Za-z0-9_]*)"
 )
 
 FACADE = re.compile(
@@ -235,6 +247,17 @@ def facade_modules(src_root):
     return out
 
 
+def mounted_modules(src_root):
+    """Facade crate -> module, for every FACADE_CRATES crate `src_root/lib.rs` re-exports whole
+    (`pub use g_mesh_embed as embedding;`)."""
+    lib = os.path.join(src_root, "lib.rs")
+    if not os.path.isfile(lib):
+        return {}
+    with open(lib, encoding="utf-8") as fh:
+        src = strip_comments_and_strings(fh.read())
+    return {m.group(1): m.group(2) for m in MOUNT.finditer(src)}
+
+
 def is_test_file(rel):
     parts = rel.split(os.sep)
     if any(p in ("tests", "testdata") for p in parts[:-1]):
@@ -245,17 +268,23 @@ def is_test_file(rel):
 
 def collect(src_root, include_tests, use_only):
     facade = facade_modules(src_root)
-    modules = top_modules(src_root) | set(facade)
+    mounts = mounted_modules(src_root)
+    modules = top_modules(src_root) | set(facade) | set(mounts.values())
     edges = defaultdict(lambda: [0, 0])  # (a, b) -> [use sites, inline sites]
     roots = [src_root] + sorted(set(facade.values()))
     for root in roots:
         # a facade crate contributes only its re-exported modules; src_root all of its own
         owned = modules if root == src_root else {m for m, r in facade.items() if r == root}
-        _collect_under(root, owned, modules, edges, include_tests, use_only)
+        _collect_under(root, owned, modules, edges, include_tests, use_only, mounts)
+    for krate, module in sorted(mounts.items()):
+        root = os.path.normpath(FACADE_CRATES[krate])
+        _collect_under(root, {module}, modules, edges, include_tests, use_only, mounts, mount=module)
     return sorted(modules), dict(edges)
 
 
-def _collect_under(src_root, owned, modules, edges, include_tests, use_only):
+def _collect_under(src_root, owned, modules, edges, include_tests, use_only, mounts, mount=None):
+    """Edges out of the files under `src_root` whose top-level module is in `owned`. With `mount`,
+    every file there is module `mount` and its `crate::` paths stay inside it."""
     for dirpath, _, files in os.walk(src_root):
         for f in sorted(files):
             if not f.endswith(".rs"):
@@ -265,6 +294,8 @@ def _collect_under(src_root, owned, modules, edges, include_tests, use_only):
             top = rel.split(os.sep)[0]
             if top.endswith(".rs"):
                 top = top[:-3]
+            if mount is not None:
+                top = mount
             if top not in owned:
                 continue
             if not include_tests and is_test_file(rel):
@@ -276,7 +307,7 @@ def _collect_under(src_root, owned, modules, edges, include_tests, use_only):
             use_spans = []
             for m in USE_STMT.finditer(src):
                 use_spans.append((m.start(), m.end()))
-                for t in set(targets_of_use(m.group(1))):
+                for t in set(targets_of_use(m.group(1), mounts, own_crate=mount is None)):
                     if t in modules and t != top:
                         edges[(top, t)][0] += 1
             if use_only:
@@ -284,7 +315,9 @@ def _collect_under(src_root, owned, modules, edges, include_tests, use_only):
             for m in INLINE.finditer(src):
                 if any(s <= m.start() < e for s, e in use_spans):
                     continue
-                t = m.group(1)
+                if m.group(1) == "crate" and mount is not None:
+                    continue
+                t = mounts.get(m.group(1), m.group(2))
                 if t in modules and t != top:
                     edges[(top, t)][1] += 1
 

@@ -13,7 +13,8 @@
 //!     from `plugins/<p>/plugin.toml`), names `plugins/<p>` or
 //!     `g-mesh-plugin-<p>`; or, for a fixture dir, a file with such an
 //!     extension (for typescript, also `tsconfig.json` and `package.json`);
-//! (c) a lib test module of core or `g-mesh-index` (`core-index/src`) reads
+//! (c) a lib test module of core, `g-mesh-index` (`core-index/src`) or
+//!     `g-mesh-embed` (`core-embed/src`) reads
 //!     `../plugins` or uses `typescript_manifest`,
 //!     `bundled_roots` or `PluginProcess::spawn`, and has no `lib:` row (an
 //!     explicit `none` row says it only reads `plugin.toml`).
@@ -348,8 +349,10 @@ fn violations(root: &Path) -> Vec<String> {
     }
 
     // (c) lib test modules that read plugins/ or start a plugin need a lib row.
-    let tests: Vec<LibTest> =
-        ["core/src", "core-index/src"].iter().flat_map(|src| lib_tests(&root.join(src))).collect();
+    let tests: Vec<LibTest> = ["core/src", "core-index/src", "core-embed/src"]
+        .iter()
+        .flat_map(|src| lib_tests(&root.join(src)))
+        .collect();
     let mut known: BTreeSet<String> = BTreeSet::new();
     for test in &tests {
         let mut path = String::new();
