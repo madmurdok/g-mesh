@@ -2,6 +2,7 @@
 //! from outside the lock's holder. Used by `stop`, the shim's eviction and
 //! `g-mesh status`.
 
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -55,9 +56,15 @@ pub fn inspect_daemon_lock_in(state_dir: &StateDir, listening: bool) -> Result<D
 }
 
 /// Whether something accepts connections on this project's endpoint now; not
-/// fooled by a recycled pid. The probe connection is dropped at once.
+/// fooled by a recycled pid. The probe connection says it is one with
+/// [`ipc::PROBE_BYTE`] and is dropped at once; a failed write still counts as
+/// listening, since the connect is the answer.
 pub fn is_listening(state_dir: &StateDir) -> Result<bool> {
-    Ok(ipc::Stream::connect(&endpoint(state_dir)?).is_ok())
+    let Ok(mut stream) = ipc::Stream::connect(&endpoint(state_dir)?) else {
+        return Ok(false);
+    };
+    let _ = stream.write_all(&[ipc::PROBE_BYTE]);
+    Ok(true)
 }
 
 /// [`ipc::endpoint_for`], an error for a state directory with no final component.
@@ -84,5 +91,55 @@ mod tests {
             return;
         }
         assert_eq!(inspect_daemon_lock_in(&state_dir, false).unwrap(), DaemonLock::Free);
+    }
+
+    /// The probe tells the server it is one: it sends exactly
+    /// [`ipc::PROBE_BYTE`] before hanging up, which is what keeps it out of
+    /// the daemon log as a failed MCP session.
+    ///
+    /// Control: drop the `write_all` from `is_listening`: the server reads
+    /// nothing.
+    #[test]
+    fn the_liveness_probe_sends_only_the_probe_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = StateDir::at(dir.path());
+        let listener = ipc::Listener::bind(&endpoint(&state_dir).unwrap()).unwrap();
+        let (accepting_tx, accepting) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                use std::future::Future;
+                use std::task::Poll;
+                use tokio::io::AsyncReadExt;
+                let mut listener = listener.into_async().unwrap();
+                // Polled once before the client connects, so a server connect is
+                // already pending when the client writes and hangs up; the written
+                // bytes stay readable after the hang-up.
+                let mut accept = std::pin::pin!(listener.accept());
+                let mut first = None;
+                std::future::poll_fn(|cx| {
+                    first = Some(accept.as_mut().poll(cx));
+                    Poll::Ready(())
+                })
+                .await;
+                accepting_tx.send(()).unwrap();
+                let mut stream = match first {
+                    Some(Poll::Ready(accepted)) => accepted,
+                    _ => accept.await,
+                }
+                .unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 64];
+                // Ends at the probe's hang-up: EOF, or a broken pipe on Windows.
+                while let Ok(n @ 1..) = stream.read(&mut buf).await {
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                bytes
+            })
+        });
+
+        accepting.recv().unwrap();
+        assert!(is_listening(&state_dir).unwrap());
+        assert_eq!(server.join().unwrap(), [ipc::PROBE_BYTE]);
     }
 }
