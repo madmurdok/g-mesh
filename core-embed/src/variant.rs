@@ -34,33 +34,33 @@ pub enum EmbedVariant {
 
 /// Everything pinned for one [`EmbedVariant`].
 #[derive(Debug)]
-pub(crate) struct EmbedVariantSpec {
+pub struct EmbedVariantSpec {
     /// The value `G_MESH_EMBED_MODEL` and `[embedding] model` take, the
     /// directory name under `~/.g-mesh/models/`, and the first part of the
     /// variant's `embeddingVersion`.
-    pub(crate) name: &'static str,
+    pub name: &'static str,
     /// A short name `G_MESH_EMBED_MODEL` and `[embedding] model` also accept.
-    pub(crate) alias: &'static str,
-    pub(crate) repo: &'static str,
+    pub alias: &'static str,
+    pub repo: &'static str,
     /// A commit hash, never a branch: the shas below are its files.
-    pub(crate) revision: &'static str,
+    pub revision: &'static str,
     /// Written to [`ONNX_FILE_NAME`] in the model directory.
-    pub(crate) onnx_remote_path: &'static str,
-    pub(crate) onnx_size: u64,
-    pub(crate) onnx_sha256: &'static str,
-    pub(crate) tokenizer_size: u64,
-    pub(crate) tokenizer_sha256: &'static str,
+    pub onnx_remote_path: &'static str,
+    pub onnx_size: u64,
+    pub onnx_sha256: &'static str,
+    pub tokenizer_size: u64,
+    pub tokenizer_sha256: &'static str,
     /// Which weights of the model the vectors are tagged with, as part of
     /// [`EmbedVariant::embedding_version`]. Changed whenever the pinned
     /// weights change, so every vector the old weights made is owed a
     /// re-embed.
-    pub(crate) weights_tag: &'static str,
-    pub(crate) encoder: EncoderSpec,
+    pub weights_tag: &'static str,
+    pub encoder: EncoderSpec,
     /// Prepended to every query before it is embedded; documents get none.
-    pub(crate) query_prefix: &'static str,
+    pub query_prefix: &'static str,
     /// The flat mirror's prefix for this variant's files: empty for jina,
     /// whose files sit at the mirror's root.
-    pub(crate) flat_prefix: &'static str,
+    pub flat_prefix: &'static str,
 }
 
 /// Marks a pin that does not exist until the model is uploaded:
@@ -71,7 +71,7 @@ pub(crate) const UNPUBLISHED: &str = "UNPUBLISHED";
 /// tag and encoder spec make its `embeddingVersion`
 /// `jina-embeddings-v2-base-code+int8+structured`; changing any of them
 /// re-embeds every jina index.
-pub(crate) const JINA: EmbedVariantSpec = EmbedVariantSpec {
+pub const JINA: EmbedVariantSpec = EmbedVariantSpec {
     name: "jina-embeddings-v2-base-code",
     alias: "jina",
     repo: "jinaai/jina-embeddings-v2-base-code",
@@ -91,7 +91,7 @@ pub(crate) const JINA: EmbedVariantSpec = EmbedVariantSpec {
 /// training data (epoch 1), quantized to int8 with SmoothQuant alpha 0.8. CLS
 /// pooling and the query prefix are the base model's; documents take no
 /// prefix.
-pub(crate) const CRE: EmbedVariantSpec = EmbedVariantSpec {
+pub const CRE: EmbedVariantSpec = EmbedVariantSpec {
     name: "g-mesh-coderankembed-ft",
     alias: "cre",
     repo: "UNPUBLISHED-hf-org/g-mesh-coderankembed-ft",
@@ -117,17 +117,17 @@ pub(crate) const CRE: EmbedVariantSpec = EmbedVariantSpec {
 /// scoring below its language's floor. `default` is for a language nothing
 /// calibrated, and is the lowest of the measured four.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Floors {
-    pub(crate) go: f64,
-    pub(crate) python: f64,
-    pub(crate) rust: f64,
-    pub(crate) typescript: f64,
-    pub(crate) default: f64,
+pub struct Floors {
+    pub go: f64,
+    pub python: f64,
+    pub rust: f64,
+    pub typescript: f64,
+    pub default: f64,
 }
 
 impl Floors {
     /// The floor for `language`, matched on the manifest's own `language` id.
-    pub(crate) fn of(&self, language: &str) -> f64 {
+    pub fn of(&self, language: &str) -> f64 {
         match language {
             "go" => self.go,
             "python" => self.python,
@@ -140,8 +140,7 @@ impl Floors {
 
 /// CRE's name-query similarity floors on the structured text. CRE's cosines
 /// run lower than jina's, so these sit below jina's table.
-pub(crate) const CRE_FLOORS: Floors =
-    Floors { go: 0.42, python: 0.51, rust: 0.45, typescript: 0.45, default: 0.42 };
+pub const CRE_FLOORS: Floors = Floors { go: 0.42, python: 0.51, rust: 0.45, typescript: 0.45, default: 0.42 };
 
 /// The cosine's weight in the rerank blend `logit + beta * cosine` for `l6`
 /// over CRE's cosines.
@@ -156,7 +155,7 @@ impl EmbedVariant {
     pub const DEFAULT: Self = Self::Jina;
     pub const ALL: [Self; 2] = [Self::Jina, Self::Cre];
 
-    pub(crate) const fn spec(self) -> &'static EmbedVariantSpec {
+    pub const fn spec(self) -> &'static EmbedVariantSpec {
         match self {
             Self::Jina => &JINA,
             Self::Cre => &CRE,
@@ -189,7 +188,7 @@ impl EmbedVariant {
     /// Whether the variant's repo and commit are real pins, not
     /// [`UNPUBLISHED`].
     pub fn published(self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         if PRETEND_PUBLISHED.with(std::cell::Cell::get) {
             return true;
         }
@@ -229,8 +228,8 @@ impl EmbedVariant {
                 "{} holds the {other} embedding model's weights, not the {self} model's ({expected} bytes).\n\
                  Point {} at a directory holding {self}, or select {other} with {}={other}",
                 model_dir.display(),
-                crate::knobs::MODEL_DIR.name,
-                crate::knobs::EMBED_MODEL.name,
+                g_mesh_base::knobs::MODEL_DIR.name,
+                g_mesh_base::knobs::EMBED_MODEL.name,
             );
         }
         if self == Self::Jina {
@@ -254,7 +253,7 @@ impl EmbedVariant {
 
     /// The variant other than this one whose `model.onnx` is in `dir` at its
     /// pinned size.
-    pub(crate) fn other_in(self, dir: &Path) -> Option<Self> {
+    pub fn other_in(self, dir: &Path) -> Option<Self> {
         let size = std::fs::metadata(dir.join(ONNX_FILE_NAME)).ok()?.len();
         Self::ALL.into_iter().find(|other| *other != self && other.spec().onnx_size == size)
     }
@@ -262,14 +261,14 @@ impl EmbedVariant {
 
 impl EmbedVariantSpec {
     /// Refuses a variant whose repo or commit is still [`UNPUBLISHED`].
-    pub(crate) fn check_published(&self) -> Result<()> {
+    pub fn check_published(&self) -> Result<()> {
         if self.revision.starts_with(UNPUBLISHED) || self.repo.starts_with(UNPUBLISHED) {
             bail!(
                 "the {} embedding model is not published yet, so it cannot be downloaded; put its files \
                  in a directory named by {} or set {}={}",
                 self.name,
-                crate::knobs::MODEL_DIR.name,
-                crate::knobs::EMBED_MODEL.name,
+                g_mesh_base::knobs::MODEL_DIR.name,
+                g_mesh_base::knobs::EMBED_MODEL.name,
                 JINA.name
             );
         }
@@ -277,7 +276,7 @@ impl EmbedVariantSpec {
     }
 
     /// Whether `dir` holds both files at their pinned sizes; no sha256.
-    pub(crate) fn sizes_match(&self, dir: &Path) -> bool {
+    pub fn sizes_match(&self, dir: &Path) -> bool {
         [(ONNX_FILE_NAME, self.onnx_size), (TOKENIZER_FILE_NAME, self.tokenizer_size)]
             .iter()
             .all(|(name, size)| std::fs::metadata(dir.join(name)).is_ok_and(|meta| meta.len() == *size))
@@ -290,7 +289,7 @@ impl std::fmt::Display for EmbedVariant {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 thread_local! {
     /// Set by [`pretend_published`]: every variant reads as published on
     /// this thread.
@@ -299,9 +298,9 @@ thread_local! {
 
 /// Runs `body` with every embedding variant reading as published on this
 /// thread, as publishing `cre` will leave it.
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 #[allow(dead_code)]
-pub(crate) fn pretend_published<R>(body: impl FnOnce() -> R) -> R {
+pub fn pretend_published<R>(body: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -318,7 +317,7 @@ mod tests {
     use std::fs::File;
 
     use super::*;
-    use crate::embedding::model;
+    use crate::model;
 
     /// A directory whose `model.onnx` is a sparse file of `size` bytes.
     fn onnx_of_size(size: u64) -> tempfile::TempDir {

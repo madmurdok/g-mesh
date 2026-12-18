@@ -170,7 +170,7 @@ import sys
 log_path, observed_path, map_path, write, main_rs, partial = sys.argv[1:7]
 write = write == "1"
 partial = partial == "1"
-PREFIX = {"g-mesh::it": "it", "g-mesh::scripts": "scripts", "g-mesh": "lib", "g-mesh-index": "lib"}
+PREFIX = {"g-mesh::it": "it", "g-mesh::scripts": "scripts", "g-mesh": "lib", "g-mesh-index": "lib", "g-mesh-embed": "lib"}
 
 lines = [l.rstrip("\n").split("\t") for l in open(log_path) if l.strip()]
 observed = {}
@@ -238,7 +238,7 @@ if write:
         "#\n"
         "# <binary>:<module>   <plugins it spawns, or none>\n"
         "# binary: it (core/tests/it, one row per module), scripts (core/tests/scripts),\n"
-        "# lib (lib test modules of g-mesh and g-mesh-index; only those that spawn a plugin).\n"
+        "# lib (lib test modules of g-mesh, g-mesh-index and g-mesh-embed; only those that spawn a plugin).\n"
         "# `observe --write` adds what it sees and never drops a listed plugin.\n"
     )
     open(map_path, "w").writelines([header] + rows)

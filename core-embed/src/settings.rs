@@ -1,7 +1,7 @@
 //! The embedding pipeline's settings: the project's `[embedding]` section,
 //! the global config's `[embeddingCache]` and `[rerank]` sections, and the
 //! environment variables that override them, resolved into the plain values
-//! [`crate::embedding`] takes.
+//! [this crate](crate) takes.
 //!
 //! Precedence, per part: an environment switch set to `off` wins over the
 //! file; the file's `enabled` wins over the default (on); a global config
@@ -20,24 +20,27 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::config::{read_global_config, EmbeddingConfig, GlobalConfig};
-use crate::embedding::cache::{self, CACHE_ENV};
-use crate::embedding::model::{default_model_dir_from, InferenceOptions, DEFAULT_MODEL_NAME};
-use crate::embedding::pipeline::resolve_model;
-use crate::embedding::rerank::{rerank_model_dir_from, RERANK_ENV, RERANK_MODEL_ENV};
-use crate::embedding::EmbedVariant;
-use crate::embedding::{CacheSettings, EmbeddingSettings, ModelSettings, RerankSettings, RerankVariant};
+use crate::cache::{self, CACHE_ENV};
+use crate::model::{default_model_dir_from, InferenceOptions, DEFAULT_MODEL_NAME};
+use crate::pipeline::resolve_model;
+use crate::rerank::{rerank_model_dir_from, RERANK_ENV, RERANK_MODEL_ENV};
+use crate::EmbedVariant;
+use crate::{CacheSettings, EmbeddingSettings, ModelSettings, RerankSettings, RerankVariant};
+use g_mesh_base::config::{read_global_config, EmbeddingConfig, GlobalConfig};
 
 /// Everything `EmbeddingPipeline::load` needs for a project configured with
 /// `config`, from the process environment and the global config.
 pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
-    let (switches, file) = resolve(env_lookup, true, read_global_config, |line| crate::log_line!("{line}"));
+    let (switches, file) =
+        resolve(env_lookup, true, read_global_config, |line| g_mesh_base::log_line!("{line}"));
     let model = embed_model_settings(config);
     let embed = loaded_embed(&model);
     let cache = switches.cache_max_size_mb.and_then(|max_size_mb| match cache::default_path() {
         Ok(path) => Some(CacheSettings::new(path, max_size_mb)),
         Err(err) => {
-            crate::log_line!("g-mesh: the embedding cache has no location ({err:#}) - embedding without it");
+            g_mesh_base::log_line!(
+                "g-mesh: the embedding cache has no location ({err:#}) - embedding without it"
+            );
             None
         }
     });
@@ -47,7 +50,7 @@ pub fn embedding_settings(config: &EmbeddingConfig) -> EmbeddingSettings {
 /// The [`ModelSettings`] the daemon loads for a project configured with
 /// `config`, from the process environment.
 pub fn embed_model_settings(config: &EmbeddingConfig) -> ModelSettings {
-    embed_model_settings_with(config, |line| crate::log_line!("{line}"))
+    embed_model_settings_with(config, |line| g_mesh_base::log_line!("{line}"))
 }
 
 /// [`embed_model_settings`], its lines sent to `log`.
@@ -70,12 +73,12 @@ pub fn loaded_embed(model: &ModelSettings) -> EmbedVariant {
 /// with an `[embedding] model` line, whatever it names. An environment
 /// value naming no variant logs one line and is ignored: the project's own
 /// setting decides.
-pub(crate) fn select_embed_model(
+pub fn select_embed_model(
     lookup: impl Fn(&str) -> Option<OsString>,
     config: &EmbeddingConfig,
     mut log: impl FnMut(&str),
 ) -> (String, bool) {
-    let env_name = crate::knobs::EMBED_MODEL.name;
+    let env_name = g_mesh_base::knobs::EMBED_MODEL.name;
     if let Some(value) = lookup(env_name).filter(|value| !value.is_empty()) {
         let value = value.to_string_lossy();
         if let Some(variant) = EmbedVariant::parse(&value) {
@@ -101,14 +104,15 @@ pub(crate) fn select_embed_model(
 /// The embedding model for `g-mesh model` and `g-mesh status`, resolved as
 /// the daemon resolves it for `config`.
 pub fn embed_model_selection(config: &EmbeddingConfig) -> (String, bool) {
-    select_embed_model(env_lookup, config, |line| crate::log_line!("{line}"))
+    select_embed_model(env_lookup, config, |line| g_mesh_base::log_line!("{line}"))
 }
 
 /// The rerank's settings alone, as `g-mesh status` reports them, over
 /// `embed`'s cosines: the embedding cache's switch is neither read nor
 /// logged.
 pub fn rerank_settings(embed: EmbedVariant) -> RerankSettings {
-    let (switches, file) = resolve(env_lookup, false, read_global_config, |line| crate::log_line!("{line}"));
+    let (switches, file) =
+        resolve(env_lookup, false, read_global_config, |line| g_mesh_base::log_line!("{line}"));
     rerank_settings_for(switches.rerank, file.as_ref(), embed)
 }
 
@@ -119,7 +123,7 @@ pub fn rerank_settings(embed: EmbedVariant) -> RerankSettings {
 pub fn rerank_model_settings(embed: EmbedVariant) -> RerankSettings {
     let file = read_global_config()
         .map_err(|err| {
-            crate::log_line!(
+            g_mesh_base::log_line!(
                 "g-mesh: failed to read the global config ({err:#}) - the rerank model keeps its default ({})",
                 RerankVariant::DEFAULT
             );
@@ -133,14 +137,14 @@ pub fn rerank_model_settings(embed: EmbedVariant) -> RerankSettings {
 /// [`RerankSettings`] for the variant [`select_variant`] picks from the
 /// environment and `file`, over `embed`'s cosines.
 fn rerank_settings_for(enabled: bool, file: Option<&GlobalConfig>, embed: EmbedVariant) -> RerankSettings {
-    let (selected, explicit) = select_variant(env_lookup, file, |line| crate::log_line!("{line}"));
+    let (selected, explicit) = select_variant(env_lookup, file, |line| g_mesh_base::log_line!("{line}"));
     settle_rerank(
         enabled,
         selected,
         explicit,
         embed,
         rerank_dir_override().as_deref(),
-        rerank_beta_override(|line| crate::log_line!("{line}")),
+        rerank_beta_override(|line| g_mesh_base::log_line!("{line}")),
     )
 }
 
@@ -218,13 +222,13 @@ pub(crate) fn select_variant(
 /// `$G_MESH_RERANK_BETA` when it is a finite number >= 0; any other set
 /// value logs one line and is ignored.
 fn rerank_beta_override(mut log: impl FnMut(&str)) -> Option<f64> {
-    let raw = crate::knobs::string_non_empty(&crate::knobs::RERANK_BETA)?;
+    let raw = g_mesh_base::knobs::string_non_empty(&g_mesh_base::knobs::RERANK_BETA)?;
     match raw.trim().parse::<f64>() {
         Ok(beta) if beta.is_finite() && beta >= 0.0 => Some(beta),
         _ => {
             log(&format!(
                 "g-mesh: {} = {raw:?} is not a finite number >= 0 - ignored",
-                crate::knobs::RERANK_BETA.name
+                g_mesh_base::knobs::RERANK_BETA.name
             ));
             None
         }
@@ -240,7 +244,7 @@ pub fn model_dir(model_name: &str) -> Result<PathBuf> {
 /// The full resolution order for a model directory: an explicitly given path,
 /// else [`model_dir`].
 ///
-/// The writer (`g-mesh model fetch`, see [`crate::cli::model`]) and the
+/// The writer (`g-mesh model fetch`, see `g_mesh::cli::model`) and the
 /// reader (the daemon's pipeline, through [`embedding_settings`]) both
 /// resolve through here: their disagreeing about the location is the one
 /// failure neither side can detect, since the fetcher would report success
@@ -259,20 +263,20 @@ pub fn rerank_model_dir(variant: RerankVariant) -> Result<PathBuf> {
 }
 
 fn rerank_dir_override() -> Option<PathBuf> {
-    crate::knobs::os_non_empty(&crate::knobs::RERANK_MODEL_DIR).map(PathBuf::from)
+    g_mesh_base::knobs::os_non_empty(&g_mesh_base::knobs::RERANK_MODEL_DIR).map(PathBuf::from)
 }
 
 /// The `G_MESH_EMBED_*` inference options of the process environment.
 pub fn inference_options() -> InferenceOptions {
-    InferenceOptions::from_env_with(crate::knobs::lookup)
+    InferenceOptions::from_env_with(g_mesh_base::knobs::lookup)
 }
 
 fn model_dir_override() -> Option<PathBuf> {
-    crate::knobs::os_raw(&crate::knobs::MODEL_DIR).map(PathBuf::from)
+    g_mesh_base::knobs::os_raw(&g_mesh_base::knobs::MODEL_DIR).map(PathBuf::from)
 }
 
 fn env_lookup(name: &str) -> Option<OsString> {
-    crate::knobs::lookup_os(name)
+    g_mesh_base::knobs::lookup_os(name)
 }
 
 /// Which parts the environment and the global config leave switched on.
@@ -324,7 +328,7 @@ pub(crate) fn resolve(
 }
 
 fn switched_off(value: Option<OsString>) -> bool {
-    crate::knobs::is_off(value.as_deref())
+    g_mesh_base::knobs::is_off(value.as_deref())
 }
 
 #[cfg(test)]
@@ -379,8 +383,11 @@ mod tests {
 
     fn file(cache_enabled: bool, max_size_mb: u64, rerank_enabled: bool) -> Result<GlobalConfig> {
         Ok(GlobalConfig {
-            embedding_cache: crate::config::EmbeddingCacheConfig { enabled: cache_enabled, max_size_mb },
-            rerank: crate::config::RerankConfig { enabled: rerank_enabled, model: None },
+            embedding_cache: g_mesh_base::config::EmbeddingCacheConfig {
+                enabled: cache_enabled,
+                max_size_mb,
+            },
+            rerank: g_mesh_base::config::RerankConfig { enabled: rerank_enabled, model: None },
             ..GlobalConfig::default()
         })
     }
@@ -477,7 +484,7 @@ mod tests {
 
     // --- the rerank variant -------------------------------------------------
 
-    use crate::embedding::rerank::pretend_published;
+    use crate::rerank::pretend_published;
 
     const QAT: RerankVariant = RerankVariant::Qat;
     const L6: RerankVariant = RerankVariant::L6;
@@ -488,7 +495,10 @@ mod tests {
         let lookup =
             |name: &str| env.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value));
         let file = GlobalConfig {
-            rerank: crate::config::RerankConfig { enabled: true, model: file_model.map(str::to_string) },
+            rerank: g_mesh_base::config::RerankConfig {
+                enabled: true,
+                model: file_model.map(str::to_string),
+            },
             ..GlobalConfig::default()
         };
         let mut lines = Vec::new();
@@ -526,7 +536,7 @@ mod tests {
         let settings = settle_rerank(true, L6, false, EmbedVariant::Cre, None, None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
         assert_eq!(settings.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-        assert_eq!(L6.beta(crate::embedding::EmbedVariant::Jina).unwrap(), 20.0);
+        assert_eq!(L6.beta(crate::EmbedVariant::Jina).unwrap(), 20.0);
     }
 
     /// `G_MESH_RERANK_MODEL` beats `[rerank] model`, which beats the
@@ -703,8 +713,9 @@ mod tests {
     /// `select_embed_model` over `env` and a project whose `[embedding]
     /// model` is `model`, with the lines logged.
     fn embed_selected(env: Option<&str>, model: Option<&str>) -> ((String, bool), Vec<String>) {
-        let lookup =
-            |name: &str| (name == crate::knobs::EMBED_MODEL.name).then(|| env.map(OsString::from)).flatten();
+        let lookup = |name: &str| {
+            (name == g_mesh_base::knobs::EMBED_MODEL.name).then(|| env.map(OsString::from)).flatten()
+        };
         let config = EmbeddingConfig { model: model.map(str::to_string) };
         let mut lines = Vec::new();
         let picked = select_embed_model(lookup, &config, |line| lines.push(line.to_string()));

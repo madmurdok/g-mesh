@@ -185,12 +185,21 @@ impl Repo {
         );
         repo.write("core-base/Cargo.toml", &manifest("g-mesh-base", ""));
         repo.write("core-index/Cargo.toml", &manifest("g-mesh-index", ""));
+        repo.write("core-embed/Cargo.toml", &manifest("g-mesh-embed", ""));
         repo.write("wire/Cargo.toml", &manifest("g-mesh-wire", ""));
         repo.write("walk/Cargo.toml", &manifest("g-mesh-walk", ""));
         repo.write("manifest/Cargo.toml", &manifest("g-mesh-manifest", ""));
-        for crate_dir in
-            ["core", "core-base", "core-index", "plugins/sdk", "plugins/sdk-lsp", "wire", "walk", "manifest"]
-        {
+        for crate_dir in [
+            "core",
+            "core-base",
+            "core-index",
+            "core-embed",
+            "plugins/sdk",
+            "plugins/sdk-lsp",
+            "wire",
+            "walk",
+            "manifest",
+        ] {
             repo.write(&format!("{crate_dir}/src/lib.rs"), "pub fn f() {}\n");
         }
         for plugin in PLUGINS {
@@ -358,6 +367,7 @@ fn the_release_bump_of_core_and_the_shared_crates_changes_no_plugin() {
         "core/Cargo.toml",
         "core-base/Cargo.toml",
         "core-index/Cargo.toml",
+        "core-embed/Cargo.toml",
         "plugins/sdk/Cargo.toml",
         "plugins/sdk-lsp/Cargo.toml",
         "wire/Cargo.toml",
@@ -464,6 +474,19 @@ fn an_index_crate_version_that_differs_from_cores_is_refused() {
     assert!(
         checked.stderr().contains("core-index/Cargo.toml says 1.1.0"),
         "the refusal must name g-mesh-index's manifest and version\n{}",
+        checked.report()
+    );
+}
+
+#[test]
+fn an_embed_crate_version_that_differs_from_cores_is_refused() {
+    let repo = Repo::tagged();
+    repo.set_crate_version("core-embed/Cargo.toml", "1.1.0");
+    let checked = check_workspace_versions(&repo);
+    assert!(!checked.0.status.success(), "the check must refuse\n{}", checked.report());
+    assert!(
+        checked.stderr().contains("core-embed/Cargo.toml says 1.1.0"),
+        "the refusal must name g-mesh-embed's manifest and version\n{}",
         checked.report()
     );
 }

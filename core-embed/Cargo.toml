@@ -1,0 +1,76 @@
+[package]
+name = "g-mesh-embed"
+version = "4.39.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Local, CPU-only text embedding and reranking for g-mesh: the ONNX model, its cache, the embedding pipeline and backfill"
+
+[lib]
+name = "g_mesh_embed"
+path = "src/lib.rs"
+
+[features]
+# Builds for the embedding search-quality eval (`g-mesh debug-embed-eval`);
+# `g-mesh` forwards its own `embed-eval` here. Off by default.
+embed-eval = []
+# Links ONNX Runtime's CoreML execution provider (and CoreML.framework) so
+# `debug-embed-eval run --ep coreml` can time it, hence it implies `embed-eval`.
+# Off by default: release and CI builds stay CPU-only and the daemon never
+# reads the switch.
+ep-coreml = ["embed-eval", "ort/coreml"]
+# Test fixtures other crates' tests link against:
+# `pipeline::test_support`. Off by default, so the shipped binary carries
+# none of it.
+testkit = []
+
+[dependencies]
+anyhow = "1"
+# `InferenceTarget` derives `clap::ValueEnum` for `debug-embed-eval run --ep`.
+clap = { version = "4", features = ["derive"] }
+dirs = "5"
+g-mesh-base = { path = "../core-base" }
+g-mesh-index = { path = "../core-index" }
+# ONNX Runtime bindings for the local embedding model.
+#
+# Pinned to rc.9 on purpose, not "latest rc":
+# - rc.9's prebuilt distribution still covers `x86_64-apple-darwin` (Intel
+#   Macs), and links ONNX Runtime *statically*. Both matter here: rc.10+
+#   dropped Intel macOS from its prebuilt matrix entirely, so `cargo build`
+#   fails outright on those machines, and static linking is what keeps the
+#   promise of "core is one binary with no runtime dependency for the user"
+#   (REQUIREMENTS.md) instead of shipping a loose libonnxruntime.
+# - rc.9's `Session::run` takes `&self` and `Session` is `Send + Sync`, so
+#   `EmbeddingModel` can hand out `&self` inference to a multi-threaded daemon
+#   without a mutex. rc.13 changed `run` to `&mut self`.
+#
+# No execution-provider feature is enabled by default: the shipped binary is
+# CPU-only, per REQUIREMENTS.md ("работает на CPU без GPU"). The opt-in
+# `ep-coreml` feature above exists only for `debug-embed-eval` measurements.
+# The pin is part of the embedding cache's fingerprint
+# (`cache::ORT_VERSION`), checked against this line by a test.
+ort = "=2.0.0-rc.9"
+# Not used directly - pinned only to hold `ort`'s own `ort-sys` dependency down.
+# `ort` rc.9 asks for `ort-sys = "2.0.0-rc.9"`, and because that is a caret
+# requirement on a pre-release, Cargo happily resolves it to rc.13, whose build
+# script does not compile against current `ureq` and whose binary distribution
+# has no Intel macOS entry. Without this pin the build breaks the first time
+# anyone runs `cargo update`.
+ort-sys = "=2.0.0-rc.9"
+rusqlite = { version = "0.31", features = ["backup", "bundled", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+# Hugging Face tokenizers, for the BPE `tokenizer.json` that ships with the
+# embedding model. `progressbar`/`esaxx_fast` are training-side extras we never
+# use; `onig` is kept because the model's ByteLevel pre-tokenizer is regex-based.
+# Pinned exactly: the version is part of the embedding cache's fingerprint
+# (`cache::TOKENIZERS_VERSION`), so an upgrade is deliberate.
+tokenizers = { version = "=0.23.1", default-features = false, features = ["onig"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+base64 = "0.22"
+tempfile = "3"

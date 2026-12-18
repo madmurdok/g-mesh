@@ -2,8 +2,8 @@
 docs/design/GM-456-training-data.md, section 5).
 
 - Render parity with the shipped fixtures: `embed_text` against
-  core/src/embedding/testdata/structured_text.json; `ce_text` against
-  core/src/embedding/testdata/ce_text.json (`words` always; `minilm` needs
+  core-embed/src/testdata/structured_text.json; `ce_text` against
+  core-embed/src/testdata/ce_text.json (`words` always; `minilm` needs
   $GM456_DATA/work/models/ms-marco-MiniLM-L6-v2/tokenizer.json and is
   skipped without it).
 - `texts_for` refuses a texts folder of another renderId.
@@ -33,8 +33,8 @@ import export as X  # noqa: E402
 import render as R  # noqa: E402
 import gm698_ce_text_fixture as F  # noqa: E402
 
-STRUCTURED = C.REPO / "core/src/embedding/testdata/structured_text.json"
-CE_TEXT = C.REPO / "core/src/embedding/testdata/ce_text.json"
+STRUCTURED = C.REPO / "core-embed/src/testdata/structured_text.json"
+CE_TEXT = C.REPO / "core-embed/src/testdata/ce_text.json"
 # Fixture cases whose srcLines is a whole file with a non-zero start; a node
 # row's srcLines is always its rebased span, so render never sees this shape.
 WHOLE_FILE_CASES = {"start is honoured", "start past EOF"}

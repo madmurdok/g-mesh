@@ -2108,7 +2108,7 @@ mod tests {
     /// `text_to_embed` fails the third.
     #[test]
     fn the_structured_form_is_the_production_text() {
-        for case in crate::embedding::text::tests::fixture() {
+        for case in crate::embedding::text::fixture::fixture() {
             let (doc, signature, label) = (case.doc.as_deref(), case.signature.as_deref(), case.label());
             let node = node(doc, signature);
             assert_eq!(node.text_for(TextForm::Structured), text_to_embed(doc, signature), "{label}");

@@ -38,6 +38,8 @@
 #   `core/src/` is: every core section, and with `--narrow` a `core-index/src/`
 #   path outside SCRIPTS_CLOSURE selects every core section but
 #   `core-scripts`. Its lib tests run in `core-graph` and `core-rest`.
+# - `core-embed/` (the embedding layer split out of core) is selected as
+#   `core-index/` is. Its lib tests run in `core-rest`.
 # - SCRIPTS_CLOSURE holds every core source file the `g-mesh::scripts` tests
 #   reach (they use only `plugin_manifest::read_manifest` and
 #   `languages::CATALOGUE`); a new core use in core/tests/scripts extends it.
@@ -190,8 +192,8 @@ classify() {
 		core-index/src/link/symbol_links.rs | core-index/src/link/symbol_links/* | core/src/protocol/*)
 		add "${CORE[@]}"
 		;;
-	core/src/* | core-index/src/*) if [ -n "$narrow" ]; then add core-it "${CORE_LIB[@]}"; else add "${CORE[@]}"; fi ;;
-	core-index/*) add "${CORE[@]}" ;;
+	core/src/* | core-index/src/* | core-embed/src/*) if [ -n "$narrow" ]; then add core-it "${CORE_LIB[@]}"; else add "${CORE[@]}"; fi ;;
+	core-index/* | core-embed/*) add "${CORE[@]}" ;;
 	core/tests/it/*) if [ -n "$narrow" ]; then add core-it; else add "${CORE[@]}"; fi ;;
 	core/tests/scripts/*) if [ -n "$narrow" ]; then add core-it core-scripts; else add "${CORE[@]}"; fi ;;
 	core/*) add "${CORE[@]}" ;;

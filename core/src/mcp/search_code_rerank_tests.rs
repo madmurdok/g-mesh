@@ -575,7 +575,7 @@ fn a_partial_page_is_not_reranked() {
     );
 }
 
-/// One case of `embedding/testdata/rerank_parity.json`: the Python
+/// One case of `core-embed/src/testdata/rerank_parity.json`: the Python
 /// reference's query and window, each row with its node columns, source
 /// span and text.
 #[derive(serde::Deserialize)]
@@ -702,7 +702,7 @@ fn store_for_parity(case: &ParityCase, root: &Path) -> Arc<IndexStore> {
 #[test]
 fn the_handler_scores_the_texts_the_reference_scored() {
     let parity: Parity =
-        serde_json::from_str(include_str!("../embedding/testdata/rerank_parity.json")).unwrap();
+        serde_json::from_str(include_str!("../../../core-embed/src/testdata/rerank_parity.json")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for case in &parity.cases {
         let capture = Capture::default();

@@ -16,8 +16,8 @@ use crate::common::IsolatedHome;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-const VARIANT_SOURCE: &str = include_str!("../../src/embedding/variant.rs");
-const MODEL_SOURCE: &str = include_str!("../../src/embedding/model.rs");
+const VARIANT_SOURCE: &str = include_str!("../../../core-embed/src/variant.rs");
+const MODEL_SOURCE: &str = include_str!("../../../core-embed/src/model.rs");
 
 const JINA: &str = "jina-embeddings-v2-base-code";
 const CRE: &str = "g-mesh-coderankembed-ft";
@@ -39,14 +39,14 @@ fn spec_size(spec: &str, field: &str) -> u64 {
     let prefix = format!("{field}: ");
     let value = VARIANT_SOURCE
         .lines()
-        .skip_while(|line| !line.starts_with(&format!("pub(crate) const {spec}: EmbedVariantSpec")))
+        .skip_while(|line| !line.starts_with(&format!("pub const {spec}: EmbedVariantSpec")))
         .take_while(|line| *line != "};")
         .find_map(|line| line.trim().strip_prefix(&prefix))
         .unwrap_or_else(|| panic!("no `{prefix}` in variant.rs's {spec}"));
     if value.starts_with("DEFAULT_ONNX_SIZE") {
         let line = MODEL_SOURCE
             .lines()
-            .find_map(|line| line.strip_prefix("pub(crate) const DEFAULT_ONNX_SIZE: u64 = "))
+            .find_map(|line| line.strip_prefix("pub const DEFAULT_ONNX_SIZE: u64 = "))
             .expect("DEFAULT_ONNX_SIZE in embedding/model.rs");
         return size(line);
     }

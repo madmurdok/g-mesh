@@ -31,12 +31,12 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use crate::embedding::model::{Pooling, DEFAULT_MAX_SEQUENCE_LENGTH, EMBEDDING_DIM};
-use crate::storage::vectors;
+use crate::model::{Pooling, DEFAULT_MAX_SEQUENCE_LENGTH, EMBEDDING_DIM};
+use g_mesh_index::storage::vectors;
 
 /// Set to `off` to bypass the cache entirely, whatever the global config
 /// says: every text is embedded, nothing is read or written.
-pub const CACHE_ENV: &str = crate::knobs::EMBEDDING_CACHE.name;
+pub const CACHE_ENV: &str = g_mesh_base::knobs::EMBEDDING_CACHE.name;
 
 /// Version of the code this crate owns between the text handed to the model
 /// and the stored vector: the tokenizer call options (special tokens, the
@@ -109,7 +109,7 @@ pub(crate) type Hash = [u8; 32];
 
 /// `$G_MESH_HOME/embedding-cache/cache.sqlite`.
 pub fn default_path() -> Result<PathBuf> {
-    Ok(crate::paths::g_mesh_home()?.join(DIR_NAME).join(FILE_NAME))
+    Ok(g_mesh_base::paths::g_mesh_home()?.join(DIR_NAME).join(FILE_NAME))
 }
 
 /// The key of one text: SHA-256 of its UTF-8 bytes, exactly as passed to
@@ -223,7 +223,7 @@ impl EmbeddingCache {
 
     fn recreate_after(path: &Path, cause: &anyhow::Error) -> Result<Self, OpenError> {
         let moved_to = move_aside(path).map_err(OpenError::Failed)?;
-        crate::log_line!(
+        g_mesh_base::log_line!(
             "g-mesh: the embedding cache {} is unusable ({cause:#}) - moved it to {} and started an empty one",
             path.display(),
             moved_to.display()
@@ -641,12 +641,12 @@ mod tests {
     /// to be the one the manifest actually pins.
     #[test]
     fn the_fingerprints_ort_version_is_the_one_the_manifest_pins() {
-        let manifest = include_str!("../../Cargo.toml");
+        let manifest = include_str!("../Cargo.toml");
         let pinned = manifest
             .lines()
             .find_map(|line| line.trim().strip_prefix("ort = \"="))
             .and_then(|rest| rest.strip_suffix('"'))
-            .expect("core/Cargo.toml must pin `ort` to an exact version");
+            .expect("core-embed/Cargo.toml must pin `ort` to an exact version");
         assert_eq!(ORT_VERSION, pinned, "bump ORT_VERSION with the ort dependency");
     }
 
@@ -659,15 +659,15 @@ mod tests {
     /// fails.
     #[test]
     fn the_fingerprints_tokenizers_version_is_the_one_the_manifest_pins_and_the_lockfile_resolves() {
-        let manifest = include_str!("../../Cargo.toml");
+        let manifest = include_str!("../Cargo.toml");
         let pinned = manifest
             .lines()
             .find_map(|line| line.trim().strip_prefix("tokenizers = { version = \"="))
             .and_then(|rest| rest.split('"').next())
-            .expect("core/Cargo.toml must pin `tokenizers` to an exact version");
+            .expect("core-embed/Cargo.toml must pin `tokenizers` to an exact version");
         assert_eq!(TOKENIZERS_VERSION, pinned, "bump TOKENIZERS_VERSION with the tokenizers dependency");
 
-        let lockfile = include_str!("../../../Cargo.lock");
+        let lockfile = include_str!("../../Cargo.lock");
         let resolved: Vec<&str> = lockfile
             .split("[[package]]")
             .filter(|package| package.lines().any(|line| line.trim() == "name = \"tokenizers\""))
@@ -946,7 +946,7 @@ mod tests {
         let children: Vec<_> = (0..WRITERS)
             .map(|index| {
                 std::process::Command::new(&exe)
-                    .args(["--exact", "embedding::cache::tests::concurrent_writer_child", "--nocapture"])
+                    .args(["--exact", "cache::tests::concurrent_writer_child", "--nocapture"])
                     .env(WRITER_ENV, format!("{}|{}|{index}", path.display(), go.display()))
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())

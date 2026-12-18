@@ -552,8 +552,18 @@ fn every_core_module_the_scripts_tests_use_selects_core_scripts() {
                     Some(format!("{src}/{a}/mod.rs")),
                 ]
             });
+            // `g_mesh::embedding` is `g-mesh-embed` re-exported whole.
+            let embed = (a == "embedding").then(|| {
+                [
+                    (!b.is_empty()).then(|| format!("core-embed/src/{b}.rs")),
+                    (!b.is_empty()).then(|| format!("core-embed/src/{b}/mod.rs")),
+                    Some("core-embed/src/lib.rs".to_string()),
+                    None,
+                ]
+            });
             let found = candidates
                 .into_iter()
+                .chain(embed)
                 .flatten()
                 .flatten()
                 .find(|c| repo_root().join(c).is_file())

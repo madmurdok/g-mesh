@@ -99,20 +99,22 @@ use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use crate::embedding::text::{embed_tier, is_noise, EmbedInput, EmbedTier, NOISE_RULE_VERSION};
-use crate::embedding::{EmbedStats, EmbeddingPipeline};
-use crate::indexing_status::IndexingStatus;
-use crate::model::{Diff, NodeRecord};
-use crate::storage::embed_row::{self, count_candidates, fetch_candidate_page, EmbedCandidate as Candidate};
-use crate::storage::index_store::{IndexStore, Unit};
-use crate::storage::{schema, vectors};
+use crate::text::{embed_tier, is_noise, EmbedInput, EmbedTier, NOISE_RULE_VERSION};
+use crate::{EmbedStats, EmbeddingPipeline};
+use g_mesh_base::indexing_status::IndexingStatus;
+use g_mesh_index::model::{Diff, NodeRecord};
+use g_mesh_index::storage::embed_row::{
+    self, count_candidates, fetch_candidate_page, EmbedCandidate as Candidate,
+};
+use g_mesh_index::storage::index_store::{IndexStore, Unit};
+use g_mesh_index::storage::{schema, vectors};
 
 /// Keyset page size. Small enough that one page's inference plus its commit
 /// is a reasonable amount of work to redo if the daemon is killed mid-pass -
 /// the next start's backfill simply resumes, since nothing here is
 /// all-or-nothing the way one bulk-index batch's transaction is - and the
 /// same order of magnitude as `daemon::bulk_index::BATCH_ITEMS`.
-pub(crate) const PAGE_SIZE: i64 = 256;
+pub const PAGE_SIZE: i64 = 256;
 
 /// While the file this names exists, [`run`] holds *before* its first batch -
 /// independent of whether a model is actually available (see [`run`]'s own
@@ -120,12 +122,12 @@ pub(crate) const PAGE_SIZE: i64 = 256;
 /// test needs no real ONNX weights on disk. A no-op unless set, which is
 /// every real run - same poll-until-deleted shape as
 /// `daemon::bulk_index::WALK_HOLD_FILE_ENV`.
-pub const HOLD_FILE_ENV: &str = crate::knobs::EMBED_PASS_HOLD_FILE.name;
+pub const HOLD_FILE_ENV: &str = g_mesh_base::knobs::EMBED_PASS_HOLD_FILE.name;
 
 /// While this env var is set to a non-empty value, [`run`] panics before its
 /// first batch - test-only, for GM-395 slice 2b's guard that a panic in this
 /// pass must not turn the whole activation into
-/// [`Phase::Failed`](crate::indexing_status::Phase::Failed):
+/// [`Phase::Failed`](g_mesh_base::indexing_status::Phase::Failed):
 /// `daemon::activation::ActivationCtx::activate` wraps this call in
 /// `catch_unwind` precisely so that structural tools keep answering even if
 /// this pass blows up, and this knob is what lets a test make it blow up
@@ -133,7 +135,7 @@ pub const HOLD_FILE_ENV: &str = crate::knobs::EMBED_PASS_HOLD_FILE.name;
 /// hold above, before the availability check, for the same reason the hold
 /// itself runs early: a test needs this to fire whether or not the machine
 /// running it has ever fetched real weights.
-pub const PANIC_ENV: &str = crate::knobs::EMBED_PASS_PANIC.name;
+pub const PANIC_ENV: &str = g_mesh_base::knobs::EMBED_PASS_PANIC.name;
 
 /// What one call to [`run`] actually did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -172,7 +174,7 @@ impl BackfillSummary {
 /// no model to run at all.
 /// The hold has to come before that check, not after: a phase-gating test
 /// needs to observe the daemon sitting in
-/// [`Phase::Embedding`](crate::indexing_status::Phase::Embedding)
+/// [`Phase::Embedding`](g_mesh_base::indexing_status::Phase::Embedding)
 /// regardless of whether the machine running it has ever fetched real
 /// weights, and an early return for "no model" would make the hold
 /// unreachable on exactly the machines (CI, a fresh checkout) that need it
@@ -191,7 +193,7 @@ pub fn run(store: &IndexStore, embedding: &EmbeddingPipeline, progress: &Indexin
         let candidates = match store.step(|conn| count_candidates(conn, version)) {
             Ok(count) => count,
             Err(err) => {
-                crate::log_role!(
+                g_mesh_base::log_role!(
                     "failed to count nodes owed an embedding, skipping the backfill pass ({err:#})"
                 );
                 return BackfillSummary::default();
@@ -217,7 +219,7 @@ pub fn run(store: &IndexStore, embedding: &EmbeddingPipeline, progress: &Indexin
                 {
                     Ok(page) => page,
                     Err(err) => {
-                        crate::log_role!(
+                        g_mesh_base::log_role!(
                             "failed to read a page of nodes owed an embedding, stopping the \
                                  backfill pass early ({err:#})"
                         );
@@ -252,7 +254,7 @@ pub fn run(store: &IndexStore, embedding: &EmbeddingPipeline, progress: &Indexin
                 store.store_vectors(&embedding.vector_write(&computed));
                 progress.add_embed_done(nodes_len as u64);
             }
-            crate::log_role!(
+            g_mesh_base::log_role!(
                 "embedding backfill finished the {} tier: {tier_len} candidates in {:.1}s",
                 tier.as_str(),
                 tier_started.elapsed().as_secs_f64()
@@ -273,13 +275,13 @@ const PURGE_PAGE_SIZE: i64 = 1024;
 /// "Vectors stored before the noise rule" section. Returns how many vectors
 /// it deleted. Best-effort: a failure is logged, and leaves the generation
 /// unrecorded, so the next start runs the purge again.
-pub(crate) fn purge_noise_vectors(store: &IndexStore) -> usize {
+pub fn purge_noise_vectors(store: &IndexStore) -> usize {
     store.unit(Unit::Backfill, |store| {
         match store.step(|conn| schema::noise_purge_rule(conn)) {
             Ok(Some(rule)) if rule == NOISE_RULE_VERSION => return 0,
             Ok(_) => {}
             Err(err) => {
-                crate::log_role!("failed to read the embedding noise purge marker ({err:#})");
+                g_mesh_base::log_role!("failed to read the embedding noise purge marker ({err:#})");
                 return 0;
             }
         }
@@ -293,7 +295,7 @@ pub(crate) fn purge_noise_vectors(store: &IndexStore) -> usize {
                     after_id = last_id;
                 }
                 Err(err) => {
-                    crate::log_role!(
+                    g_mesh_base::log_role!(
                         "failed to purge the vectors of filtered nodes, retrying next start ({err:#})"
                     );
                     return purged;
@@ -301,10 +303,10 @@ pub(crate) fn purge_noise_vectors(store: &IndexStore) -> usize {
             }
         }
         if let Err(err) = store.step(|conn| schema::record_noise_purge(conn, NOISE_RULE_VERSION)) {
-            crate::log_role!("{err:#} - the purge runs again next start");
+            g_mesh_base::log_role!("{err:#} - the purge runs again next start");
         }
         if purged > 0 {
-            crate::log_role!("deleted {purged} vectors of name-only module and test nodes");
+            g_mesh_base::log_role!("deleted {purged} vectors of name-only module and test nodes");
         }
         purged
     })
@@ -336,7 +338,7 @@ fn purge_noise_page(
 /// [`EmbeddingPipeline::compute`] actually reads (`id`, `kind`, `name`,
 /// `qualified_name`, `file_path`, `doc_comment`, `signature`) - every other
 /// field is irrelevant here, because this `Diff` is never handed to
-/// [`crate::storage::write::apply_diff`]; it only exists as `compute`'s
+/// [`g_mesh_index::storage::write::apply_diff`]; it only exists as `compute`'s
 /// input shape. `EmbeddingPipeline::store` re-reads a node's *real*, current
 /// row before writing anything, so a filler language here can never leak
 /// into a stored answer.
@@ -355,9 +357,11 @@ fn candidate_tier(candidate: &Candidate) -> EmbedTier {
 /// wait, bounded so a test that forgets to release it fails as a timeout
 /// rather than wedging the daemon forever).
 fn hold_before_first_batch_for_tests() {
-    let Some(path) = crate::knobs::os_non_empty(&crate::knobs::EMBED_PASS_HOLD_FILE) else { return };
+    let Some(path) = g_mesh_base::knobs::os_non_empty(&g_mesh_base::knobs::EMBED_PASS_HOLD_FILE) else {
+        return;
+    };
     let path = std::path::PathBuf::from(path);
-    crate::log_role!(
+    g_mesh_base::log_role!(
         "holding the embedding backfill pass until {} is removed ({HOLD_FILE_ENV})",
         path.display()
     );
@@ -373,10 +377,10 @@ fn hold_before_first_batch_for_tests() {
 /// project's structural tools into a tool error needs this pass to actually
 /// panic, not merely pause.
 fn panic_before_first_batch_for_tests() {
-    if crate::knobs::flag(&crate::knobs::EMBED_PASS_PANIC) {
+    if g_mesh_base::knobs::flag(&g_mesh_base::knobs::EMBED_PASS_PANIC) {
         panic!(
             "{}G_MESH_EMBED_PASS_PANIC test knob fired - this panic is expected",
-            crate::log::role_prefix()
+            g_mesh_base::log::role_prefix()
         );
     }
 }
@@ -389,8 +393,8 @@ mod tests {
     use rusqlite::Result as SqlResult;
 
     use super::*;
-    use crate::storage::schema;
-    use crate::storage::write::apply_diff;
+    use g_mesh_index::storage::schema;
+    use g_mesh_index::storage::write::apply_diff;
 
     fn open_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -428,13 +432,8 @@ mod tests {
             },
         )
         .unwrap();
-        crate::storage::vectors::insert(
-            &conn,
-            "already_embedded",
-            &[0.0; crate::embedding::EMBEDDING_DIM],
-            "v1",
-        )
-        .unwrap();
+        g_mesh_index::storage::vectors::insert(&conn, "already_embedded", &[0.0; crate::EMBEDDING_DIM], "v1")
+            .unwrap();
 
         let count = count_candidates(&conn, "v1").unwrap();
         assert_eq!(count, 2, "only `documented` and `signed_only` are owed an embedding");
@@ -469,14 +468,19 @@ mod tests {
             },
         )
         .unwrap();
-        let model = crate::embedding::model::DEFAULT_MODEL_NAME;
-        let current = crate::embedding::model::embedding_version(model);
+        let model = crate::model::DEFAULT_MODEL_NAME;
+        let current = crate::model::embedding_version(model);
         assert_ne!(current, model, "the default model's version must not be the fp32 weights' bare name");
-        let zeros = [0.0; crate::embedding::EMBEDDING_DIM];
-        crate::storage::vectors::insert(&conn, "embedded_by_fp32", &zeros, model).unwrap();
-        crate::storage::vectors::insert(&conn, "embedded_by_int8", &zeros, &current).unwrap();
-        crate::storage::vectors::insert(&conn, "embedded_from_full_text", &zeros, &format!("{model}+int8"))
-            .unwrap();
+        let zeros = [0.0; crate::EMBEDDING_DIM];
+        g_mesh_index::storage::vectors::insert(&conn, "embedded_by_fp32", &zeros, model).unwrap();
+        g_mesh_index::storage::vectors::insert(&conn, "embedded_by_int8", &zeros, &current).unwrap();
+        g_mesh_index::storage::vectors::insert(
+            &conn,
+            "embedded_from_full_text",
+            &zeros,
+            &format!("{model}+int8"),
+        )
+        .unwrap();
 
         assert_eq!(count_candidates(&conn, &current).unwrap(), 2);
         let page = fetch_candidate_page(&conn, &current, None, 256).unwrap();
@@ -488,7 +492,7 @@ mod tests {
     /// and one stored under CRE's own version is not.
     #[test]
     fn under_cre_a_jina_vector_is_a_candidate_and_a_cre_vector_is_not() {
-        use crate::embedding::EmbedVariant;
+        use crate::EmbedVariant;
         let mut conn = open_conn();
         apply_diff(
             &mut conn,
@@ -502,15 +506,15 @@ mod tests {
         )
         .unwrap();
         let cre = EmbedVariant::Cre.embedding_version();
-        let zeros = [0.0; crate::embedding::EMBEDDING_DIM];
-        crate::storage::vectors::insert(
+        let zeros = [0.0; crate::EMBEDDING_DIM];
+        g_mesh_index::storage::vectors::insert(
             &conn,
             "embedded_by_jina",
             &zeros,
             &EmbedVariant::Jina.embedding_version(),
         )
         .unwrap();
-        crate::storage::vectors::insert(&conn, "embedded_by_cre", &zeros, &cre).unwrap();
+        g_mesh_index::storage::vectors::insert(&conn, "embedded_by_cre", &zeros, &cre).unwrap();
 
         assert_eq!(count_candidates(&conn, &cre).unwrap(), 1);
         let page = fetch_candidate_page(&conn, &cre, None, 256).unwrap();
@@ -561,11 +565,11 @@ mod tests {
     /// the warm pass reports 3 embedded.
     #[test]
     fn embedded_counts_the_models_vectors_and_cache_hits_the_caches() {
-        use crate::embedding::pipeline::test_support::{cache_at, fake_model_dir, fake_pipeline, Counters};
+        use crate::pipeline::test_support::{cache_at, fake_model_dir, fake_pipeline, Counters};
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let pass = || {
-            crate::storage::vectors::register_extension();
+            g_mesh_index::storage::vectors::register_extension();
             let mut conn = open_conn();
             apply_diff(
                 &mut conn,
@@ -650,7 +654,7 @@ mod tests {
     }
 
     fn insert_vector(conn: &Connection, id: &str) {
-        crate::storage::vectors::insert(conn, id, &[0.0; crate::embedding::EMBEDDING_DIM], "v1").unwrap();
+        g_mesh_index::storage::vectors::insert(conn, id, &[0.0; crate::EMBEDDING_DIM], "v1").unwrap();
     }
 
     fn vector_ids(store: &IndexStore) -> Vec<String> {
@@ -678,8 +682,8 @@ mod tests {
     /// `pending` embeds it.
     #[test]
     fn backfill_gives_a_noise_node_no_vector() {
-        use crate::embedding::pipeline::test_support::{fake_model_dir, fake_pipeline, Counters};
-        crate::storage::vectors::register_extension();
+        use crate::pipeline::test_support::{fake_model_dir, fake_pipeline, Counters};
+        g_mesh_index::storage::vectors::register_extension();
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let counters = Counters::default();
@@ -805,8 +809,8 @@ mod tests {
     /// first pass counts `stub` (and filters it), the second visits it again.
     #[test]
     fn backfill_never_visits_a_generated_node_and_a_second_start_visits_nothing() {
-        use crate::embedding::pipeline::test_support::{fake_model_dir, fake_pipeline, Counters};
-        crate::storage::vectors::register_extension();
+        use crate::pipeline::test_support::{fake_model_dir, fake_pipeline, Counters};
+        g_mesh_index::storage::vectors::register_extension();
         let scratch = tempfile::tempdir().unwrap();
         let model_dir = fake_model_dir(&scratch.path().join("model"), "weights v1");
         let counters = Counters::default();
@@ -849,11 +853,11 @@ mod tests {
         hook: Arc<dyn Fn(&str) + Send + Sync>,
     }
 
-    impl crate::embedding::pipeline::Embedder for HookedEmbedder {
+    impl crate::pipeline::Embedder for HookedEmbedder {
         fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
             self.received.lock().unwrap().push(text.to_string());
             (self.hook)(text);
-            Ok(crate::embedding::pipeline::test_support::fake_vector(text))
+            Ok(crate::pipeline::test_support::fake_vector(text))
         }
     }
 
@@ -869,7 +873,7 @@ mod tests {
             model_dir,
             move |_dir| {
                 Ok(Box::new(HookedEmbedder { received: Arc::clone(&shared), hook: Arc::clone(&hook) })
-                    as Box<dyn crate::embedding::pipeline::Embedder>)
+                    as Box<dyn crate::pipeline::Embedder>)
             },
             None,
         );
@@ -877,8 +881,8 @@ mod tests {
     }
 
     fn model_dir(scratch: &tempfile::TempDir) -> std::path::PathBuf {
-        crate::storage::vectors::register_extension();
-        crate::embedding::pipeline::test_support::fake_model_dir(&scratch.path().join("model"), "weights v1")
+        g_mesh_index::storage::vectors::register_extension();
+        crate::pipeline::test_support::fake_model_dir(&scratch.path().join("model"), "weights v1")
     }
 
     /// Every `vectors` row: `(nodeId, embedding, embeddingVersion)`.
@@ -1036,10 +1040,11 @@ mod tests {
         let (watcher, current) = (Arc::clone(&store), Arc::clone(&version));
         let (pipeline, received) = hooked_pipeline(&model_dir(&scratch), move |text| {
             if text == "doc a_pub" {
-                let vector = crate::embedding::pipeline::test_support::fake_vector("doc b_priv");
+                let vector = crate::pipeline::test_support::fake_vector("doc b_priv");
                 let version = current.get().expect("set before the pass");
-                watcher
-                    .with(|conn| crate::storage::vectors::insert(conn, "b_priv", &vector, version).unwrap());
+                watcher.with(|conn| {
+                    g_mesh_index::storage::vectors::insert(conn, "b_priv", &vector, version).unwrap()
+                });
             }
         });
         version.set(pipeline.embedding_version().to_string()).unwrap();

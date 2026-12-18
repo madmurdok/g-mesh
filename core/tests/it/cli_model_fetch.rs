@@ -18,7 +18,7 @@ use g_mesh::storage::connection::project_dir;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
 /// The rerank module's source, for its pinned sizes (crate-private there).
-const RERANK_SOURCE: &str = include_str!("../../src/embedding/rerank.rs");
+const RERANK_SOURCE: &str = include_str!("../../../core-embed/src/rerank.rs");
 
 /// The value of the `<field>: <value>,` line of the `L6` variant's
 /// `VariantSpec` in the rerank module.
@@ -26,7 +26,7 @@ fn pinned_size(field: &str) -> u64 {
     let prefix = format!("{field}: ");
     let line = RERANK_SOURCE
         .lines()
-        .skip_while(|line| !line.starts_with("pub(crate) const L6: VariantSpec"))
+        .skip_while(|line| !line.starts_with("pub const L6: VariantSpec"))
         .take_while(|line| *line != "};")
         .find_map(|line| line.trim().strip_prefix(&prefix))
         .unwrap_or_else(|| panic!("no `{prefix}` in rerank.rs's L6"));
