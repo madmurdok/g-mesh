@@ -1,7 +1,13 @@
 # GM-769: language server provisioning
 
-Status: design note, for owner review. Docs only; no ADR is edited yet
-(section 6 drafts the change).
+Status: approved by the owner 2026-12-18 (all four decisions as
+recommended); ADR 0046 written from section 6.
+
+## Owner decisions (2026-12-18)
+- D1: "Вы, один раз (Recommended)"
+- D2: "g-mesh ставит свой Node (Recommended)"
+- D3: "Копия g-mesh первой (Recommended)"
+- D4: "rustup, если он есть (Recommended)"
 
 ## 1. Problem
 
