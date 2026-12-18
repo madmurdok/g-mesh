@@ -1,0 +1,37 @@
+# 0046. Language servers are provisioned by g-mesh on a person's command
+
+## Status
+Accepted (GM-769, 2026-12-18). Design note:
+[`GM-769-language-server-provisioning.md`](../design/GM-769-language-server-provisioning.md).
+Amends [`plugin-distribution.md`](../architecture/plugin-distribution.md) and
+[ADR 0032](0032-semantic-tiers-execute-no-project-code.md) (D4, D7). ADR 0033
+is unchanged.
+
+## Context
+plugin-distribution.md (C + S2) made every semantic tier resolve an external
+server from `PATH` and left installation to the user. GM-754: pyright was
+missing for three weeks; the owner asked that g-mesh install what it needs.
+
+## Decision
+- D1. g-mesh keeps a managed server directory, `~/.g-mesh/servers/`
+  (`G_MESH_SERVERS_DIR` overrides), holding pyright, vtsls, and a Node
+  runtime when none >= 18 is on `PATH`, and rust-analyzer when `rustup`
+  is absent. Each artifact's version and digest are compiled into the
+  g-mesh binary and equal the test suite's pins (`plugins/*/package-lock.json`).
+- D2. Only the person-run CLI fills it: `g-mesh servers install`, and the
+  installer and `g-mesh plugins install`, which call it. The daemon, the
+  shim and every plugin never fetch (ADR 0033 and `model.rs`'s invariant
+  unchanged). No server is bundled in a release archive.
+- D3. Resolution order per plugin: a path the manifest names (as today,
+  used as written); else the managed directory; else (Rust) `rustup
+  which`; else `PATH`. Never the project's own `node_modules` or `npx`
+  (ADR 0032 D4/D7 unchanged in that respect: the managed directory is not
+  under any project root).
+- D4. A missing server is reported at install time, in `g-mesh status`,
+  and in the MCP instructions at cold start, each with the command that
+  fixes it.
+
+## Consequences
+g-mesh bumps three upstream pins per release by script; a managed Node
+receives no security updates between pin bumps; the daemon's `PATH` stops
+deciding whether a semantic tier runs.

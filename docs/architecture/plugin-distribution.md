@@ -50,9 +50,11 @@ currently built in.
   `install.sh` already has.
 
 **Non-goals.**
-- Bundling language *servers* (rust-analyzer, pyright, a TS server). Rejected
-  under Options below; rust-analyzer alone is 40 MB on disk and 535-580 MB
-  resident, and each would have to be version-tracked against upstream.
+- Bundling language *servers* in the release archive (rust-analyzer, pyright,
+  a TS server). Rejected under Options below; rust-analyzer alone is 40 MB on
+  disk and 535-580 MB resident, and each would have to be version-tracked
+  against upstream. Provisioning them on a person's command is
+  [ADR 0046](../adr/0046-language-servers-provisioned-on-command.md).
 - Automatic network fetches by the daemon. The daemon is spawned by an agent,
   not a human; a process that downloads and executes binaries without a person
   asking is a trust boundary this design will not cross.
@@ -132,7 +134,14 @@ fetch. The only thing a user installs for semantics is the upstream server
 itself, from upstream. S3 would have been a second distribution channel for
 something that is not ours to distribute.
 
+Under ADR 0046 g-mesh still hosts nothing: `g-mesh servers install` fetches
+upstream artifacts at pinned digests, on a person's command only.
+
 ## Chosen Approach
+
+(Provisioning of the servers themselves is decided separately in
+[ADR 0046](../adr/0046-language-servers-provisioned-on-command.md); C + S2
+below still governs the archive.)
 
 **C + S2.** One format for every language, with no exceptions: a plugin is a
 small structural binary, and **no plugin ever bundles its language server**.
