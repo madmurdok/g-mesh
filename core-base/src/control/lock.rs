@@ -92,4 +92,35 @@ mod tests {
         }
         assert_eq!(inspect_daemon_lock_in(&state_dir, false).unwrap(), DaemonLock::Free);
     }
+
+    /// The probe tells the server it is one: it sends exactly
+    /// [`ipc::PROBE_BYTE`] before hanging up, which is what keeps it out of
+    /// the daemon log as a failed MCP session.
+    ///
+    /// Control: drop the `write_all` from `is_listening`: the server reads
+    /// nothing.
+    #[test]
+    fn the_liveness_probe_sends_only_the_probe_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = StateDir::at(dir.path());
+        let listener = ipc::Listener::bind(&endpoint(&state_dir).unwrap()).unwrap();
+        let server = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                use tokio::io::AsyncReadExt;
+                let mut listener = listener.into_async().unwrap();
+                let mut stream = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 64];
+                // Ends at the probe's hang-up: EOF, or a broken pipe on Windows.
+                while let Ok(n @ 1..) = stream.read(&mut buf).await {
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                bytes
+            })
+        });
+
+        assert!(is_listening(&state_dir).unwrap());
+        assert_eq!(server.join().unwrap(), [ipc::PROBE_BYTE]);
+    }
 }

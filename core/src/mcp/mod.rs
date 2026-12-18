@@ -56,6 +56,8 @@ mod instructions;
 pub(crate) use instructions::test_support as instructions_test_support;
 mod not_indexed;
 mod overrides;
+#[cfg(test)]
+mod probe_tests;
 mod progress;
 #[cfg(test)]
 mod progress_tests;
