@@ -28,10 +28,9 @@ async fn accept_from(chunks: Vec<&'static [u8]>) -> anyhow::Result<Option<Sessio
     let endpoint = ipc::endpoint_for(&StateDir::at(dir.path())).expect("a temp dir has a final component");
     let mut listener = ipc::Listener::bind(&endpoint).unwrap().into_async().unwrap();
 
-    // Polled once before the client connects, so the accept is already
-    // waiting: a named pipe whose client connected and hung up before the
-    // server's connect fails it (ERROR_NO_DATA), while a connect already
-    // pending completes and keeps the written bytes readable.
+    // Polled once before the client connects, so a server connect is
+    // already pending when the client writes and hangs up; the written
+    // bytes stay readable after the hang-up.
     let mut accept = std::pin::pin!(listener.accept());
     let mut first = None;
     std::future::poll_fn(|cx| {

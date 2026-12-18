@@ -112,11 +112,9 @@ mod tests {
                 use std::task::Poll;
                 use tokio::io::AsyncReadExt;
                 let mut listener = listener.into_async().unwrap();
-                // Polled once before the probe connects, so the accept is
-                // already waiting: a named pipe whose client connected and
-                // hung up before the server's connect fails it (ERROR_NO_DATA),
-                // while a connect already pending completes and keeps the
-                // written bytes readable.
+                // Polled once before the client connects, so a server connect is
+                // already pending when the client writes and hangs up; the written
+                // bytes stay readable after the hang-up.
                 let mut accept = std::pin::pin!(listener.accept());
                 let mut first = None;
                 std::future::poll_fn(|cx| {
