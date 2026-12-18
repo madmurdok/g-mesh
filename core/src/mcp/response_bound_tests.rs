@@ -527,6 +527,14 @@ fn fit_budget_stops_at_a_part_that_no_longer_shrinks() {
     assert!(rounds <= 2, "{rounds} rounds");
 }
 
+/// An empty slice is never cut, even at a budget below the 2 bytes of `[]`.
+#[test]
+fn an_empty_slice_is_never_cut_whatever_the_budget() {
+    let empty: &[u32] = &[];
+    assert_eq!(response_bound::longest_prefix_fitting(empty, 0), None);
+    assert_eq!(response_bound::longest_prefix_fitting(empty, 1), None);
+}
+
 /// The byte cut of a bare page (`bound_page`).
 mod bound_page {
     use super::*;
