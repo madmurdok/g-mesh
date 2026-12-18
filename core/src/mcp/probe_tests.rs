@@ -2,7 +2,9 @@
 //! transport (a Unix socket or a named pipe), driven by a blocking client the
 //! way `control::lock::is_listening` and the shim connect.
 
+use std::future::Future;
 use std::io::Write;
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
@@ -26,6 +28,18 @@ async fn accept_from(chunks: Vec<&'static [u8]>) -> anyhow::Result<Option<Sessio
     let endpoint = ipc::endpoint_for(&StateDir::at(dir.path())).expect("a temp dir has a final component");
     let mut listener = ipc::Listener::bind(&endpoint).unwrap().into_async().unwrap();
 
+    // Polled once before the client connects, so the accept is already
+    // waiting: a named pipe whose client connected and hung up before the
+    // server's connect fails it (ERROR_NO_DATA), while a connect already
+    // pending completes and keeps the written bytes readable.
+    let mut accept = std::pin::pin!(listener.accept());
+    let mut first = None;
+    std::future::poll_fn(|cx| {
+        first = Some(accept.as_mut().poll(cx));
+        Poll::Ready(())
+    })
+    .await;
+
     let client = tokio::task::spawn_blocking(move || {
         let mut stream = ipc::Stream::connect(&endpoint).expect("failed to connect");
         for (i, chunk) in chunks.iter().enumerate() {
@@ -36,7 +50,11 @@ async fn accept_from(chunks: Vec<&'static [u8]>) -> anyhow::Result<Option<Sessio
             stream.flush().expect("failed to flush");
         }
     });
-    let stream = tokio::time::timeout(DEADLINE, listener.accept()).await.expect("accept timed out").unwrap();
+    let stream = match first {
+        Some(Poll::Ready(accepted)) => accepted,
+        _ => tokio::time::timeout(DEADLINE, accept).await.expect("accept timed out"),
+    }
+    .unwrap();
     let outcome = tokio::time::timeout(DEADLINE, unless_probe(stream)).await.expect("unless_probe hung");
     client.await.expect("the client panicked");
     drop(dir);

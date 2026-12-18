@@ -104,12 +104,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state_dir = StateDir::at(dir.path());
         let listener = ipc::Listener::bind(&endpoint(&state_dir).unwrap()).unwrap();
+        let (accepting_tx, accepting) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async move {
+                use std::future::Future;
+                use std::task::Poll;
                 use tokio::io::AsyncReadExt;
                 let mut listener = listener.into_async().unwrap();
-                let mut stream = listener.accept().await.unwrap();
+                // Polled once before the probe connects, so the accept is
+                // already waiting: a named pipe whose client connected and
+                // hung up before the server's connect fails it (ERROR_NO_DATA),
+                // while a connect already pending completes and keeps the
+                // written bytes readable.
+                let mut accept = std::pin::pin!(listener.accept());
+                let mut first = None;
+                std::future::poll_fn(|cx| {
+                    first = Some(accept.as_mut().poll(cx));
+                    Poll::Ready(())
+                })
+                .await;
+                accepting_tx.send(()).unwrap();
+                let mut stream = match first {
+                    Some(Poll::Ready(accepted)) => accepted,
+                    _ => accept.await,
+                }
+                .unwrap();
                 let mut bytes = Vec::new();
                 let mut buf = [0u8; 64];
                 // Ends at the probe's hang-up: EOF, or a broken pipe on Windows.
@@ -120,6 +140,7 @@ mod tests {
             })
         });
 
+        accepting.recv().unwrap();
         assert!(is_listening(&state_dir).unwrap());
         assert_eq!(server.join().unwrap(), [ipc::PROBE_BYTE]);
     }

@@ -55,6 +55,7 @@ it:index_wait_progress                                   typescript rust python 
 it:last_used                                             typescript rust python go
 it:layout                                                rust
 it:lazy_activation                                       typescript rust python go
+it:liveness_probe_log                                    none
 it:log_line_atomic                                       rust
 it:mcp_e2e                                               typescript rust python go
 it:module_boundaries                                     rust
