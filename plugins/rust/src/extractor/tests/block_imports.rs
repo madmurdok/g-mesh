@@ -267,7 +267,8 @@ fn a_crate_path_in_a_macro_or_its_arguments_draws_the_crate_edge() {
 /// manifest, a primitive type, and a project module a glob `use` brought in.
 ///
 /// Control: drop the `is_known_crate` gate from `Bodies::path_import` (an
-/// edge for every `ExternalCrate`) - `nodep`, `u32` and `schema` rows appear.
+/// edge for every `ExternalCrate`) - `nodep` and `u32` rows appear; `schema`
+/// stays out through the glob-shadow check.
 #[test]
 fn a_root_that_is_no_known_crate_draws_no_crate_edge() {
     assert!(imports_of_c("pub fn go() { nodep::f(); }\n").is_empty(), "not in Cargo.toml");
