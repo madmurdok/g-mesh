@@ -44,8 +44,9 @@
 //!   author meets this crate.
 //! - *Search the build directory, with the variable as an override.* Chosen.
 //!   A workspace shares one target directory, and the test binary running
-//!   this code is inside it (`target/<profile>/deps/…`), so core's binary -
-//!   if it has been built - is a fixed two directories up. `cargo test` at
+//!   this code is inside it (`target/<profile>/deps/…` or
+//!   `target/<profile>/build/<package>/<hash>/out/…`), so core's binary - if
+//!   it has been built - is a fixed two or five directories up. `cargo test` at
 //!   the workspace root builds it as a matter of course, because core's own
 //!   integration tests use `CARGO_BIN_EXE_g-mesh`.
 //!
@@ -456,16 +457,22 @@ fn choose_core_binary(
     )
 }
 
-/// `g-mesh` in the build profile directory this test binary lives under.
-///
-/// The test binary is `<target>/<profile>/deps/<name>-<hash>`, so the binary
-/// is its grandparent's `g-mesh`. Both the parent and the grandparent are
-/// tried, because a test binary is not always under `deps/` (a doctest
-/// runner, a custom target directory layout).
+/// `g-mesh` in the build profile directory the running test binary lives under.
 fn core_binary_near_this_test() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    core_binary_near(&std::env::current_exe().ok()?)
+}
+
+/// `g-mesh` in the profile directory `exe` lives under.
+///
+/// A test binary is `<target>/<profile>/deps/<name>-<hash>` (the binary is
+/// its grandparent's `g-mesh`) or, with the per-package build directory
+/// layout, `<target>/<profile>/build/<package>/<hash>/out/<name>` (five
+/// directories up). The five nearest ancestors are tried, because a test
+/// binary is not always under either (a doctest runner, a custom target
+/// directory layout). Only a file counts: `build/g-mesh/` is a directory.
+fn core_binary_near(exe: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "g-mesh.exe" } else { "g-mesh" };
-    exe.ancestors().skip(1).take(3).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+    exe.ancestors().skip(1).take(5).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
 }
 
 /// One run's report.

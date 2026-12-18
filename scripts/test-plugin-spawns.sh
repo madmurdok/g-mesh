@@ -27,7 +27,7 @@
 #
 # Invariants:
 # - Nothing rebuilds while the wrappers are installed: a cargo build re-links
-#   target/debug/<bin> from deps/ and silently drops them.
+#   target/debug/<bin> from the build output and silently drops them.
 # - The real binaries are back in place when this script exits, also after a
 #   failure; a later run first restores any left by a killed one.
 # - An observation without a single spawn is an error, never an empty map.
