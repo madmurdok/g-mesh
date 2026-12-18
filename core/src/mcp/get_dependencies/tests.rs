@@ -389,7 +389,7 @@ fn a_fanout_cut_reports_max_fanout_and_hands_back_no_continuation_field() {
 /// `..._a_resume_chain_covers_the_whole_walk_exactly_once`); what this
 /// tool-level test proves is the same "no continuation is dropped or
 /// double-counted" property one layer up, at the response-size scale
-/// (`bound_walk`'s `prior_visited`/`prior_walked` accumulation) that
+/// (`bound_walk`'s `prior.visited`/`prior.walked` accumulation) that
 /// callers actually see.
 #[test]
 fn a_response_size_cut_is_continued_by_its_token_and_the_chain_covers_everything_once() {
