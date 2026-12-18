@@ -1,0 +1,20 @@
+stage	repeat	real_s	user_s	sys_s	load_before
+cold	1	275.05	729.97	95.95	23.72 13.87 12.55
+touch:core/src/cli/mod.rs	1	8.35	4.49	2.54	122.76 157.90 86.13
+touch:core/src/cli/mod.rs	2	8.74	4.95	2.77	47.54 128.78 80.46
+touch:core/src/cli/mod.rs	3	6.96	4.16	2.22	21.05 103.67 74.78
+touch:core/src/mcp/mod.rs	1	8.78	5.21	2.79	20.31 85.83 70.29
+touch:core/src/mcp/mod.rs	2	3.43	2.24	1.28	16.11 71.78 66.15
+touch:core/src/mcp/mod.rs	3	3.27	2.15	1.24	8.50 58.73 61.65
+touch:core/src/embedding/mod.rs	1	3.52	2.26	1.30	4.31 47.66 57.27
+touch:core/src/embedding/mod.rs	2	3.86	2.26	1.36	3.67 39.61 53.61
+touch:core/src/embedding/mod.rs	3	3.12	2.05	1.20	10.79 35.35 51.02
+probe:core/src/cli/mod.rs	1	3.27	2.15	1.23	5.78 29.02 47.48
+probe:core/src/cli/mod.rs	2	3.24	2.16	1.22	4.30 24.38 44.49
+probe:core/src/cli/mod.rs	3	3.30	2.14	1.21	3.52 20.20 41.43
+probe:core/src/mcp/mod.rs	1	3.35	2.19	1.21	4.31 17.25 38.76
+probe:core/src/mcp/mod.rs	2	3.18	2.12	1.22	4.44 14.97 36.44
+probe:core/src/mcp/mod.rs	3	3.18	2.13	1.21	4.23 12.80 34.04
+probe:core/src/embedding/mod.rs	1	3.21	2.15	1.21	3.40 11.02 31.93
+probe:core/src/embedding/mod.rs	2	3.67	2.18	1.29	3.72 9.61 29.86
+probe:core/src/embedding/mod.rs	3	3.55	2.16	1.27	3.61 8.43 27.93
