@@ -152,6 +152,7 @@ USE_STMT = re.compile(r"\buse\s+([^;]*);", re.S)
 def targets_of_use(body):
     """First-level `crate::X` and `<facade crate>::X` targets of one `use` tree body (text between
     `use` and `;`)."""
+    body = re.sub(r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*", "", body)
     body = re.sub(r"\s+", "", body)
     out = []
 
