@@ -24,8 +24,8 @@ import gm462_ce_text as T  # noqa: E402
 import gm462_ce_enriched as E  # noqa: E402
 import gm698_ce_text_fixture as F  # noqa: E402
 
-TEXT_RS = HERE.parents[1] / "core/src/embedding/text.rs"
-CE_TEXT_JSON = HERE.parents[1] / "core/src/embedding/testdata/ce_text.json"
+TEXT_RS = HERE.parents[1] / "core-embed/src/text.rs"
+CE_TEXT_JSON = HERE.parents[1] / "core-embed/src/testdata/ce_text.json"
 
 
 def tok(s):
@@ -244,7 +244,7 @@ class SignatureKeywords(unittest.TestCase):
 
 
 class CeTextFixture(unittest.TestCase):
-    """core/src/embedding/testdata/ce_text.json is what gm462_ce_text.build
+    """core-embed/src/testdata/ce_text.json is what gm462_ce_text.build
     gives today: a change to the builder without regenerating the fixture
     (gm698_ce_text_fixture.py) fails here, not only in the Rust test."""
 

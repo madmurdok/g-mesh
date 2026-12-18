@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """GM-698: the shared fixture of the product's cross-encoder text builder.
 
-Writes core/src/embedding/testdata/ce_text.json: cases of
+Writes core-embed/src/testdata/ce_text.json: cases of
 `gm462_ce_text.build(row, src, "EPB", tok, 48)`, the text search_code's
-rerank reads (core/src/embedding/ce_text.rs), each built twice:
+rerank reads (core-embed/src/ce_text.rs), each built twice:
 
   words   tok = whitespace words (`len(s.split())`); the Rust always-run
           test builds every case with a whitespace counter and compares;
@@ -241,7 +241,7 @@ def sample_real(work, rng):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True, type=Path)
-    ap.add_argument("--out", type=Path, default=HERE.parents[1] / "core/src/embedding/testdata/ce_text.json")
+    ap.add_argument("--out", type=Path, default=HERE.parents[1] / "core-embed/src/testdata/ce_text.json")
     a = ap.parse_args()
     minilm = minilm_counter(a.work)
     toks = (words, minilm)

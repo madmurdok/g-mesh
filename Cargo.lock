@@ -730,6 +730,7 @@ dependencies = [
  "flate2",
  "g-mesh",
  "g-mesh-base",
+ "g-mesh-embed",
  "g-mesh-index",
  "g-mesh-manifest",
  "g-mesh-walk",
@@ -738,8 +739,6 @@ dependencies = [
  "ignore",
  "libc",
  "notify",
- "ort",
- "ort-sys",
  "rmcp",
  "rusqlite",
  "schemars",
@@ -777,6 +776,28 @@ dependencies = [
  "tokio",
  "toml",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "g-mesh-embed"
+version = "4.39.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "dirs",
+ "g-mesh-base",
+ "g-mesh-index",
+ "libc",
+ "ort",
+ "ort-sys",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tempfile",
+ "tokenizers",
 ]
 
 [[package]]

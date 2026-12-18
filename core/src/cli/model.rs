@@ -1336,17 +1336,22 @@ mod tests {
 
     /// The invariant this module exists under: nothing else that ships can
     /// reach the network, because no other file under `src/` of this crate,
-    /// `core-index` or `core-base` mentions the HTTP client at all. Asserted
-    /// over the source tree rather than trusted, because the failure it
-    /// guards against - a well-meaning "the model is missing, let me fetch it"
-    /// inside `search_code` or the daemon - looks like a helpful change at
-    /// review time.
+    /// `core-index`, `core-base` or `core-embed` mentions the HTTP client at
+    /// all. Asserted over the source tree rather than trusted, because the
+    /// failure it guards against - a well-meaning "the model is missing, let
+    /// me fetch it" inside `search_code` or the daemon - looks like a helpful
+    /// change at review time.
     #[test]
     fn the_http_client_is_reachable_from_nowhere_but_this_module() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let src = manifest.join("src");
         let this_file = src.join("cli").join("model.rs");
-        let crates = [src.clone(), manifest.join("../core-index/src"), manifest.join("../core-base/src")];
+        let crates = [
+            src.clone(),
+            manifest.join("../core-index/src"),
+            manifest.join("../core-base/src"),
+            manifest.join("../core-embed/src"),
+        ];
 
         let mut offenders = Vec::new();
         for path in crates.iter().flat_map(|dir| rust_sources(dir)) {

@@ -1,6 +1,7 @@
-//! Local, CPU-only text embedding.
+//! Local, CPU-only text embedding. This crate names no g-mesh crate above
+//! it; `g-mesh` re-exports it as `g_mesh::embedding`.
 //!
-//! This module is the "text in, vector out" half of the future `search_code`
+//! This crate is the "text in, vector out" half of the future `search_code`
 //! tool: it turns a string (a symbol's signature plus its docstring, or a
 //! developer's natural-language query) into a fixed-size `Vec<f32>` that can
 //! be compared to other vectors by cosine similarity. It knows nothing about
@@ -19,14 +20,14 @@
 pub mod adapter;
 pub mod backfill;
 pub mod cache;
-pub(crate) mod ce_text;
+pub mod ce_text;
 pub mod model;
 pub mod pipeline;
 pub mod rerank;
 pub mod settings;
 #[cfg(test)]
 mod swap_text_tests;
-pub(crate) mod text;
+pub mod text;
 pub mod variant;
 
 pub use model::{

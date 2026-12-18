@@ -103,7 +103,7 @@ def fit_only(recs):
     return recs
 
 
-def cre_floors(path=REPO / "core/src/embedding/variant.rs"):
+def cre_floors(path=REPO / "core-embed/src/variant.rs"):
     """CRE_FLOORS as checked out in variant.rs, parsed: ({lang: floor}, default)."""
     src = Path(path).read_text()
     body = src[src.index("const CRE_FLOORS: Floors ="):]

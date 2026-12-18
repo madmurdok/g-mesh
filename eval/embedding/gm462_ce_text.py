@@ -38,7 +38,7 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PUNCT_ONLY = re.compile(r"^[\s{}()\[\];,]*$")
 _DOCSTRING_OPEN = re.compile(r"^[rRbBuUfF]{0,2}(\"\"\"|''')")
 
-# Copied from core/src/embedding/text.rs `SIGNATURE_KEYWORDS`; compared lowercased.
+# Copied from core-embed/src/text.rs `SIGNATURE_KEYWORDS`; compared lowercased.
 SIGNATURE_KEYWORDS = frozenset([
     "pub", "crate", "super", "in", "fn", "mod", "const", "static", "struct", "enum", "func", "def", "async",
     "let", "export", "self", "mut", "var", "type", "impl", "unsafe", "extern",

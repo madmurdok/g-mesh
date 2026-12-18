@@ -1123,10 +1123,10 @@ class Gm464DefaultBeta(TmpCase):
 
 class ShippedCe(unittest.TestCase):
     """GM-741: the eval scripts' --ce choice defaults to l6, and each choice's pins are the Rust
-    variant's (core/src/embedding/rerank.rs), so the default reproduces the outputs before the choice."""
+    variant's (core-embed/src/rerank.rs), so the default reproduces the outputs before the choice."""
 
-    RUST = (REPO / "core/src/embedding/rerank.rs").read_text()
-    VARIANT = (REPO / "core/src/embedding/variant.rs").read_text()
+    RUST = (REPO / "core-embed/src/rerank.rs").read_text()
+    VARIANT = (REPO / "core-embed/src/variant.rs").read_text()
 
     def rust_beta(self, expr):
         import re
@@ -1139,7 +1139,7 @@ class ShippedCe(unittest.TestCase):
 
     def rust_spec(self, const):
         import re
-        block = self.RUST.split(f"pub(crate) const {const}: VariantSpec = VariantSpec {{", 1)[1].split("\n};", 1)[0]
+        block = self.RUST.split(f"pub const {const}: VariantSpec = VariantSpec {{", 1)[1].split("\n};", 1)[0]
         sha = re.search(r'onnx_sha256: "([0-9a-f]{64})"', block).group(1)
         jina, cre = re.search(r"betas: Betas \{ jina: ([^,]+), cre: ([^ }]+) \}", block).groups()
         return sha, {"jina": self.rust_beta(jina), "cre": self.rust_beta(cre)}
@@ -1156,7 +1156,7 @@ class ShippedCe(unittest.TestCase):
 
     def test_variants_toml_pins_the_shipped_cre_weights(self):
         import re
-        block = self.VARIANT.split("pub(crate) const CRE: EmbedVariantSpec = EmbedVariantSpec {", 1)[1].split("\n};", 1)[0]
+        block = self.VARIANT.split("pub const CRE: EmbedVariantSpec = EmbedVariantSpec {", 1)[1].split("\n};", 1)[0]
         sha = re.search(r'onnx_sha256: "([0-9a-f]{64})"', block).group(1)
         toml = (HERE / "variants.toml").read_text()
         row = toml.split('name = "gm761-cre3g-int8sq-structured"', 1)[1].split("[[variant]]", 1)[0]

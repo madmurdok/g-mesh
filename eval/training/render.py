@@ -6,11 +6,11 @@ Forms:
   embed-structured  the embedder's text, Rust `text_to_embed`
                     (`gm462_ce_text.base_text`: `gm423_token_lengths`'
                     structured doc, then the signature); parity fixture
-                    core/src/embedding/testdata/structured_text.json
+                    core-embed/src/testdata/structured_text.json
   ce-epb48          the cross-encoder's text, E P B48
                     (`gm698_ce_text_fixture.build` with the MiniLM tokenizer)
                     over the node's rebased `srcLines`; parity fixture
-                    core/src/embedding/testdata/ce_text.json
+                    core-embed/src/testdata/ce_text.json
 
 A `renderId` is `<form>@<sha256[:12]>` of the form's renderer files (this
 file, the reused builders and, for ce-epb48, the tokenizer). `texts_for`

@@ -44,7 +44,7 @@
 //! embedding eval harness included), so only the fetcher knows which export
 //! of the repository it came from.
 //!
-//! `g-mesh model fetch` (see [`crate::cli::model`]) does exactly that, into the
+//! `g-mesh model fetch` (see `g_mesh::cli::model`) does exactly that, into the
 //! directory `embedding::settings::resolve_model_dir` resolves to - it is a user-typed command,
 //! never something this module or the daemon triggers.
 //! `core/scripts/fetch-embedding-model.sh` is the same download as a shell
@@ -85,23 +85,22 @@ use super::variant::EmbedVariant;
 /// naming one of them differently would produce a directory this loader
 /// rejects, so the two read the same constant rather than each spelling it
 /// out.
-pub(crate) const ONNX_FILE_NAME: &str = "model.onnx";
-pub(crate) const TOKENIZER_FILE_NAME: &str = "tokenizer.json";
+pub const ONNX_FILE_NAME: &str = "model.onnx";
+pub const TOKENIZER_FILE_NAME: &str = "tokenizer.json";
 
 /// The jina model's weights file inside its repository at its pinned
 /// revision (`variant::JINA`): the int8 export (ADR 0011). Written to
 /// [`ONNX_FILE_NAME`] in the model directory.
-pub(crate) const DEFAULT_ONNX_REMOTE_PATH: &str = "onnx/model_quantized.onnx";
+pub const DEFAULT_ONNX_REMOTE_PATH: &str = "onnx/model_quantized.onnx";
 
 /// Byte size of [`DEFAULT_ONNX_REMOTE_PATH`] at the pinned revision, from the
 /// downloaded file (and Hugging Face's `x-linked-size` for it).
-pub(crate) const DEFAULT_ONNX_SIZE: u64 = 161_895_621;
+pub const DEFAULT_ONNX_SIZE: u64 = 161_895_621;
 
 /// SHA-256 of [`DEFAULT_ONNX_REMOTE_PATH`] at the pinned revision, computed
 /// from the downloaded file and matching Hugging Face's LFS `x-linked-etag`
 /// for it. `g-mesh model fetch` verifies every download against it.
-pub(crate) const DEFAULT_ONNX_SHA256: &str =
-    "ed45870251c9f0cf656e78aab0d37a23489066df8a222bb1c8caf8a45f2cb16d";
+pub const DEFAULT_ONNX_SHA256: &str = "ed45870251c9f0cf656e78aab0d37a23489066df8a222bb1c8caf8a45f2cb16d";
 
 /// Which text form every model's vectors are tagged with, as part of
 /// [`embedding_version`]: `embedding::text::text_to_embed`'s. Changed
@@ -116,7 +115,7 @@ pub(crate) const TEXT_FORM_TAG: &str = "structured";
 /// vectors under: a pinned variant's own tag
 /// ([`EmbedVariant::embedding_version`]), or any other model's name as
 /// configured (its weights are not g-mesh's to pin) then [`TEXT_FORM_TAG`].
-pub(crate) fn embedding_version(model_name: &str) -> String {
+pub fn embedding_version(model_name: &str) -> String {
     match EmbedVariant::parse(model_name) {
         Some(variant) => variant.embedding_version(),
         None => format!("{model_name}+{TEXT_FORM_TAG}"),
@@ -187,7 +186,7 @@ pub const DEFAULT_MODEL_NAME: &str = EmbedVariant::DEFAULT.name();
 /// Overrides where [`default_model_dir_from`] looks. Exists so tests and
 /// development checkouts can point at a model directory outside the user's
 /// home without a config file; ordinary runs never set it.
-pub const MODEL_DIR_ENV: &str = crate::knobs::MODEL_DIR.name;
+pub const MODEL_DIR_ENV: &str = g_mesh_base::knobs::MODEL_DIR.name;
 
 /// How the encoder's hidden states become one vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,13 +232,13 @@ impl EncoderSpec {
 /// Environment variables that tune the ONNX session and the batching of
 /// [`EmbeddingModel::embed_batch`]. Absent or empty means the default; an
 /// invalid value logs one line and falls back to the default.
-pub const INTRA_THREADS_ENV: &str = crate::knobs::EMBED_INTRA_THREADS.name;
-pub const INTER_THREADS_ENV: &str = crate::knobs::EMBED_INTER_THREADS.name;
-pub const OPT_LEVEL_ENV: &str = crate::knobs::EMBED_OPT_LEVEL.name;
-pub const SPIN_ENV: &str = crate::knobs::EMBED_SPIN.name;
-pub const BATCH_ENV: &str = crate::knobs::EMBED_BATCH.name;
-pub const TOKEN_BUDGET_ENV: &str = crate::knobs::EMBED_TOKEN_BUDGET.name;
-pub const BUCKET_ENV: &str = crate::knobs::EMBED_BUCKET.name;
+pub const INTRA_THREADS_ENV: &str = g_mesh_base::knobs::EMBED_INTRA_THREADS.name;
+pub const INTER_THREADS_ENV: &str = g_mesh_base::knobs::EMBED_INTER_THREADS.name;
+pub const OPT_LEVEL_ENV: &str = g_mesh_base::knobs::EMBED_OPT_LEVEL.name;
+pub const SPIN_ENV: &str = g_mesh_base::knobs::EMBED_SPIN.name;
+pub const BATCH_ENV: &str = g_mesh_base::knobs::EMBED_BATCH.name;
+pub const TOKEN_BUDGET_ENV: &str = g_mesh_base::knobs::EMBED_TOKEN_BUDGET.name;
+pub const BUCKET_ENV: &str = g_mesh_base::knobs::EMBED_BUCKET.name;
 
 /// Default cap on padded tokens (`texts x longest text`) per batched call:
 /// eight texts at [`DEFAULT_MAX_SEQUENCE_LENGTH`].
@@ -374,7 +373,7 @@ impl InferenceOptions {
         let mut options = Self::default();
         let value = |name: &str| get(name).map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty());
         let invalid = |name: &str, raw: &str| {
-            crate::log_line!("g-mesh: ignoring {name}={raw:?}: not a valid value, using the default");
+            g_mesh_base::log_line!("g-mesh: ignoring {name}={raw:?}: not a valid value, using the default");
         };
         let positive = |raw: &str| raw.parse::<usize>().ok().filter(|&n| n >= 1);
         let flag = |raw: &str| match raw {
@@ -1042,7 +1041,7 @@ fn pad_id_of(tokenizer: &Tokenizer) -> i64 {
 /// beside `projects/` rather than inside it.
 ///
 /// Deliberately anchored to the real home even when `G_MESH_HOME`
-/// ([`crate::paths::g_mesh_home`]) points g-mesh's *state* elsewhere: that
+/// ([`g_mesh_base::paths::g_mesh_home`]) points g-mesh's *state* elsewhere: that
 /// override exists so a test run stops writing project directories into the
 /// developer's home, and weights are an immutable per-machine cache rather
 /// than per-run state. Moving them with it would turn every isolated run into
@@ -1062,9 +1061,9 @@ mod tests {
     #[test]
     fn the_default_model_name_is_one_value_on_every_path() {
         assert_eq!(DEFAULT_MODEL_NAME, "jina-embeddings-v2-base-code");
-        assert_eq!(crate::embedding::DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME);
+        assert_eq!(crate::DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME);
         assert_eq!(EmbedVariant::DEFAULT.name(), DEFAULT_MODEL_NAME);
-        assert_eq!(crate::config::EmbeddingConfig::default().model, None);
+        assert_eq!(g_mesh_base::config::EmbeddingConfig::default().model, None);
     }
 
     /// Where the tests below expect the default model's weights.
@@ -1862,7 +1861,7 @@ processor\t: 5\nphysical id\t: 1\ncore id\t\t: 1\n";
             .zip(&batched)
             .map(|(text, vector)| l2(vector, &model.embed(text).unwrap()))
             .fold(0.0, f64::max);
-        crate::log_line!(
+        g_mesh_base::log_line!(
             "batched vs embed on the default weights: max L2 {worst:.3e} (recorded, not asserted)"
         );
 
@@ -1876,7 +1875,9 @@ processor\t: 5\nphysical id\t: 1\ncore id\t\t: 1\n";
                 assert!(distance <= 1e-4, "fp32 batched vs embed L2 {distance:.3e} for {text:.40}");
             }
         } else {
-            crate::log_line!("G_MESH_TEST_FP32_MODEL_DIR not set: the fp32 L2 <= 1e-4 check did not run");
+            g_mesh_base::log_line!(
+                "G_MESH_TEST_FP32_MODEL_DIR not set: the fp32 L2 <= 1e-4 check did not run"
+            );
         }
     }
 

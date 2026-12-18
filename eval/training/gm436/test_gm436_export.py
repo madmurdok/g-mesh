@@ -3,7 +3,7 @@
 docs/design/GM-436-laptop-training.md, section 4 R2, section 8 behaviour 7).
 
 The fixture in fixtures/w_roundtrip is what `write_w` and `apply` produce for
-the W and queries below; core/src/embedding/adapter.rs reads the same files
+the W and queries below; core-embed/src/adapter.rs reads the same files
 and must reproduce `expected.f32` (the Rust half of the round trip).
 
 Run: python -m unittest discover -s eval/training/gm436 -p 'test_gm436_*.py'

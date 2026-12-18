@@ -15,8 +15,8 @@ use g_mesh::embedding::rerank::{RERANK_ENV, RERANK_MODEL_DIR_ENV, RERANK_MODEL_E
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-const RERANK_SOURCE: &str = include_str!("../../src/embedding/rerank.rs");
-const EMBEDDING_SOURCE: &str = include_str!("../../src/embedding/model.rs");
+const RERANK_SOURCE: &str = include_str!("../../../core-embed/src/rerank.rs");
+const EMBEDDING_SOURCE: &str = include_str!("../../../core-embed/src/model.rs");
 const MODEL_CLI_SOURCE: &str = include_str!("../../src/cli/model.rs");
 
 const STAND_IN_NOTE: &str = "rerank model qat is not published yet - using l6, at its own beta";
@@ -37,7 +37,7 @@ fn size(text: &str) -> u64 {
 /// module.
 fn spec_size(spec: &str, field: &str) -> u64 {
     let prefix = format!("{field}: ");
-    let header = format!("pub(crate) const {spec}: VariantSpec");
+    let header = format!("pub const {spec}: VariantSpec");
     RERANK_SOURCE
         .lines()
         .skip_while(|line| !line.starts_with(&header))
@@ -54,7 +54,7 @@ fn l6_size(field: &str) -> u64 {
 fn embedding_sizes() -> [(&'static str, u64); 2] {
     let onnx = EMBEDDING_SOURCE
         .lines()
-        .find_map(|line| line.strip_prefix("pub(crate) const DEFAULT_ONNX_SIZE: u64 = ").map(size))
+        .find_map(|line| line.strip_prefix("pub const DEFAULT_ONNX_SIZE: u64 = ").map(size))
         .expect("DEFAULT_ONNX_SIZE in embedding/model.rs");
     let tokenizer = MODEL_CLI_SOURCE
         .lines()

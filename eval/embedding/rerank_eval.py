@@ -120,7 +120,7 @@ INT8_MODELS.add("ce-minilm-quint8-rust")
 CE_DIR["ce-l6-qat-quint8"] = "g-mesh-reranker-l6-qat-quint8"
 CE_DIR["ce-l6-qat-quint8-rust"] = CE_DIR["ce-l6-qat-quint8"]
 INT8_MODELS.update({"ce-l6-qat-quint8", "ce-l6-qat-quint8-rust"})
-# The rerank variants g-mesh ships (core/src/embedding/rerank.rs RerankVariant) as the eval scripts'
+# The rerank variants g-mesh ships (core-embed/src/rerank.rs RerankVariant) as the eval scripts'
 # --ce choice: Python arm, Rust-scored arm, pinned model.onnx sha256, blend beta per embed variant as in
 # the Rust `betas: Betas { jina, cre }` (None: not fitted yet, give one). "l6" is the default and gives
 # the outputs of the scripts before the choice existed.
@@ -474,7 +474,7 @@ def shipped_floors(repo):
 # --- rerankers ----------------------------------------------------------------
 class CrossEncoder:
     def __init__(self, work, name, threads=0, rust_like=False, chunk=None):
-        """rust_like: the session options of core/src/embedding/rerank.rs (level-3
+        """rust_like: the session options of core-embed/src/rerank.rs (level-3
         graph optimisation, deterministic compute); off keeps ORT's defaults."""
         import onnxruntime as ort
         from tokenizers import Tokenizer

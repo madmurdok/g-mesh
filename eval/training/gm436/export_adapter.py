@@ -2,7 +2,7 @@
 """Export a trained adapter for the Rust `adapter` arm
 (docs/design/GM-436-laptop-training.md, section 5 item 2).
 
-Format (core/src/embedding/adapter.rs `QueryAdapter::load`): raw
+Format (core-embed/src/adapter.rs `QueryAdapter::load`): raw
 little-endian f32, row-major d x d, q' = W q, i.e. q'[i] = sum_j W[i*d + j] q[j].
 Writes <dest>/W.f32 and W.f32.sha256, prints the `[[variant]]` row, and with
 --append adds it to a variants.toml (refusing a name that is already there).

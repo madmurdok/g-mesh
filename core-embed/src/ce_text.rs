@@ -23,17 +23,17 @@ use std::path::Path;
 use super::text::text_to_embed;
 
 /// The body field's token budget.
-pub(crate) const BODY_BUDGET: usize = 48;
+pub const BODY_BUDGET: usize = 48;
 
 /// A body line is cut to this many characters (code points).
-pub(crate) const LINE_CHARS: usize = 200;
+pub const LINE_CHARS: usize = 200;
 
 /// The `nodes.kind` values that get a body field.
-pub(crate) const BODY_KINDS: [&str; 2] = ["Function", "Type"];
+pub const BODY_KINDS: [&str; 2] = ["Function", "Type"];
 
 /// The `nodes` columns the text is built from.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct CeNode<'a> {
+pub struct CeNode<'a> {
     pub kind: Option<&'a str>,
     pub native_kind: Option<&'a str>,
     pub name: Option<&'a str>,
@@ -51,7 +51,7 @@ pub(crate) struct CeNode<'a> {
 /// The cross-encoder text of `node`. `lines` is the node's source file
 /// split on newlines (see [`source_lines`]), `None` when it has none; `tok`
 /// counts a string's tokens without special tokens.
-pub(crate) fn ce_text(node: &CeNode<'_>, lines: Option<&[String]>, tok: &dyn Fn(&str) -> usize) -> String {
+pub fn ce_text(node: &CeNode<'_>, lines: Option<&[String]>, tok: &dyn Fn(&str) -> usize) -> String {
     let fields = [
         enclosing(node.kind, node.native_kind, node.name.unwrap_or(""), node.qualified_name),
         path_words(node.file_path),
@@ -63,7 +63,7 @@ pub(crate) fn ce_text(node: &CeNode<'_>, lines: Option<&[String]>, tok: &dyn Fn(
 
 /// A source file's lines as the text reads them: invalid UTF-8 replaced,
 /// `\r\n` and a lone `\r` read as `\n`. `None` when the file cannot be read.
-pub(crate) fn source_lines(path: &Path) -> Option<Vec<String>> {
+pub fn source_lines(path: &Path) -> Option<Vec<String>> {
     let bytes = std::fs::read(path).ok()?;
     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").replace('\r', "\n");
     Some(text.split('\n').map(str::to_string).collect())
@@ -83,7 +83,7 @@ fn join(parts: &[String], separator: &str) -> String {
 /// `http server`, `safeInt8` -> `safe int 8`, `send_quit` -> `send quit`.
 /// Any other character separates words. The Python's regex
 /// `[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+`, hand-scanned.
-pub(crate) fn split_words(s: &str) -> String {
+pub fn split_words(s: &str) -> String {
     let b = s.as_bytes();
     let run = |from: usize, class: fn(&u8) -> bool| from + b[from..].iter().take_while(|c| class(c)).count();
     let mut words: Vec<String> = Vec::new();
@@ -117,7 +117,7 @@ pub(crate) fn split_words(s: &str) -> String {
 /// Kind words, then the words of `qualified_name` minus its trailing `name`
 /// (the whole qualified name when it does not end in `name` or `name` is
 /// empty).
-pub(crate) fn enclosing(
+pub fn enclosing(
     kind: Option<&str>,
     native_kind: Option<&str>,
     name: &str,
@@ -133,7 +133,7 @@ pub(crate) fn enclosing(
 }
 
 /// The words of the file path.
-pub(crate) fn path_words(file_path: Option<&str>) -> String {
+pub fn path_words(file_path: Option<&str>) -> String {
     split_words(file_path.unwrap_or(""))
 }
 
@@ -144,7 +144,7 @@ pub(crate) fn path_words(file_path: Option<&str>) -> String {
 /// line exists up to `end`. String contents and line comments are skipped;
 /// outside Python only `"` and `` ` `` open a string (`'` is a Rust
 /// lifetime).
-pub(crate) fn signature_end(lines: &[String], start: usize, end: usize, language: Option<&str>) -> usize {
+pub fn signature_end(lines: &[String], start: usize, end: usize, language: Option<&str>) -> usize {
     let py = language == Some("python");
     let quotes: [char; 2] = if py { ['"', '\''] } else { ['"', '`'] };
     let Some(last) = lines.len().checked_sub(1).map(|last| last.min(end)) else { return start };
@@ -217,7 +217,7 @@ fn punctuation_only(line: &str) -> bool {
 /// (0-based, inclusive, clipped to the file), a leading Python docstring
 /// skipped, lines of only whitespace and `{}()[];,` dropped, whitespace runs
 /// collapsed to one space, each line cut at [`LINE_CHARS`] characters.
-pub(crate) fn body_lines(lines: &[String], start: usize, end: usize, language: Option<&str>) -> Vec<String> {
+pub fn body_lines(lines: &[String], start: usize, end: usize, language: Option<&str>) -> Vec<String> {
     let from = signature_end(lines, start, end, language).saturating_add(1);
     let to = end.saturating_add(1).min(lines.len());
     let mut span = if from < to { &lines[from..to] } else { &[][..] };
@@ -236,7 +236,7 @@ pub(crate) fn body_lines(lines: &[String], start: usize, end: usize, language: O
 /// Whole body lines, joined by newlines, while the field stays within
 /// [`BODY_BUDGET`] tokens; it stops at the first line that does not fit.
 /// Empty for kinds outside [`BODY_KINDS`] and without source lines.
-pub(crate) fn body(
+pub fn body(
     lines: Option<&[String]>,
     start: usize,
     end: usize,
@@ -364,7 +364,7 @@ mod tests {
     #[test]
     #[ignore = "needs the real cross-encoder; see rerank.rs's tests"]
     fn every_fixture_case_equals_the_python_text_under_the_rerank_tokenizer() {
-        use crate::embedding::rerank::{env_rerank_model_dir, env_rerank_variant, CrossEncoder, Scorer};
+        use crate::rerank::{env_rerank_model_dir, env_rerank_variant, CrossEncoder, Scorer};
 
         let variant = env_rerank_variant();
         let model = CrossEncoder::load(&env_rerank_model_dir(variant), variant)
