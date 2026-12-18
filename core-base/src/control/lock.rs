@@ -2,6 +2,7 @@
 //! from outside the lock's holder. Used by `stop`, the shim's eviction and
 //! `g-mesh status`.
 
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -55,9 +56,15 @@ pub fn inspect_daemon_lock_in(state_dir: &StateDir, listening: bool) -> Result<D
 }
 
 /// Whether something accepts connections on this project's endpoint now; not
-/// fooled by a recycled pid. The probe connection is dropped at once.
+/// fooled by a recycled pid. The probe connection says it is one with
+/// [`ipc::PROBE_BYTE`] and is dropped at once; a failed write still counts as
+/// listening, since the connect is the answer.
 pub fn is_listening(state_dir: &StateDir) -> Result<bool> {
-    Ok(ipc::Stream::connect(&endpoint(state_dir)?).is_ok())
+    let Ok(mut stream) = ipc::Stream::connect(&endpoint(state_dir)?) else {
+        return Ok(false);
+    };
+    let _ = stream.write_all(&[ipc::PROBE_BYTE]);
+    Ok(true)
 }
 
 /// [`ipc::endpoint_for`], an error for a state directory with no final component.

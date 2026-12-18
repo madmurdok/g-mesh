@@ -253,10 +253,13 @@ pub async fn serve_connection(
     front: Arc<Front>,
     core_activity: Arc<dyn Activity>,
 ) -> Result<()> {
+    let Some(transport) = super::unless_probe(stream).await? else {
+        return Ok(());
+    };
     // `get_info` is synchronous and runs inside `serve`, so the walk comes first.
     let instructions = front.instructions().await;
     let service = FrontServer { front, instructions, core_activity }
-        .serve(stream)
+        .serve(transport)
         .await
         .context("MCP initialization failed")?;
     service.waiting().await.context("MCP session task failed")?;
