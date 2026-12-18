@@ -30,7 +30,7 @@ use crate::graph::resume_token::{self, ResumeState, VisitedNode};
 use crate::graph::traversal::{self, ReachedNode, TraversalOptions, TraversalResult, TruncatedBy};
 use crate::graph::Direction;
 use crate::mcp::response_bound;
-use crate::model::NodeRecord;
+use crate::model::{EdgeRecord, NodeRecord};
 use crate::plugin_manifest::Capabilities;
 
 use super::context::QueryCtx;
@@ -270,7 +270,7 @@ fn handle(
 /// `SUPERTYPE_OF` edge's `fromId` is never a `File` node, but the row shape
 /// doesn't special-case that away, matching `ImplementationSite`'s own
 /// doc comment.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TransitiveImplementationSite {
     implementing_symbol_id: String,
@@ -354,20 +354,6 @@ fn wire_name(cause: TruncatedBy) -> &'static str {
     }
 }
 
-/// This tool's own `bound_walk`-equivalent: the exact same byte-budget
-/// second-cut pattern `get_dependencies.rs`'s `bound_walk` implements for its
-/// own row/response types, rebuilt here against
-/// `TransitiveImplementationSite`/`TransitiveImplementationWalk` rather than
-/// shared with it. Not generalized into one helper across both tools - this
-/// is only the second caller of the pattern, and each caller's row shape,
-/// response envelope and edge-direction convention differ enough that a
-/// shared version would need its own generic parameters and trait bounds to
-/// stand in for what are, today, three or four straightforward lines apiece.
-///
-/// Unlike `get_dependencies`, this tool's walk never varies `direction` or
-/// `edge_kind` - it is always `Incoming` over `SUPERTYPE_OF` - so, unlike
-/// that function, this one does not need either as a parameter; they are
-/// baked into the `ResumeState` built at the bottom instead.
 /// Everything a transitive page says about *itself* rather than about its
 /// rows, in one argument.
 ///
@@ -381,6 +367,16 @@ struct WalkFraming {
     reserve: usize,
 }
 
+/// The second, byte-budget cut of a transitive walk, the same pattern as
+/// `get_dependencies.rs`'s `bound_walk` against this tool's row and
+/// response types. The walk is always `Incoming` over `SUPERTYPE_OF`, so the
+/// `ResumeState` of a cut page is built with those fixed.
+///
+/// The whole page is measured, never estimated ([`response_bound::fit_budget_within`]):
+/// its `anchor`, `hint` and `resumeToken` count against
+/// `MAX_RESPONSE_BYTES - reserve` together with its rows, on the uncut page
+/// as on a cut one. A cut page's token grows with the rows it keeps and with
+/// the history of the resume chain, so only measuring it bounds it.
 fn bound_walk(
     result: TraversalResult,
     max_depth: u32,
@@ -394,65 +390,114 @@ fn bound_walk(
     // already-visited nodes (the anchor included), so `prior_visited` already
     // carries it forward instead.
     let anchor_id = result.nodes.first().filter(|n| n.depth == 0).map(|n| n.node.id.clone());
+    let TraversalResult { nodes, edges, truncated, truncated_by, frontier_nodes, resume_token, .. } = result;
+    let rows: Vec<TransitiveImplementationSite> =
+        nodes.into_iter().filter(|node| node.depth > 0).map(TransitiveImplementationSite::from).collect();
 
-    let mut dtos: Vec<TransitiveImplementationSite> = Vec::with_capacity(result.nodes.len());
-    for node in result.nodes {
-        if node.depth > 0 {
-            dtos.push(TransitiveImplementationSite::from(node));
-        }
-    }
-
-    let Some(cut) =
-        response_bound::longest_prefix_fitting(&dtos, response_bound::MAX_RESPONSE_BYTES - reserve)
-    else {
-        let truncated_by = result.truncated_by.map(wire_name);
-        return TransitiveImplementationWalk {
-            anchor,
-            results: dtos,
-            truncated: result.truncated,
-            truncated_by,
-            frontier_nodes: result.frontier_nodes,
-            resume_token: result.resume_token,
-            hint: session_hints::join([hint, truncated_by.and_then(session_hints::truncated_by)]),
-            provenance: None,
-        };
-    };
-
-    let mut visited = prior_visited;
-    if let Some(id) = anchor_id {
-        visited.push(VisitedNode { id, depth: 0 });
-    }
-    visited.extend(
-        dtos[..cut].iter().map(|d| VisitedNode { id: d.implementing_symbol_id.clone(), depth: d.depth }),
-    );
-
-    let kept_ids: HashSet<&str> = dtos[..cut].iter().map(|d| d.implementing_symbol_id.as_str()).collect();
-    let mut walked = prior_walked;
-    // `Direction::Incoming`: the child this walk expanded through is always
-    // the edge's `from_id` (the implementing/extending type) - see this
-    // file's own module doc for the `SUPERTYPE_OF` direction convention.
-    walked.extend(
-        result.edges.into_iter().filter_map(|e| kept_ids.contains(e.from_id.as_str()).then_some(e.id)),
-    );
-
-    let token = resume_token::encode(&ResumeState {
-        direction: Direction::Incoming,
-        edge_kind: Some(SUPERTYPE_EDGE.to_string()),
+    let pages = WalkPages {
+        anchor,
+        hint,
+        anchor_id,
+        rows,
+        edges,
+        truncated,
+        truncated_by: truncated_by.map(wire_name),
+        frontier_nodes,
+        resume_token,
         max_depth,
         max_fanout,
-        visited,
-        walked,
-    });
+        prior_visited,
+        prior_walked,
+    };
+    let mut measured = None;
+    let budget = response_bound::fit_budget_within(
+        response_bound::MAX_RESPONSE_BYTES.saturating_sub(reserve),
+        |budget| {
+            let walk = pages.page(budget);
+            let sizes = (response_bound::wire_len(&walk.results), response_bound::wire_len(&walk));
+            measured = Some(walk);
+            sizes
+        },
+    );
+    // `fit_budget_within` returns the budget of its last measurement.
+    measured.unwrap_or_else(|| pages.page(budget))
+}
 
-    TransitiveImplementationWalk {
-        anchor,
-        results: dtos.into_iter().take(cut).collect(),
-        truncated: true,
-        truncated_by: Some("responseSize"),
-        frontier_nodes: Vec::new(),
-        resume_token: Some(token),
-        hint: session_hints::join([hint, session_hints::truncated_by("responseSize")]),
-        provenance: None,
+/// What [`bound_walk`] builds a candidate page from, for any rows budget.
+struct WalkPages {
+    anchor: Option<anchor::AnchorInfo>,
+    hint: Option<&'static str>,
+    anchor_id: Option<String>,
+    rows: Vec<TransitiveImplementationSite>,
+    edges: Vec<EdgeRecord>,
+    truncated: bool,
+    truncated_by: Option<&'static str>,
+    frontier_nodes: Vec<String>,
+    resume_token: Option<String>,
+    max_depth: u32,
+    max_fanout: u32,
+    prior_visited: Vec<VisitedNode>,
+    prior_walked: Vec<String>,
+}
+
+impl WalkPages {
+    /// The page whose rows are the longest prefix fitting `budget` bytes: the
+    /// walk as traversed when every row fits, otherwise a `responseSize` cut
+    /// (at least one row) with a token resuming after its last row.
+    fn page(&self, budget: usize) -> TransitiveImplementationWalk {
+        let Some(cut) = response_bound::longest_prefix_fitting(&self.rows, budget) else {
+            return TransitiveImplementationWalk {
+                anchor: self.anchor.clone(),
+                results: self.rows.clone(),
+                truncated: self.truncated,
+                truncated_by: self.truncated_by,
+                frontier_nodes: self.frontier_nodes.clone(),
+                resume_token: self.resume_token.clone(),
+                hint: session_hints::join([
+                    self.hint,
+                    self.truncated_by.and_then(session_hints::truncated_by),
+                ]),
+                provenance: None,
+            };
+        };
+        let kept = &self.rows[..cut];
+
+        let mut visited = self.prior_visited.clone();
+        if let Some(id) = &self.anchor_id {
+            visited.push(VisitedNode { id: id.clone(), depth: 0 });
+        }
+        visited.extend(
+            kept.iter().map(|d| VisitedNode { id: d.implementing_symbol_id.clone(), depth: d.depth }),
+        );
+
+        let kept_ids: HashSet<&str> = kept.iter().map(|d| d.implementing_symbol_id.as_str()).collect();
+        let mut walked = self.prior_walked.clone();
+        // `Direction::Incoming`: the child this walk expanded through is always
+        // the edge's `from_id` (the implementing/extending type) - see this
+        // file's own module doc for the `SUPERTYPE_OF` direction convention.
+        walked.extend(
+            self.edges.iter().filter(|e| kept_ids.contains(e.from_id.as_str())).map(|e| e.id.clone()),
+        );
+
+        let token = resume_token::encode(&ResumeState {
+            direction: Direction::Incoming,
+            edge_kind: Some(SUPERTYPE_EDGE.to_string()),
+            max_depth: self.max_depth,
+            max_fanout: self.max_fanout,
+            visited,
+            walked,
+        });
+
+        TransitiveImplementationWalk {
+            anchor: self.anchor.clone(),
+            results: kept.to_vec(),
+            truncated: true,
+            truncated_by: Some("responseSize"),
+            frontier_nodes: Vec::new(),
+            resume_token: Some(token),
+            hint: session_hints::join([self.hint, session_hints::truncated_by("responseSize")]),
+            provenance: None,
+        }
     }
 }
 
