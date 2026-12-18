@@ -232,3 +232,96 @@ fn layers_passes_on_a_downward_edge() {
     assert!(output.status.success(), "{}", describe(&output));
     assert!(stdout.contains("ok: no upward crate edges"), "{}", describe(&output));
 }
+
+/// Runs `--edges` over `files` and returns the edge line of module `from`, or "" when it has none.
+fn edge_line(files: &[(&str, &str)], from: &str) -> String {
+    let src = fixture(files);
+    let output = module_cycles(src.path(), &["--edges"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let prefix = format!("{from} -> ");
+    String::from_utf8_lossy(&output.stdout).lines().find(|l| l.starts_with(&prefix)).unwrap_or("").to_string()
+}
+
+/// Target modules of the alias fixtures. `y` is spelled as an alias in every fixture: an edge to
+/// it means the alias was read in place of the imported module.
+const ALIAS_TARGETS: [(&str, &str); 5] =
+    [("b.rs", ""), ("c.rs", ""), ("d.rs", ""), ("e.rs", ""), ("y.rs", "")];
+
+fn with_targets<'a>(source: (&'a str, &'a str)) -> Vec<(&'a str, &'a str)> {
+    let mut files = vec![source];
+    files.extend(ALIAS_TARGETS);
+    files
+}
+
+#[test]
+fn an_aliased_use_gives_an_edge_to_the_imported_module() {
+    let line = edge_line(&with_targets(("a.rs", "use crate::b as y;\nuse crate::c as _;\n")), "a");
+
+    assert_eq!(line, "a -> b 1/0, c 1/0");
+}
+
+#[test]
+fn aliases_inside_braces_give_edges_to_every_imported_module() {
+    let line = edge_line(&with_targets(("a.rs", "use crate::{d as y, e};\n")), "a");
+
+    assert_eq!(line, "a -> d 1/0, e 1/0");
+}
+
+#[test]
+fn an_aliased_self_inside_braces_gives_no_edge_of_its_own() {
+    let line = edge_line(&with_targets(("a.rs", "use crate::{self as y, e};\n")), "a");
+
+    assert_eq!(line, "a -> e 1/0");
+}
+
+#[test]
+fn aliases_in_nested_groups_give_edges_to_the_first_level_modules() {
+    let line = edge_line(&with_targets(("a.rs", "use crate::{\n    b::{c as y},\n    d as e,\n};\n")), "a");
+
+    assert_eq!(line, "a -> b 1/0, d 1/0");
+}
+
+#[test]
+fn an_aliased_facade_crate_path_gives_an_edge_to_the_imported_module() {
+    let line =
+        edge_line(&with_targets(("a.rs", "use g_mesh_index::b as y;\nuse g_mesh_base::{c as _};\n")), "a");
+
+    assert_eq!(line, "a -> b 1/0, c 1/0");
+}
+
+#[test]
+fn a_module_name_that_starts_with_as_is_kept_whole() {
+    let line = edge_line(
+        &[
+            ("a.rs", "use crate::{b, assets};\nuse crate::as_ref_mod::{\n    X,\n    Y as Z,\n};\n"),
+            ("b.rs", ""),
+            ("assets.rs", ""),
+            ("as_ref_mod.rs", ""),
+        ],
+        "a",
+    );
+
+    assert_eq!(line, "a -> as_ref_mod 1/0, assets 1/0, b 1/0");
+}
+
+/// A forbidden edge written only through aliases still fails both guards.
+#[test]
+fn the_guards_fail_on_an_edge_written_only_with_an_alias() {
+    let src = fixture(&[("a.rs", "use crate::b as inner;\n"), ("b.rs", "use crate::{a as _};\n")]);
+
+    let edge = module_cycles(src.path(), &["--absent", "a->b"]);
+    assert_eq!(edge.status.code(), Some(1), "{}", describe(&edge));
+    assert!(
+        String::from_utf8_lossy(&edge.stdout).contains("FAIL: edge a->b present (1 use / 0 inline sites)"),
+        "{}",
+        describe(&edge)
+    );
+
+    let size = module_cycles(src.path(), &["--max-scc", "1"]);
+    assert_eq!(size.status.code(), Some(1), "{}", describe(&size));
+    assert!(
+        String::from_utf8_lossy(&size.stdout).contains("FAIL: largest SCC has 2 modules"),
+        "{}",
+        describe(&size)
+    );
+}
