@@ -173,7 +173,8 @@ fn bridge(root: &Path, config: SemanticConfig) -> LspBridge {
 /// no TCP) where both work; the namespaces alone without Landlock; Landlock
 /// alone, logged as not blocking shared-object loads or UDP, without a
 /// usable user namespace; `Err` with neither. On an OS with no sandbox
-/// backend the server starts unconfined and no temp dir is made
+/// backend the server starts unconfined, still with its own private temp dir
+/// for temp files and lockfiles
 /// ([ADR 0039](../../../docs/adr/0039-rust-server-runs-under-an-os-sandbox.md),
 /// [ADR 0040](../../../docs/adr/0040-rust-sandbox-denies-network-and-writes.md)).
 pub fn server_config(root: &Path) -> Result<SemanticConfig> {
@@ -207,17 +208,22 @@ pub fn server_config_with(root: &Path, launcher: &Path) -> Result<SemanticConfig
     config.env.extend(pinned_env(&toolchain));
     // A temp dir that cannot be made degrades the start rather than refuse
     // it: the server keeps the inherited `TMPDIR`, which the sandbox leaves
-    // read-only, so rust-analyzer cannot copy the lockfile there and may
-    // resolve dependencies less.
-    let temp = private_temp_dir().unwrap_or_else(|err| {
-        g_mesh_plugin_sdk::log_line!(
-            "[{LANGUAGE}] semantic tier: no private temp dir for rust-analyzer ({err:#}); it keeps the \
-             inherited TMPDIR, which the sandbox does not let it write, so dependencies may resolve less"
-        );
-        None
-    });
+    // read-only, and no `CARGO_RESOLVER_LOCKFILE_PATH`, so a lockfile copy
+    // cannot be made and a workspace without `Cargo.lock` cannot be
+    // resolved; either way dependencies may resolve less.
+    let temp = match private_temp_dir() {
+        Ok(temp) => Some(temp),
+        Err(err) => {
+            g_mesh_plugin_sdk::log_line!(
+                "[{LANGUAGE}] semantic tier: no private temp dir for rust-analyzer ({err:#}); it keeps \
+                 the inherited TMPDIR, which the sandbox does not let it write, and has no lockfile \
+                 path outside the project, so dependencies may resolve less"
+            );
+            None
+        }
+    };
     if let Some(temp) = &temp {
-        config.env.insert("TMPDIR".to_string(), temp.to_string_lossy().into_owned());
+        config.env.extend(temp_env(temp));
     }
     if let Some(sysroot) = &toolchain.sysroot {
         pin_sysroot(&mut config.initialization_options, sysroot);
@@ -247,37 +253,56 @@ pub fn server_config_with(root: &Path, launcher: &Path) -> Result<SemanticConfig
     Ok(config)
 }
 
-/// A fresh directory for the server's `TMPDIR` on an OS with a sandbox
-/// backend, `None` elsewhere: `<temp>/g-mesh-rust-<pid>-<n>`, mode 0700,
-/// canonical, `n` counting up so every engine of this process gets its own
-/// and a leftover of an earlier process with the same pid is skipped. The
-/// sandbox lets the tree write here and not in the user's shared temp dir.
-/// rust-analyzer removes what it creates inside; the empty directory is left
-/// to the OS's temp cleaning.
-fn private_temp_dir() -> Result<Option<PathBuf>> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let parent = std::env::temp_dir();
-        loop {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!("g-mesh-rust-{}-{n}", std::process::id()));
-            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => {
-                    let dir = std::fs::canonicalize(&dir)
-                        .with_context(|| format!("resolving {}", dir.display()))?;
-                    return Ok(Some(dir));
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err).with_context(|| format!("creating {}", dir.display())),
+/// The variables that send the server's temp files and every resolved
+/// lockfile into `temp`: `TMPDIR`, and `CARGO_RESOLVER_LOCKFILE_PATH` as
+/// `temp/Cargo.lock`.
+///
+/// Every resolving `cargo` the server runs writes its lockfile inside `temp`,
+/// never under the project root: rust-analyzer's own copy where it makes one
+/// (it sets `CARGO_RESOLVER_LOCKFILE_PATH` per command, which outranks this
+/// value), and this path where it does not, as for a workspace with no
+/// `Cargo.lock` under rust-analyzer 1.100. A cargo older than 1.97 does not
+/// know the key and writes `<root>/Cargo.lock` itself.
+fn temp_env(temp: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("TMPDIR".to_string(), temp.to_string_lossy().into_owned()),
+        ("CARGO_RESOLVER_LOCKFILE_PATH".to_string(), temp.join("Cargo.lock").to_string_lossy().into_owned()),
+    ])
+}
+
+/// A fresh directory for the server's temp files and lockfiles:
+/// `<temp>/g-mesh-rust-<pid>-<n>`, `n` counting up so every engine of this
+/// process gets its own and a leftover of an earlier process with the same
+/// pid is skipped. On macOS and Linux it has mode 0700 and is canonical (the
+/// sandbox lets the tree write here and not in the user's shared temp dir);
+/// elsewhere it is the path as made, under the absolute
+/// [`std::env::temp_dir`]. rust-analyzer removes what it creates inside; the
+/// directory and the lockfile resolved for a workspace without `Cargo.lock`
+/// are left to the OS's temp cleaning.
+fn private_temp_dir() -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = std::env::temp_dir();
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = parent.join(format!("g-mesh-rust-{}-{n}", std::process::id()));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&dir)
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let created = std::fs::create_dir(&dir);
+        match created {
+            Ok(()) => {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let dir =
+                    std::fs::canonicalize(&dir).with_context(|| format!("resolving {}", dir.display()))?;
+                return Ok(dir);
             }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err).with_context(|| format!("creating {}", dir.display())),
         }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        Ok(None)
     }
 }
 
