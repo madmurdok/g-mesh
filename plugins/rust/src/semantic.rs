@@ -144,8 +144,8 @@ pub fn engine_with(root: &Path, launcher: &Path) -> Result<Box<dyn SemanticEngin
     if let Some(refusal) = cargo_env_loader_var(root).refusal() {
         anyhow::bail!("{refusal}");
     }
-    let config = server_config_with(root, launcher)?;
-    Ok(Box::new(CheckedBridge::new(root, bridge(root, config))))
+    let (config, temp) = server_setup(root, launcher)?;
+    Ok(Box::new(CheckedBridge::new(root, bridge(root, config), temp)))
 }
 
 /// The bridge [`engine_with`] wraps in `CheckedBridge`: rust-analyzer under
@@ -174,7 +174,8 @@ fn bridge(root: &Path, config: SemanticConfig) -> LspBridge {
 /// alone, logged as not blocking shared-object loads or UDP, without a
 /// usable user namespace; `Err` with neither. On an OS with no sandbox
 /// backend the server starts unconfined, still with its own private temp dir
-/// for temp files and lockfiles
+/// for temp files and lockfiles; when that dir cannot be made there, this
+/// returns `Err` instead
 /// ([ADR 0039](../../../docs/adr/0039-rust-server-runs-under-an-os-sandbox.md),
 /// [ADR 0040](../../../docs/adr/0040-rust-sandbox-denies-network-and-writes.md)).
 pub fn server_config(root: &Path) -> Result<SemanticConfig> {
@@ -183,9 +184,21 @@ pub fn server_config(root: &Path) -> Result<SemanticConfig> {
 
 /// [`server_config`] with the Linux trampoline run by `launcher` instead of
 /// this process's own binary: a test process is not the plugin binary.
-/// Ignored on other OSes.
+/// Ignored on other OSes. The server's private temp dir is left in place for
+/// whoever starts a server with the config.
 #[doc(hidden)]
 pub fn server_config_with(root: &Path, launcher: &Path) -> Result<SemanticConfig> {
+    let (config, temp) = server_setup(root, launcher)?;
+    if let Some(temp) = temp {
+        temp.keep();
+    }
+    Ok(config)
+}
+
+/// [`server_config_with`] plus the server's private temp dir, which is
+/// removed when the returned guard drops; `None` when it could not be made
+/// on an OS whose sandbox keeps the server from writing under `root`.
+fn server_setup(root: &Path, launcher: &Path) -> Result<(SemanticConfig, Option<PrivateTemp>)> {
     let mut config = SemanticConfig::from_manifest()
         .context("reading [plugin.semantic] from this plugin's manifest")?
         .ok_or_else(|| {
@@ -206,24 +219,12 @@ pub fn server_config_with(root: &Path, launcher: &Path) -> Result<SemanticConfig
     );
     config.command = resolved.command;
     config.env.extend(pinned_env(&toolchain));
-    // A temp dir that cannot be made degrades the start rather than refuse
-    // it: the server keeps the inherited `TMPDIR`, which the sandbox leaves
-    // read-only, and no `CARGO_RESOLVER_LOCKFILE_PATH`, so a lockfile copy
-    // cannot be made and a workspace without `Cargo.lock` cannot be
-    // resolved; either way dependencies may resolve less.
-    let temp = match private_temp_dir() {
-        Ok(temp) => Some(temp),
-        Err(err) => {
-            g_mesh_plugin_sdk::log_line!(
-                "[{LANGUAGE}] semantic tier: no private temp dir for rust-analyzer ({err:#}); it keeps \
-                 the inherited TMPDIR, which the sandbox does not let it write, and has no lockfile \
-                 path outside the project, so dependencies may resolve less"
-            );
-            None
-        }
+    let (temp, temp_error) = match private_temp_dir() {
+        Ok(temp) => (Some(PrivateTemp(temp)), None),
+        Err(err) => (None, Some(err)),
     };
     if let Some(temp) = &temp {
-        config.env.extend(temp_env(temp));
+        config.env.extend(temp_env(&temp.0));
     }
     if let Some(sysroot) = &toolchain.sysroot {
         pin_sysroot(&mut config.initialization_options, sysroot);
@@ -246,11 +247,56 @@ pub fn server_config_with(root: &Path, launcher: &Path) -> Result<SemanticConfig
         &toolchain,
         &config.command,
         cargo_home.as_deref(),
-        temp.as_deref(),
+        temp.as_ref().map(|temp| temp.0.as_path()),
         user_home().as_deref(),
     );
-    admit(sandbox::confine(&mut config, &policy, launcher), &policy)?;
-    Ok(config)
+    let outcome = sandbox::confine(&mut config, &policy, launcher);
+    // Without the temp dir no `CARGO_RESOLVER_LOCKFILE_PATH` is set, so a
+    // `cargo` resolving a workspace with no `Cargo.lock` writes one under
+    // `root`. A sandbox refuses that write and the start only degrades (the
+    // inherited `TMPDIR` is read-only to it too, so dependencies may resolve
+    // less); with no sandbox the start is refused, as the root must stay
+    // unwritten.
+    if let Some(err) = temp_error {
+        if matches!(outcome, SandboxOutcome::NoBackend) {
+            anyhow::bail!(
+                "[{LANGUAGE}] semantic tier refused: no private temp dir for rust-analyzer ({err:#}); \
+                 without it cargo would write Cargo.lock into a project that has none, and this OS has \
+                 no sandbox to stop that write"
+            );
+        }
+        g_mesh_plugin_sdk::log_line!(
+            "[{LANGUAGE}] semantic tier: no private temp dir for rust-analyzer ({err:#}); it keeps the \
+             inherited TMPDIR, which the sandbox does not let it write, and has no lockfile path \
+             outside the project, so dependencies may resolve less"
+        );
+    }
+    admit(outcome, &policy)?;
+    Ok((config, temp))
+}
+
+/// The server's private temp dir (see [`private_temp_dir`]), removed with
+/// everything in it when dropped. A removal that fails is logged.
+struct PrivateTemp(PathBuf);
+
+impl PrivateTemp {
+    /// Leaves the directory in place.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for PrivateTemp {
+    fn drop(&mut self) {
+        match std::fs::remove_dir_all(&self.0) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => g_mesh_plugin_sdk::log_line!(
+                "[{LANGUAGE}] semantic tier: could not remove the private temp dir {}: {err}",
+                self.0.display()
+            ),
+        }
+    }
 }
 
 /// The variables that send the server's temp files and every resolved
@@ -278,7 +324,7 @@ fn temp_env(temp: &Path) -> BTreeMap<String, String> {
 /// elsewhere it is the path as made, under the absolute
 /// [`std::env::temp_dir`]. rust-analyzer removes what it creates inside; the
 /// directory and the lockfile resolved for a workspace without `Cargo.lock`
-/// are left to the OS's temp cleaning.
+/// stay until [`PrivateTemp`] removes them.
 fn private_temp_dir() -> Result<PathBuf> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -363,11 +409,14 @@ struct CheckedBridge {
     /// `None` once refused: dropping the bridge shuts its server down.
     bridge: Option<LspBridge>,
     refusal: Option<String>,
+    /// The server's private temp dir. Declared after `bridge`, so it is
+    /// removed only once the bridge's drop has shut the server down.
+    _temp: Option<PrivateTemp>,
 }
 
 impl CheckedBridge {
-    fn new(root: &Path, bridge: LspBridge) -> Self {
-        Self { root: root.to_path_buf(), bridge: Some(bridge), refusal: None }
+    fn new(root: &Path, bridge: LspBridge, temp: Option<PrivateTemp>) -> Self {
+        Self { root: root.to_path_buf(), bridge: Some(bridge), refusal: None, _temp: temp }
     }
 
     /// The bridge, when the configs are still clean; otherwise stops the
@@ -1406,8 +1455,7 @@ mod tests {
     #[test]
     fn the_engine_starts_the_server_with_the_pinned_env() {
         let source = include_str!("semantic.rs");
-        let engine = &source
-            [source.find("pub fn server_config_with(").expect("this file defines `server_config_with`")..];
+        let engine = &source[source.find("\nfn server_setup(").expect("this file defines `server_setup`")..];
         let body = &engine[..engine.find("\n}\n").expect("`engine` ends")];
         assert!(body.contains("config.env.extend(pinned_env(&toolchain));"), "{body}");
     }
@@ -1960,8 +2008,7 @@ mod tests {
     #[test]
     fn the_engine_pins_the_sysroot_and_hints_after_the_pinned_env() {
         let source = include_str!("semantic.rs");
-        let engine = &source
-            [source.find("pub fn server_config_with(").expect("this file defines `server_config_with`")..];
+        let engine = &source[source.find("\nfn server_setup(").expect("this file defines `server_setup`")..];
         let body = &engine[..engine.find("\n}\n").expect("`engine` ends")];
         let at =
             |needle: &str| body.find(needle).unwrap_or_else(|| panic!("`engine` lacks `{needle}`:\n{body}"));
