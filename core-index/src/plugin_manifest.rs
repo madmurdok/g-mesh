@@ -35,13 +35,21 @@ pub fn current_bin_dir() -> Option<PathBuf> {
     bin_dir_of(&std::env::current_exe().ok()?)
 }
 
-/// [`current_bin_dir`] for `exe`. A parent named `deps` (a cargo test binary in
-/// `target/<profile>/deps/`) is stepped over, so a test resolves the same
-/// profile directory the real binary would.
+/// [`current_bin_dir`] for `exe`. A cargo test binary is stepped over to the
+/// profile directory the real binary would sit in, in either layout:
+/// `target/<profile>/deps/<name>` (parent named `deps`), or
+/// `target/<profile>/build/<package>/<hash>/out/<name>` (parent named `out`,
+/// fourth ancestor named `build`). Any other path maps to its own parent.
 fn bin_dir_of(exe: &Path) -> Option<PathBuf> {
     let parent = exe.parent()?;
-    if parent.file_name().and_then(|name| name.to_str()) == Some("deps") {
+    let named = |dir: Option<&Path>, want: &str| {
+        dir.and_then(Path::file_name).and_then(|name| name.to_str()) == Some(want)
+    };
+    if named(Some(parent), "deps") {
         return parent.parent().map(Path::to_path_buf);
+    }
+    if named(Some(parent), "out") && named(exe.ancestors().nth(4), "build") {
+        return exe.ancestors().nth(5).map(Path::to_path_buf);
     }
     Some(parent.to_path_buf())
 }

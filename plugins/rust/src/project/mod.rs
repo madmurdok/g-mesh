@@ -505,14 +505,33 @@ impl ProjectContext {
 
     /// Whether `name` is a Cargo dependency of the package the crate
     /// `crate_key` belongs to, under the name its source writes it with
-    /// (`-` read as `_`, a `package =` rename by its key). `false` for a key
-    /// no crate of this model has, an orphan's included.
+    /// (`-` read as `_`, a `package =` rename by its key). For an orphan key
+    /// (`tests/it.rs`, `examples/ex.rs`, `build.rs`: no modelled target) the
+    /// package is the innermost package directory holding the file. Every
+    /// dependency table counts for every file of the package, as one merged
+    /// set. `false` for a key no crate of this model has and an orphan
+    /// outside every package.
     pub fn is_dependency(&self, crate_key: &str, name: &str) -> bool {
-        self.crates
-            .iter()
-            .find(|krate| krate.key == crate_key)
-            .and_then(|krate| self.dependencies.get(&krate.package_dir))
-            .is_some_and(|names| names.contains(name))
+        let package_dir = match crate_key.strip_prefix("orphan:") {
+            Some(path) => self
+                .dependencies
+                .keys()
+                .filter(|dir| Path::new(path).starts_with(dir.as_str()))
+                .max_by_key(|dir| dir.as_str().len()),
+            None => self.crates.iter().find(|krate| krate.key == crate_key).map(|krate| &krate.package_dir),
+        };
+        package_dir.and_then(|dir| self.dependencies.get(dir)).is_some_and(|names| names.contains(name))
+    }
+
+    /// Whether the crate `crate_key` holds a module named `name` at any depth
+    /// (`krate::a::name`), the module a glob `use` could bring into scope
+    /// under that name.
+    pub fn has_module_named(&self, crate_key: &str, name: &str) -> bool {
+        let prefix = format!("{crate_key}::");
+        self.container_keys
+            .range(prefix.clone()..)
+            .take_while(|key| key.starts_with(&prefix))
+            .any(|key| key.rsplit("::").next() == Some(name))
     }
 
     /// Everything this load could not honestly resolve - see this struct's

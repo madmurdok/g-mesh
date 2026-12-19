@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""SQL statements written outside the index's own modules (core/src, core-index/src, core-base/src).
+"""SQL statements written outside the index's own modules (core/src, core-index/src, core-base/src,
+core-embed/src).
 
 A site is a string literal whose first non-whitespace text is an SQL keyword (SELECT, INSERT,
 UPDATE, DELETE, CREATE, DROP, ALTER, PRAGMA, WITH, REPLACE, ATTACH, DETACH, BEGIN, SAVEPOINT,
@@ -27,6 +28,9 @@ import re
 import sys
 
 OWNERS = ("storage", "graph", "link", "model")
+# Crate directories whose top-level modules are never the index's own, whatever their names:
+# g-mesh-embed's `model` is the embedding model.
+NOT_OWNER_CRATES = ("core-embed",)
 SQL = re.compile(
     r'(?:\s|\\\r?\n)*(SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|PRAGMA|WITH|REPLACE|ATTACH|DETACH|BEGIN|SAVEPOINT|RELEASE)\b'
 )
@@ -116,6 +120,7 @@ def count_sites(src_roots):
     base = os.path.commonpath(roots)
     counts = {}
     for src_root in roots:
+        owners = () if os.path.basename(os.path.dirname(src_root)) in NOT_OWNER_CRATES else OWNERS
         for dirpath, _, files in os.walk(src_root):
             for name in files:
                 if not name.endswith(".rs"):
@@ -123,7 +128,7 @@ def count_sites(src_roots):
                 path = os.path.join(dirpath, name)
                 rel = os.path.relpath(path, src_root)
                 top = rel.split(os.sep)[0]
-                if top.removesuffix(".rs") in OWNERS or cycles.is_test_file(rel):
+                if top.removesuffix(".rs") in owners or cycles.is_test_file(rel):
                     continue
                 with open(path, encoding="utf-8") as f:
                     src = f.read()
@@ -178,12 +183,12 @@ def main():
     ap.add_argument(
         "--src",
         action="append",
-        help="a crate src dir; repeatable (default: core/src, core-index/src and core-base/src)",
+        help="a crate src dir; repeatable (default: core/src, core-index/src, core-base/src and core-embed/src)",
     )
     ap.add_argument("--check", metavar="ALLOW", help="fail unless every file's count equals its allowance in ALLOW")
     args = ap.parse_args()
 
-    roots = args.src or [os.path.join(here, "..", crate, "src") for crate in ("core", "core-index", "core-base")]
+    roots = args.src or [os.path.join(here, "..", crate, "src") for crate in ("core", "core-index", "core-base", "core-embed")]
     counts = count_sites(roots)
     for rel, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
         print(f"{n} {rel}")

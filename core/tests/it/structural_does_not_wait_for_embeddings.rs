@@ -171,7 +171,7 @@ async fn structural_tools_answer_while_the_embedding_backfill_pass_is_held_open(
 
     // Deliberately much shorter than `startup_timeout()` (60s), and clearly
     // shorter than `hold_before_first_batch_for_tests`'s own 30s hold cap
-    // (`core/src/embedding/backfill.rs`): a `find_definition` that wrongly
+    // (`core-embed/src/backfill.rs`): a `find_definition` that wrongly
     // waited on the hold would still return in ~30-33s (the hold's cap, plus
     // its own immediate-unavailable-model return) - well inside 60s, so that
     // bound alone could not tell a wrongly-waiting call apart from one that

@@ -61,6 +61,7 @@ mod index_wait_progress;
 mod last_used;
 mod layout;
 mod lazy_activation;
+mod liveness_probe_log;
 mod log_line_atomic;
 mod mcp_e2e;
 mod module_boundaries;

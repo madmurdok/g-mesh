@@ -790,8 +790,8 @@ mod tests {
         ("cli/status/json.rs", "\"projects\""),
     ];
 
-    /// Whether `rel` (under `core/src`, `core-base/src` or `core-index/src`,
-    /// `/`-separated) is a test-only file.
+    /// Whether `rel` (under `core/src`, `core-base/src`, `core-index/src` or
+    /// `core-embed/src`, `/`-separated) is a test-only file.
     fn is_test_file(rel: &str) -> bool {
         rel.ends_with("/tests.rs")
             || rel == "tests.rs"
@@ -867,7 +867,9 @@ mod tests {
 
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        for src in ["core-base/src", "core-index/src", "core/src"].map(|dir| workspace.join(dir)) {
+        for src in
+            ["core-base/src", "core-index/src", "core-embed/src", "core/src"].map(|dir| workspace.join(dir))
+        {
             let mut found = Vec::new();
             rust_files(&src, &mut found);
             files.extend(found.into_iter().map(|path| (src.clone(), path)));

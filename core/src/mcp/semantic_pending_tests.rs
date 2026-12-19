@@ -995,8 +995,8 @@ fn two_levels_of_implementors(file: impl Fn(usize) -> String) -> Diff {
 /// cap, and the unavailable and stale sentences: its rows, its `provenance`
 /// block and those sentences fit `MAX_RESPONSE_BYTES` together. Rows are
 /// shorter than the reason on the wire, so a reserve that left the reason
-/// out would overflow. The rest of the envelope (`anchor`, `resumeToken`)
-/// is not part of the block's reserve and is not counted here.
+/// out would overflow. The whole page, `anchor` and `resumeToken` included,
+/// fits too.
 #[test]
 fn a_page_disclosing_the_largest_failed_block_keeps_its_budget() {
     let file = |i: usize| format!("src/stale/module_{i:02}/a_fairly_long_implementation_name.rs");
@@ -1036,4 +1036,5 @@ fn a_page_disclosing_the_largest_failed_block_keeps_its_budget() {
         rows_and_block <= MAX_RESPONSE_BYTES,
         "rows, block and sentences take {rows_and_block} bytes, over {MAX_RESPONSE_BYTES} (page {bytes})"
     );
+    assert!(bytes <= MAX_RESPONSE_BYTES, "the whole page takes {bytes} bytes, over {MAX_RESPONSE_BYTES}");
 }

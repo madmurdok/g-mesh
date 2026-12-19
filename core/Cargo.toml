@@ -1,6 +1,6 @@
 [package]
 name = "g-mesh"
-version = "4.38.0"
+version = "4.39.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -16,17 +16,17 @@ path = "src/main.rs"
 # Compiles the embedding search-quality eval (`g-mesh debug-embed-eval`, hidden
 # subcommand). Off by default: the shipped binary carries no eval code. Tests
 # and clippy in CI build with it so the eval stays checked.
-embed-eval = []
-# Links ONNX Runtime's CoreML execution provider (and CoreML.framework) so
+embed-eval = ["g-mesh-embed/embed-eval", "dep:tokenizers"]
+# Links ONNX Runtime's CoreML execution provider (through `g-mesh-embed`) so
 # `debug-embed-eval run --ep coreml` can time it, hence it implies `embed-eval`.
 # Off by default: release and CI builds stay CPU-only and the daemon never
 # reads the switch.
-ep-coreml = ["embed-eval", "ort/coreml", "dep:tracing-subscriber"]
-# Test fixtures other crates' tests link against:
-# `embedding::pipeline::test_support` and the `testkit` of g-mesh-base and
-# g-mesh-index. Off by default, so the shipped binary carries none of it; this
-# crate's own tests turn it on through the self dev-dependency below.
-testkit = ["g-mesh-base/testkit", "g-mesh-index/testkit"]
+ep-coreml = ["embed-eval", "g-mesh-embed/ep-coreml", "dep:tracing-subscriber"]
+# Test fixtures other crates' tests link against: the `testkit` of
+# g-mesh-base, g-mesh-index and g-mesh-embed. Off by default, so the shipped
+# binary carries none of it; this crate's own tests turn it on through the
+# self dev-dependency below.
+testkit = ["g-mesh-base/testkit", "g-mesh-index/testkit", "g-mesh-embed/testkit"]
 
 [dependencies]
 anyhow = "1"
@@ -49,6 +49,8 @@ globset = "0.4"
 g-mesh-base = { path = "../core-base" }
 # The data-layer modules re-exported from `lib.rs`.
 g-mesh-index = { path = "../core-index" }
+# The embedding layer, re-exported from `lib.rs` as `embedding`.
+g-mesh-embed = { path = "../core-embed" }
 # The wire protocol types, shared verbatim with `plugins/sdk` so core and
 # every SDK-built plugin cannot disagree about the format - see that crate's
 # own module doc for why they were moved out of `protocol::types` rather than
@@ -107,30 +109,6 @@ notify = "6"
 # `None` with a one-time log, not a failure - `memoryLimitMb` becomes a no-op
 # for that platform rather than taking the daemon down.
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
-# ONNX Runtime bindings for the local embedding model (see src/embedding).
-#
-# Pinned to rc.9 on purpose, not "latest rc":
-# - rc.9's prebuilt distribution still covers `x86_64-apple-darwin` (Intel
-#   Macs), and links ONNX Runtime *statically*. Both matter here: rc.10+
-#   dropped Intel macOS from its prebuilt matrix entirely, so `cargo build`
-#   fails outright on those machines, and static linking is what keeps the
-#   promise of "core is one binary with no runtime dependency for the user"
-#   (REQUIREMENTS.md) instead of shipping a loose libonnxruntime.
-# - rc.9's `Session::run` takes `&self` and `Session` is `Send + Sync`, so
-#   `EmbeddingModel` can hand out `&self` inference to a multi-threaded daemon
-#   without a mutex. rc.13 changed `run` to `&mut self`.
-#
-# No execution-provider feature is enabled by default: the shipped binary is
-# CPU-only, per REQUIREMENTS.md ("работает на CPU без GPU"). The opt-in
-# `ep-coreml` feature below exists only for `debug-embed-eval` measurements.
-ort = "=2.0.0-rc.9"
-# Not used directly - pinned only to hold `ort`'s own `ort-sys` dependency down.
-# `ort` rc.9 asks for `ort-sys = "2.0.0-rc.9"`, and because that is a caret
-# requirement on a pre-release, Cargo happily resolves it to rc.13, whose build
-# script does not compile against current `ureq` and whose binary distribution
-# has no Intel macOS entry. Without this pin the build breaks the first time
-# anyone runs `cargo update`.
-ort-sys = "=2.0.0-rc.9"
 # Prints ONNX Runtime's own log (which nodes an execution provider took) on
 # stderr; only an `ep-coreml` build has a non-CPU provider to report on.
 tracing-subscriber = { version = "0.3.23", optional = true, default-features = false, features = ["fmt", "std"] }
@@ -146,19 +124,16 @@ sqlite-vec = "0.1.9"
 # in the tree as `ort-sys`'s build dependency, so this is the same version,
 # not a second resolution.
 tar = "0.4"
-# Hugging Face tokenizers, for the BPE `tokenizer.json` that ships with the
-# embedding model. `progressbar`/`esaxx_fast` are training-side extras we never
-# use; `onig` is kept because the model's ByteLevel pre-tokenizer is regex-based.
-# Pinned exactly: the version is part of the embedding cache's fingerprint
-# (`embedding::cache::TOKENIZERS_VERSION`), so an upgrade is deliberate.
-tokenizers = { version = "=0.23.1", default-features = false, features = ["onig"] }
+# The tokenizer the `debug-embed-eval` cost reports count tokens with; the
+# same exact pin as `g-mesh-embed`'s, so one copy resolves.
+tokenizers = { version = "=0.23.1", default-features = false, features = ["onig"], optional = true }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 toml = "0.8"
 # The HTTP client behind `g-mesh model fetch` and `g-mesh plugins install`, both
 # through src/cli/model.rs - the one and
 # only place in this crate that opens a network connection, enforced by a test
 # there. Deliberately not "shell out to curl": the same promise that made ONNX
-# Runtime a static link (see the `ort` pin above - "one binary with no runtime
+# Runtime a static link (see the `ort` pin in core-embed/Cargo.toml - "one binary with no runtime
 # dependency for the user", REQUIREMENTS.md) rules out requiring curl in PATH,
 # which distroless/alpine images and Windows do not guarantee.
 #

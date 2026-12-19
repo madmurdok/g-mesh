@@ -324,7 +324,7 @@ jobs:
     if: needs.select.outputs.mode != 'none'
     runs-on: ${{ matrix.runner }}
     env:
-      RUST_VERSION: "1.97.1"
+      RUST_VERSION: "1.100.1"
       NEXTEST_VERSION: "0.9.143"
     # The integration suite spawns real daemons, real shims and the real JS/TS
     # plugin, and a cold build compiles ONNX Runtime bindings, bundled SQLite
@@ -1095,7 +1095,7 @@ jobs:
     if: needs.select.outputs.reused != 'true'
     runs-on: ubuntu-22.04
     env:
-      RUST_VERSION: "1.97.1"
+      RUST_VERSION: "1.100.1"
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -1310,7 +1310,7 @@ jobs:
     if: needs.select.outputs.reused != 'true'
     runs-on: ubuntu-22.04
     env:
-      RUST_VERSION: "1.97.1"
+      RUST_VERSION: "1.100.1"
     # One platform, unlike `test`: clippy's findings here are about the code,
     # not about the target. The cfg'd platform modules are the exception, and
     # `ipc/windows.rs` is small enough that the Windows `test` job compiling it

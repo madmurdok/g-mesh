@@ -158,3 +158,32 @@ With the cool-down held equal, the split still makes a core-only change cheaper:
 -24% (cli) and -33% (mcp), real about 1.2-2 s shorter. A change in the storage module
 (now in g-mesh-index) is also slightly cheaper (user 2.77 -> 2.38 s). The cold build does not
 differ beyond noise.
+
+## After step 4 (GM-748, g-mesh-embed)
+
+Measured 2026-12-18/19, toolchain 1.97.1, sccache off, `COOLDOWN=60`, one target dir per arm named `*.noindex` (Spotlight skips it). Arm A "after step 4": `ba271339` (GM-748 merge, `core/src/embedding` is now crate `core-embed`). Arm B "control, before step 4": `7dd12b85` (the release commit right before it). The first run of this section (`GM-744/run-2026-12-18-step4-A/`, `-B/`) is discarded: Spotlight (`mds_stores`, about 92% CPU) indexed the target dir and loaded the machine unevenly; its raw dirs are kept. Rerun: `GM-744/run-2026-12-18-step4r-<arm>-<round>/`, combined `GM-744/step4r-combined.tsv`. Script additions: `LOAD_MAX` (wait for the 1-minute load below it, max 20 min) and `--no-cold`. The touch point `core/src/storage/mod.rs` is absent in both arms and was skipped; the extra row is the embedding module (`core-embed/src/lib.rs` in A, `core/src/embedding/mod.rs` in B).
+
+Order: cold + one touch/probe round for A, then B (round 0), then rounds 1-3, each A then B, `--no-cold REPEATS=1`. So the cold row is 1 run per arm and every other row has 4 samples per arm (rounds 0-3).
+
+Machine state: `LOAD_MAX=3` was reached for the cold builds (load 2.7-4.9 at start, 2.9 before each cold build) and for rounds 0 and 3, but in rounds 1 and 2 the load stayed above 3 for the full 20 minutes on 14 builds (5.2-13, once 88.9): another process kept loading the machine, it was not the measurement. The run took 6 h instead of about 1 h. Outliers (real 6-13 s at user+sys inflated) are from those builds; medians are used. Time `user`/`sys` below are medians of the 4 samples.
+
+Seconds, real (median of 4; min in brackets), user / sys:
+
+| Stage | A (step 4) | B (control) | A - B median | A user / sys | B user / sys |
+|---|---|---|---|---|---|
+| cold, `--timings` (1 run) | 98.64 | 99.37 | -0.7 (noise) | 423.5 / 59.7 | 436.9 / 59.7 |
+| touch `core/src/cli/mod.rs` | 3.17 [2.40] | 4.82 [2.57] | -1.65 (B has 3 loaded samples) | 1.90 / 1.21 | 2.35 / 1.59 |
+| touch `core/src/mcp/mod.rs` | 2.80 [2.64] | 3.17 [2.58] | -0.37 | 1.82 / 1.17 | 2.12 / 1.23 |
+| touch embedding | 3.32 [2.78] | 3.01 [2.55] | +0.31 | 2.13 / 1.65 | 2.00 / 1.18 |
+| probe cli | 2.93 [2.45] | 3.19 [2.67] | -0.26 | 1.93 / 1.17 | 2.12 / 1.18 |
+| probe mcp | 2.71 [2.47] | 3.06 [2.78] | -0.35 | 1.81 / 1.10 | 2.04 / 1.19 |
+| probe embedding | 4.27 [3.03] | 3.02 [2.81] | +1.25 (one A sample 12.9 s) | 2.52 / 1.82 | 2.05 / 1.16 |
+
+Readings:
+- Cold is equal (98.6 s vs 99.4 s, one run each at load under 3).
+- Core-only edits (cli, mcp) are slightly cheaper after step 4: user time 1.8-1.9 s vs 2.0-2.1 s (about -10%) and real 0.3-0.4 s on the clean rows, and the minimum samples agree for 4 of 4 cli/mcp rows (2.40-2.64 vs 2.57-2.78). The gain is about the size of the noise on a single sample (spread of clean samples 0.2-0.4 s), so it is small but consistent in direction. It is far smaller than the step-3 gain (20-25%).
+- The embedding module did not get cheaper in its new crate: touch 3.32 vs 3.01 s median and 2.78 vs 2.55 s minimum (A slower by 0.2-0.3 s, user 2.13 vs 2.00), probe 3.03 vs 2.81 minimum. Touching `core-embed` rebuilds it and then core, as storage after step 3. The probe median (4.27 s) is driven by loaded samples; the minima say about +0.2 s.
+
+### Gate for step 5 (GM-749)
+
+Step 4 did not cut the cold build (98.6 s vs 99.4 s) and did not cut the embedding edit (it costs 0.2-0.3 s more, near noise). It cut core-only edits (cli, mcp) by about 0.3-0.4 s real and 10% user time, with the direction consistent across rows but the size within the run-to-run spread of loaded samples. Most of the rebuild gain was already taken by steps 2-3. The numbers do not support step 5 on build-time grounds alone: another 0.3 s per core edit at best, against a 3 s rebuild. If step 5 is justified, it is by other reasons (boundaries, ownership), not build time.

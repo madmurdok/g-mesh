@@ -1,6 +1,6 @@
 [package]
 name = "g-mesh-base"
-version = "4.38.0"
+version = "4.39.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The g-mesh foundation modules: knobs, state paths, logging, processes, IPC, control, protocol framing, project walk and config"

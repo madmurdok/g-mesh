@@ -897,6 +897,196 @@ fn a_response_size_cut_is_continued_by_its_token_and_the_chain_covers_every_impl
     assert_eq!(deduped.len(), wide, "the whole chain's union must be every implementor, exactly once");
 }
 
+/// A pseudo-random hex string of `len` characters seeded by `seed`: ids gzip
+/// barely shrinks, so a resume token grows with every row it marks visited.
+fn noisy_hex(seed: u64, len: usize) -> String {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from_digit((x & 0xf) as u32, 16).unwrap()
+        })
+        .collect()
+}
+
+/// `iface`, whose qualified name is `anchor_bytes` long, implemented by
+/// `count` types with noisy 69-byte ids, noisy edge ids and ~500-byte
+/// qualified names (a row is ~620 bytes on the wire).
+fn setup_noisy_wide(count: usize, anchor_bytes: usize) -> Connection {
+    let mut conn = setup();
+    let anchor_name = format!("pkg::{}", "a".repeat(anchor_bytes));
+    upsert_node(&mut conn, NodeRecord::new("iface", "Type", "Iface", anchor_name, "iface.rs", "rust"))
+        .unwrap();
+    for i in 0..count as u64 {
+        let id = format!("impl_{}", noisy_hex(i, 64));
+        let qualified = format!("pkg::{}::{id}", "q".repeat(400));
+        upsert_node(&mut conn, NodeRecord::new(&id, "Type", &id, qualified, "impl.rs", "rust")).unwrap();
+        let edge = noisy_hex(i + 1_000_000, 64);
+        upsert_edge(&mut conn, EdgeRecord::new(edge, &id, "iface", "SUPERTYPE_OF", "tree-sitter", true))
+            .unwrap();
+    }
+    conn
+}
+
+/// A fresh transitive walk from `iface`, anchored on the wire when
+/// `with_anchor`, with a fanout wide enough that only the byte budget cuts it.
+fn fresh_walk(conn: &Connection, with_anchor: bool, reserve: usize) -> TransitiveImplementationWalk {
+    let anchor = with_anchor
+        .then(|| anchor::AnchorInfo::from(&queries::get_node(conn, "iface").unwrap().expect("iface exists")));
+    let mut options = TraversalOptions::new("iface", Direction::Incoming);
+    options.edge_kind = Some(SUPERTYPE_EDGE.to_string());
+    options.max_fanout = 10_000;
+    let (max_depth, max_fanout) = (options.max_depth, options.max_fanout);
+    let result = traversal::traverse(conn, options).unwrap();
+    bound_walk(
+        result,
+        max_depth,
+        max_fanout,
+        WalkFraming { anchor, hint: None, reserve },
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+/// The bytes of a page's JSON block as the tool sends it.
+fn page_bytes(page: &impl Rendered) -> usize {
+    match page.rendered().content.last() {
+        Some(rmcp::model::ContentBlock::Text(text)) => text.text.len(),
+        other => panic!("expected text/json content, got {other:?}"),
+    }
+}
+
+/// Every page after `first`, following resume tokens to the end: its JSON
+/// and its bytes on the wire.
+fn follow_chain(conn: &Connection, first: &TransitiveImplementationWalk) -> Vec<(serde_json::Value, usize)> {
+    let mut pages = Vec::new();
+    let mut token = first.resume_token.clone();
+    while let Some(t) = token {
+        let walk = continued(conn, &t, &HashMap::new(), &SessionHints::default()).unwrap();
+        let body = json_body(&walk);
+        token = body["resumeToken"].as_str().map(str::to_string);
+        pages.push((body, page_bytes(&walk)));
+        assert!(pages.len() < 50, "the chain must converge: {} resumed pages so far", pages.len());
+    }
+    pages
+}
+
+/// A fresh page cut by size fits the cap less the provenance reserve whole:
+/// rows, a 3,000-byte anchor, the hint and the resume token together.
+#[test]
+fn a_size_cut_fresh_page_with_a_long_anchor_fits_the_cap_whole() {
+    let conn = setup_noisy_wide(120, 3_000);
+    let reserve = 1_000;
+    let walk = fresh_walk(&conn, true, reserve);
+
+    assert_eq!(walk.truncated_by, Some("responseSize"));
+    assert!(walk.anchor.is_some() && walk.resume_token.is_some() && walk.hint.is_some());
+    let bytes = page_bytes(&walk);
+    assert!(
+        bytes <= response_bound::MAX_RESPONSE_BYTES - reserve,
+        "the page takes {bytes} bytes, over {} ({} rows)",
+        response_bound::MAX_RESPONSE_BYTES - reserve,
+        walk.results.len()
+    );
+}
+
+/// Each resumed page fits the cap whole, though its token carries the
+/// history of every page before it.
+#[test]
+fn a_resumed_page_with_a_long_resume_history_fits_the_cap_whole() {
+    let conn = setup_noisy_wide(120, 3_000);
+    let first = fresh_walk(&conn, true, 0);
+    let pages = follow_chain(&conn, &first);
+
+    assert!(pages.len() >= 3, "fixture: {} resumed pages", pages.len());
+    let longest_token = pages
+        .iter()
+        .filter_map(|(body, _)| body["resumeToken"].as_str().map(str::len))
+        .max()
+        .expect("fixture: a resumed page is cut again");
+    assert!(longest_token > 4_000, "fixture: the longest resumed token is {longest_token} bytes");
+    for (body, bytes) in &pages {
+        assert!(
+            *bytes <= response_bound::MAX_RESPONSE_BYTES,
+            "a resumed page takes {bytes} bytes, over {}: {} rows, token {} bytes",
+            response_bound::MAX_RESPONSE_BYTES,
+            body["results"].as_array().unwrap().len(),
+            body["resumeToken"].as_str().map_or(0, str::len)
+        );
+    }
+}
+
+/// Rows that fit the cap alone, beside an anchor that takes the page over
+/// it, are cut, and the page hands back a token resuming after its last row.
+#[test]
+fn rows_that_fit_alone_are_cut_when_the_whole_page_does_not() {
+    let count = 20;
+    let conn = setup_noisy_wide(count, 9_000);
+    let bare = fresh_walk(&conn, false, 0);
+    assert!(!bare.truncated && bare.results.len() == count, "fixture: the rows alone are not cut");
+    let rows_bytes = response_bound::wire_len(&bare.results);
+    assert!(rows_bytes <= response_bound::MAX_RESPONSE_BYTES, "fixture: rows take {rows_bytes} bytes");
+
+    let walk = fresh_walk(&conn, true, 0);
+    let anchor_bytes = response_bound::wire_len(&walk.anchor);
+    assert!(
+        rows_bytes + anchor_bytes > response_bound::MAX_RESPONSE_BYTES,
+        "fixture: rows {rows_bytes} and anchor {anchor_bytes} bytes fit together"
+    );
+    assert!(walk.truncated);
+    assert_eq!(walk.truncated_by, Some("responseSize"));
+    assert!(walk.resume_token.is_some(), "a cut page must hand back a token");
+    assert!(!walk.results.is_empty() && walk.results.len() < count, "{} rows kept", walk.results.len());
+    let bytes = page_bytes(&walk);
+    assert!(bytes <= response_bound::MAX_RESPONSE_BYTES, "the page takes {bytes} bytes");
+}
+
+/// Following the tokens of whole-page cuts to the end returns every
+/// implementor exactly once.
+#[test]
+fn following_whole_page_cuts_returns_every_implementor_exactly_once() {
+    let count = 120;
+    let conn = setup_noisy_wide(count, 3_000);
+    let first = fresh_walk(&conn, true, 0);
+    let pages = follow_chain(&conn, &first);
+
+    let mut all: Vec<String> = first.results.iter().map(|r| r.implementing_symbol_id.clone()).collect();
+    for (body, _) in &pages {
+        all.extend(
+            body["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["implementingSymbolId"].as_str().unwrap().to_string()),
+        );
+    }
+    assert!(pages.len() >= 3, "fixture: {} resumed pages", pages.len());
+    let mut deduped = all.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!(deduped.len(), all.len(), "no implementor may be returned twice across the chain");
+    assert_eq!(deduped.len(), count, "the chain's union must be every implementor");
+}
+
+/// An anchor with no implementors, itself larger than the cap, still gets
+/// its empty page: the one case a page may exceed the cap.
+#[test]
+fn an_anchor_larger_than_the_cap_with_no_implementors_gets_an_empty_page() {
+    let conn = setup_noisy_wide(0, response_bound::MAX_RESPONSE_BYTES + 5_000);
+    let walk = fresh_walk(&conn, true, 0);
+
+    assert!(walk.results.is_empty());
+    assert!(!walk.truncated && walk.truncated_by.is_none() && walk.resume_token.is_none());
+    assert!(walk.anchor.is_some());
+    let bytes = page_bytes(&walk);
+    assert!(
+        bytes > response_bound::MAX_RESPONSE_BYTES,
+        "fixture: the anchor alone exceeds the cap ({bytes})"
+    );
+}
+
 /// An anchor or `transitive` next to a `resume_token` is a contradiction,
 /// not a preference to resolve silently - same rule `get_dependencies`
 /// applies to `resume_token` alongside `file_path`/`module_id`.

@@ -7,23 +7,26 @@
 # --dry-run  print the commands, run nothing
 # --probe-only  skip the cold build and the touch rows; run only the content-changing
 #            variant on the existing warm target (a warm-up build runs first, unrecorded)
+# --no-cold  skip the rm -rf and the cold row; one unrecorded warm-up build, then the rows
 # --tiny     smoke test: the toolchain assert plus one touch+build of the tiny `wire` crate
 # Each probe row appends `#[allow(dead_code)] const GM744_PROBE: u32 = <repeat>;` to the file
 # (different value per repeat), builds, and `git checkout -- <file>` restores it; an exit trap
 # restores the files so an interrupted run leaves no edit.
 # Env: EXTRA_FILE (optional, repo-relative path added as a fourth touch/probe row),
 #      COOLDOWN (seconds slept before each recorded build, default 0),
+#      LOAD_MAX (default empty = off; after COOLDOWN wait until the 1-minute load is below it, max 20 min),
 #      REPEATS (default 3), OUT (default <repo>/docs/results/GM-744/run-<date>).
 # Invariants: toolchain is 1.97.1 (the CI pin); sccache is off (a cache hit measures
 # nothing); the target dir is $TARGET (outside the repo), removed before the cold build.
 set -euo pipefail
 
-DRY=0; TINY=0; PROBE_ONLY=0; ROOT=""
+DRY=0; TINY=0; PROBE_ONLY=0; NO_COLD=0; ROOT=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --tiny) TINY=1 ;;
     --probe-only) PROBE_ONLY=1 ;;
+    --no-cold) NO_COLD=1 ;;
     *) ROOT="$a" ;;
   esac
 done
@@ -51,6 +54,7 @@ cd "$ROOT"
 
 if [ "$PROBE_ONLY" = 1 ]; then TOTAL=$(( ${#TOUCHES[@]} * REPEATS ))
 elif [ "$TINY" = 1 ]; then TOTAL=$(( ${#TOUCHES[@]} * REPEATS * 2 ))
+elif [ "$NO_COLD" = 1 ]; then TOTAL=$(( ${#TOUCHES[@]} * REPEATS * 2 ))
 else TOTAL=$(( 1 + ${#TOUCHES[@]} * REPEATS * 2 )); fi
 N=0
 SUMMARY="$OUT/summary.tsv"
@@ -63,6 +67,16 @@ run_build() {
   local load; load=$(uptime | sed 's/.*load averages*: //')
   if [ "$DRY" = 1 ]; then echo "[$N/$TOTAL] $stage #$rep: /usr/bin/time -p cargo $* (load $load)"; return; fi
   [ "$COOLDOWN" = 0 ] || sleep "$COOLDOWN"
+  if [ -n "${LOAD_MAX:-}" ]; then
+    local waited=0 l1
+    while :; do
+      l1=$(uptime | sed 's/.*load averages*: //' | awk '{print $1}')
+      awk -v l="$l1" -v m="$LOAD_MAX" 'BEGIN{exit !(l<m)}' && break
+      [ "$waited" -lt 1200 ] || { echo "load $l1 did not fall below $LOAD_MAX in 20 min" >&2; break; }
+      sleep 10; waited=$((waited+10))
+    done
+    load=$(uptime | sed 's/.*load averages*: //')
+  fi
   local tf="$OUT/time-$N.txt"
   /usr/bin/time -p -o "$tf" cargo "$@" > "$OUT/build-$N.log" 2>&1 || { echo "build failed, see $OUT/build-$N.log" >&2; exit 1; }
   local real user sys
@@ -74,7 +88,7 @@ run_build() {
 restore() { [ "$DRY" = 1 ] || git -C "$ROOT" checkout -- "${TOUCHES[@]}" 2>/dev/null || true; }
 trap restore EXIT
 
-if [ "$PROBE_ONLY" = 1 ]; then
+if [ "$PROBE_ONLY" = 1 ] || [ "$NO_COLD" = 1 ]; then
   [ "$DRY" = 1 ] || cargo build "${PKG[@]}" >&2   # warm-up, not recorded
 elif [ "$TINY" = 0 ]; then
   if [ "$DRY" = 1 ]; then echo "rm -rf $CARGO_TARGET_DIR"; else rm -rf "$CARGO_TARGET_DIR"; fi

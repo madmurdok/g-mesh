@@ -13,11 +13,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Core's `src` and that of `g-mesh-index`, whose modules core re-exports:
-/// a path below is relative to one of them.
-fn srcs() -> [PathBuf; 2] {
+/// Core's `src` and those of the crates core re-exports, each with the
+/// module path core names its files under: a path below is that prefix plus
+/// the file's path relative to its `src`. `g-mesh-embed` is re-exported
+/// whole as `embedding`.
+fn srcs() -> [(PathBuf, &'static str); 3] {
     let core = Path::new(env!("CARGO_MANIFEST_DIR"));
-    [core.join("src"), core.join("../core-index/src")]
+    [
+        (core.join("src"), ""),
+        (core.join("../core-index/src"), ""),
+        (core.join("../core-embed/src"), "embedding/"),
+    ]
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -63,15 +69,16 @@ fn production_lines(source: &str) -> Vec<(usize, &str)> {
 /// `scope` accepts and that spells one of `needles`.
 fn spellings(scope: impl Fn(&str) -> bool, needles: &[&str]) -> Vec<String> {
     let mut files = Vec::new();
-    for src in srcs() {
+    for (src, prefix) in srcs() {
         let mut found = Vec::new();
         rust_files(&src, &mut found);
-        files.extend(found.into_iter().map(|file| (src.clone(), file)));
+        files.extend(found.into_iter().map(|file| (src.clone(), prefix, file)));
     }
     files.sort();
     let mut found = Vec::new();
-    for (src, file) in files {
-        let rel = file.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+    for (src, prefix, file) in files {
+        let rel =
+            format!("{prefix}{}", file.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"));
         if is_test_file(&rel) || !scope(&rel) {
             continue;
         }

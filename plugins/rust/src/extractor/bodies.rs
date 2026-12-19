@@ -110,30 +110,16 @@ use crate::extractor::syntax::{
 use crate::extractor::typing::{binding_name, LocalType, Origin, Wrapper, WrittenType, MAX_HOPS};
 use crate::project::ProjectContext;
 
-/// Path roots no glob `use` of this project can make name a project item:
-/// the sysroot crates and the primitive types.
-const NEVER_A_PROJECT_ITEM: &[&str] = &[
-    "std",
-    "core",
-    "alloc",
-    "proc_macro",
-    "bool",
-    "char",
-    "str",
-    "u8",
-    "u16",
-    "u32",
-    "u64",
-    "u128",
-    "usize",
-    "i8",
-    "i16",
-    "i32",
-    "i64",
-    "i128",
-    "isize",
-    "f32",
-    "f64",
+/// The sysroot crates: a path rooted at one names that crate with no Cargo
+/// entry. Both the glob check and the inline-path `IMPORTS` gate read this
+/// list ([`Bodies::is_known_crate`]), so the two cannot drift.
+const SYSROOT_CRATES: &[&str] = &["std", "core", "alloc", "proc_macro"];
+
+/// The primitive types: a path rooted at one (`u32::MAX`) names neither a
+/// project item nor a crate.
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+    "isize", "f32", "f64",
 ];
 
 /// What a use site turned out to name.
@@ -1354,7 +1340,11 @@ impl Bodies<'_, '_> {
     /// goes through (`crate::a::b::f()`, `crate::a::b::T::new()`, `b::f()`
     /// for a child module `b`): a dependency on `crate::a::b` as real as a
     /// `use crate::a::b::f;` would record. Only a container the project's
-    /// module registry holds, and never the path's own module.
+    /// module registry holds, and never the path's own module; or a known
+    /// external crate ([`Self::is_known_crate`]: `serde_json::to_string(x)`,
+    /// `std::mem::take(..)`), drawn onto that crate's `external_module` as a
+    /// `use` of it would. Any other root (`nodep::f()`, `u32::MAX`, a module
+    /// a glob may have brought in) draws nothing.
     ///
     /// The path of a `pub(in crate::a)` is a visibility, not a use: no edge.
     fn path_import(&mut self, segments: &[Seg<'_>], module: &ModuleCtx, at: Node) {
@@ -1368,15 +1358,22 @@ impl Bodies<'_, '_> {
             return;
         }
         let prefix = &segments[..end];
-        let PathTarget::Container(container) = resolve_module_path(prefix, module, self.model, self.project)
-        else {
-            return;
+        let target = match resolve_module_path(prefix, module, self.model, self.project) {
+            PathTarget::Container(container) => {
+                if container == module.key || !self.project.has_container(&container) {
+                    return;
+                }
+                PathTarget::Container(container)
+            }
+            PathTarget::ExternalCrate(name)
+                if self.is_known_crate(&name, module) && !self.glob_may_shadow_crate(&name, module) =>
+            {
+                PathTarget::ExternalCrate(name)
+            }
+            PathTarget::ExternalCrate(_) | PathTarget::Unresolved => return,
         };
-        if container == module.key || !self.project.has_container(&container) {
-            return;
-        }
         let range = self.emitter.positions().node_range(at);
-        self.emitter.module_import(PathTarget::Container(container), &spell(prefix), range);
+        self.emitter.module_import(target, &spell(prefix), range);
     }
 
     fn resolve_path(
@@ -1440,9 +1437,29 @@ impl Bodies<'_, '_> {
     /// crate's package ([`ProjectContext::is_dependency`]).
     fn glob_may_bind(&self, first: &str, module: &ModuleCtx) -> bool {
         self.model.has_glob(&module.key)
-            && !NEVER_A_PROJECT_ITEM.contains(&first)
+            && !PRIMITIVE_TYPES.contains(&first)
             && self.model.lookup_import(&module.key, first).is_none()
-            && !self.project.is_dependency(&module.crate_root, first)
+            && !self.is_known_crate(first, module)
+    }
+
+    /// Whether `name`, a known crate, may instead name a project module a
+    /// glob `use` of `module` brought in (`pub mod core;` in the crate root,
+    /// then `use crate::*;` and `core::f()`): the conditions of
+    /// [`Self::glob_may_bind`] other than the known-crate exclusion, and a
+    /// module of that name somewhere in this crate. Such a root draws no
+    /// crate edge: a missing edge, never a wrong one.
+    fn glob_may_shadow_crate(&self, name: &str, module: &ModuleCtx) -> bool {
+        self.model.has_glob(&module.key)
+            && self.model.lookup_import(&module.key, name).is_none()
+            && self.project.has_module_named(&module.crate_root, name)
+    }
+
+    /// Whether `name`, a path root that names no workspace crate, declared
+    /// `mod` or named import of `module`, is a crate this module can reach:
+    /// a sysroot crate ([`SYSROOT_CRATES`]) or a Cargo dependency of its
+    /// crate's package ([`ProjectContext::is_dependency`]).
+    fn is_known_crate(&self, name: &str, module: &ModuleCtx) -> bool {
+        SYSROOT_CRATES.contains(&name) || self.project.is_dependency(&module.crate_root, name)
     }
 
     /// Whether `path`'s last segment, the qualifier of a `path::member`, is a

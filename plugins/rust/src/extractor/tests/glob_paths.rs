@@ -112,7 +112,7 @@ fn a_glob_reached_module_path_in_a_file_backed_child_is_an_open_site() {
 /// Behaviour 4: a path rooted at a sysroot crate or a primitive type is
 /// never a project item, glob or not.
 ///
-/// Control: empty `NEVER_A_PROJECT_ITEM` - each fn opens a site.
+/// Control: empty `SYSROOT_CRATES` and `PRIMITIVE_TYPES` - each fn opens a site.
 #[test]
 fn sysroot_and_primitive_roots_in_a_glob_module_open_nothing() {
     let krate = glob_crate(

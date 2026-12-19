@@ -19,7 +19,7 @@ use crate::graph::resume_token::{self, ResumeState, VisitedNode};
 use crate::graph::traversal::{self, ReachedNode, TraversalOptions, TraversalResult, TruncatedBy};
 use crate::graph::Direction;
 use crate::mcp::response_bound;
-use crate::model::NodeRecord;
+use crate::model::{EdgeRecord, NodeRecord};
 
 use super::context::QueryCtx;
 use super::not_indexed;
@@ -75,7 +75,7 @@ const DEFAULT_MAX_DEPTH: u32 = 2;
 /// No `name` field: it never carries information `qualifiedName` doesn't
 /// already have (at worst a shorter, less unique view of the same symbol) -
 /// same rule the single-hop tools' row shapes follow.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DependencyNode {
     id: String,
@@ -156,14 +156,21 @@ impl WirePage for DependencyWalk {}
 /// once per session on a walk that is
 /// not truncated; `session_hints::truncated_by` on every truncated one.
 /// `language` is the walk's first node's: the anchor on a fresh walk.
-fn walk_hint(walk: &DependencyWalk, language: Option<&str>, hints: &SessionHints) -> Option<String> {
+/// Records the once-per-session sentence as sent only when `send`; a
+/// candidate page measured before the sent one passes `false`.
+fn walk_hint(
+    walk: &DependencyWalk,
+    language: Option<&str>,
+    hints: &SessionHints,
+    send: bool,
+) -> Option<String> {
     let complete = match language {
         Some(session_hints::IMPORT_TYPE_LANGUAGE) => session_hints::WALK_COMPLETE_IMPORT_TYPE,
         Some(session_hints::RUST_LANGUAGE) => session_hints::WALK_COMPLETE_RUST,
         _ => session_hints::WALK_COMPLETE,
     };
     session_hints::join([
-        hints.once(!walk.truncated, HintKey::WalkComplete, complete),
+        hints.offer(send, !walk.truncated, HintKey::WalkComplete, complete),
         walk.truncated_by.and_then(session_hints::truncated_by),
     ])
 }
@@ -176,7 +183,7 @@ fn walk_hint(walk: &DependencyWalk, language: Option<&str>, hints: &SessionHints
 /// module-anchor one ([`incoming_from_file`]). Both are optional rather than
 /// one field of either meaning, so that a caller reading `filePath` keeps
 /// reading exactly what it read before this second case existed.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolvedFrom {
     requested: String,
@@ -256,9 +263,9 @@ fn wire_name(cause: TruncatedBy) -> &'static str {
 /// completely unchanged - this function is pure headroom for the rare
 /// oversized level, never a new default for the common one.
 ///
-/// `prior_visited`/`prior_walked` are the walk's history from *before* this
-/// call - empty for a fresh walk (`from_root`), or the incoming
-/// `resume_token`'s own `visited`/`walked` for a continuation (`continued`).
+/// `prior` is the walk's shape, and in its `visited`/`walked` the walk's
+/// history from *before* this call - empty for a fresh walk (`from_root`), or
+/// the incoming `resume_token`'s own for a continuation (`continued`).
 /// `TraversalResult.nodes`/`.edges` from a resumed call hold only what that
 /// call newly discovered (see `traversal::resume`'s doc comment), so a token
 /// built from them alone - without folding in what earlier calls in the
@@ -270,68 +277,131 @@ fn wire_name(cause: TruncatedBy) -> &'static str {
 /// `ResumeState`'s doc comment) - this is that same accumulation, one layer
 /// up, for the case `traversal.rs` cannot see: a response the JSON wire
 /// shape made too big.
-fn bound_walk(
-    result: TraversalResult,
-    direction: Direction,
-    edge_kind: Option<String>,
-    max_depth: u32,
-    max_fanout: u32,
-    prior_visited: Vec<VisitedNode>,
-    prior_walked: Vec<String>,
-) -> DependencyWalk {
+///
+/// The whole page is measured, never estimated
+/// ([`response_bound::fit_budget_within`]): its `resumeToken`,
+/// `frontierNodes`, `resolvedFrom` and `hint` count against
+/// `MAX_RESPONSE_BYTES` together with its rows, on the uncut page as on a cut
+/// one. A cut page's token grows with the rows it keeps and with the history
+/// of the resume chain, so only measuring it bounds it. The page is never
+/// cut below one row, so one row and those fields alone may still exceed
+/// the cap.
+fn bound_walk(result: TraversalResult, prior: ResumeState, framing: WalkFraming<'_>) -> DependencyWalk {
     // Present only on a fresh walk: a resumed call's `nodes` excludes
-    // already-visited nodes (the anchor included), so `prior_visited` already
+    // already-visited nodes (the anchor included), so `prior.visited` already
     // carries it forward instead.
     let anchor_id = result.nodes.first().filter(|n| n.depth == 0).map(|n| n.node.id.clone());
+    let language = result.nodes.first().map(|n| n.node.language.clone());
+    let TraversalResult { nodes, edges, truncated, truncated_by, frontier_nodes, resume_token, .. } = result;
+    let rows: Vec<DependencyNode> =
+        nodes.into_iter().filter(|n| n.depth > 0).map(DependencyNode::from).collect();
 
-    let mut dtos: Vec<DependencyNode> = Vec::with_capacity(result.nodes.len());
-    for node in result.nodes {
-        if node.depth > 0 {
-            dtos.push(DependencyNode::from(node));
-        }
-    }
-
-    let Some(cut) = response_bound::longest_prefix_fitting(&dtos, response_bound::MAX_RESPONSE_BYTES) else {
-        return DependencyWalk {
-            results: dtos,
-            truncated: result.truncated,
-            truncated_by: result.truncated_by.map(wire_name),
-            frontier_nodes: result.frontier_nodes,
-            resume_token: result.resume_token,
-            // Set by the anchor arm, which is the only layer that knows
-            // whether the root it handed down was the one the caller named.
-            resolved_from: None,
-            hint: None,
-        };
+    let pages = WalkPages {
+        anchor_id,
+        rows,
+        edges,
+        truncated,
+        truncated_by: truncated_by.map(wire_name),
+        frontier_nodes,
+        resume_token,
+        prior,
+        resolved_from: framing.resolved_from,
     };
+    let mut measured = None;
+    let budget = response_bound::fit_budget_within(response_bound::MAX_RESPONSE_BYTES, |budget| {
+        let mut walk = pages.page(budget);
+        walk.hint = walk_hint(&walk, language.as_deref(), framing.hints, false);
+        let sizes = (response_bound::wire_len(&walk.results), response_bound::wire_len(&walk));
+        measured = Some(walk);
+        sizes
+    });
+    // `fit_budget_within` returns the budget of its last measurement, so the
+    // page sent is the one last measured; recording its hint as sent leaves
+    // the hint's bytes unchanged.
+    let mut walk = measured.unwrap_or_else(|| pages.page(budget));
+    walk.hint = walk_hint(&walk, language.as_deref(), framing.hints, true);
+    walk
+}
 
-    let mut visited = prior_visited;
-    if let Some(id) = anchor_id {
-        visited.push(VisitedNode { id, depth: 0 });
-    }
-    visited.extend(dtos[..cut].iter().map(|d| VisitedNode { id: d.id.clone(), depth: d.depth }));
+/// Everything a walk page says about itself that its traversal does not:
+/// which root the walk was substituted for, and the session its hint is
+/// sent once per.
+struct WalkFraming<'a> {
+    resolved_from: Option<ResolvedFrom>,
+    hints: &'a SessionHints,
+}
 
-    let kept_ids: HashSet<&str> = dtos[..cut].iter().map(|d| d.id.as_str()).collect();
-    let mut walked = prior_walked;
-    walked.extend(result.edges.into_iter().filter_map(|e| {
-        let child = match direction {
-            Direction::Outgoing => &e.to_id,
-            Direction::Incoming => &e.from_id,
+/// What [`bound_walk`] builds a candidate page from, for any rows budget.
+struct WalkPages {
+    anchor_id: Option<String>,
+    rows: Vec<DependencyNode>,
+    edges: Vec<EdgeRecord>,
+    truncated: bool,
+    truncated_by: Option<&'static str>,
+    frontier_nodes: Vec<String>,
+    resume_token: Option<String>,
+    prior: ResumeState,
+    resolved_from: Option<ResolvedFrom>,
+}
+
+impl WalkPages {
+    /// The page, without its hint, whose rows are the longest prefix fitting
+    /// `budget` bytes: the walk as traversed when every row fits, otherwise a
+    /// `responseSize` cut (at least one row) with a token resuming after its
+    /// last row.
+    fn page(&self, budget: usize) -> DependencyWalk {
+        let Some(cut) = response_bound::longest_prefix_fitting(&self.rows, budget) else {
+            return DependencyWalk {
+                results: self.rows.clone(),
+                truncated: self.truncated,
+                truncated_by: self.truncated_by,
+                frontier_nodes: self.frontier_nodes.clone(),
+                resume_token: self.resume_token.clone(),
+                resolved_from: self.resolved_from.clone(),
+                hint: None,
+            };
         };
-        kept_ids.contains(child.as_str()).then_some(e.id)
-    }));
+        let kept = &self.rows[..cut];
 
-    let token =
-        resume_token::encode(&ResumeState { direction, edge_kind, max_depth, max_fanout, visited, walked });
+        let mut visited = self.prior.visited.clone();
+        if let Some(id) = &self.anchor_id {
+            visited.push(VisitedNode { id: id.clone(), depth: 0 });
+        }
+        visited.extend(kept.iter().map(|d| VisitedNode { id: d.id.clone(), depth: d.depth }));
 
-    DependencyWalk {
-        results: dtos.into_iter().take(cut).collect(),
-        truncated: true,
-        truncated_by: Some("responseSize"),
-        frontier_nodes: Vec::new(),
-        resume_token: Some(token),
-        resolved_from: None,
-        hint: None,
+        let kept_ids: HashSet<&str> = kept.iter().map(|d| d.id.as_str()).collect();
+        let mut walked = self.prior.walked.clone();
+        walked.extend(
+            self.edges
+                .iter()
+                .filter(|e| {
+                    let child = match self.prior.direction {
+                        Direction::Outgoing => &e.to_id,
+                        Direction::Incoming => &e.from_id,
+                    };
+                    kept_ids.contains(child.as_str())
+                })
+                .map(|e| e.id.clone()),
+        );
+
+        let token = resume_token::encode(&ResumeState {
+            direction: self.prior.direction,
+            edge_kind: self.prior.edge_kind.clone(),
+            max_depth: self.prior.max_depth,
+            max_fanout: self.prior.max_fanout,
+            visited,
+            walked,
+        });
+
+        DependencyWalk {
+            results: kept.to_vec(),
+            truncated: true,
+            truncated_by: Some("responseSize"),
+            frontier_nodes: Vec::new(),
+            resume_token: Some(token),
+            resolved_from: self.resolved_from.clone(),
+            hint: None,
+        }
     }
 }
 
@@ -375,16 +445,19 @@ fn from_root_reporting(
     if let Some(max_fanout) = shape.max_fanout {
         options.max_fanout = max_fanout;
     }
-    let (direction, edge_kind, max_depth, max_fanout) =
-        (options.direction, options.edge_kind.clone(), options.max_depth, options.max_fanout);
+    let prior = ResumeState {
+        direction: options.direction,
+        edge_kind: options.edge_kind.clone(),
+        max_depth: options.max_depth,
+        max_fanout: options.max_fanout,
+        visited: Vec::new(),
+        walked: Vec::new(),
+    };
 
     let result = traversal::traverse(conn, options)
         .map_err(|e| internal_error("failed to walk the import graph", e))?;
-    let language = result.nodes.first().map(|n| n.node.language.clone());
-    let mut walk = bound_walk(result, direction, edge_kind, max_depth, max_fanout, Vec::new(), Vec::new());
-    walk.resolved_from = resolved_from;
-    walk.hint = walk_hint(&walk, language.as_deref(), &shape.hints);
-    Ok(ToolAnswer::Page(walk))
+    let framing = WalkFraming { resolved_from, hints: &shape.hints };
+    Ok(ToolAnswer::Page(bound_walk(result, prior, framing)))
 }
 
 /// `file_path` anchors a walk three ways, tried in this order, with no new
@@ -767,24 +840,12 @@ fn continued(
     // internally) purely to read the walk's shape back out for `bound_walk` -
     // cheap, and keeps `traversal`'s public surface free of a getter that
     // exists for one caller.
-    let state =
+    let prior =
         resume_token::decode(token).map_err(|e| internal_error("failed to decode resume token", e))?;
-    let ResumeState {
-        direction,
-        edge_kind,
-        max_depth,
-        max_fanout,
-        visited: prior_visited,
-        walked: prior_walked,
-    } = state;
 
     let result = traversal::resume(conn, token, traversal::DEFAULT_EXPLORATION_BUDGET)
         .map_err(|e| internal_error("failed to resume the import walk", e))?;
-    let language = result.nodes.first().map(|n| n.node.language.clone());
-    let mut walk =
-        bound_walk(result, direction, edge_kind, max_depth, max_fanout, prior_visited, prior_walked);
-    walk.hint = walk_hint(&walk, language.as_deref(), hints);
-    Ok(ToolAnswer::Page(walk))
+    Ok(ToolAnswer::Page(bound_walk(result, prior, WalkFraming { resolved_from: None, hints })))
 }
 
 /// `ctx.entry_points` is the union of every discovered plugin's

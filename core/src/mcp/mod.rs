@@ -19,6 +19,7 @@ use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio::io::{AsyncBufReadExt, BufReader, ReadHalf, WriteHalf};
 
 use crate::embedding::EmbeddingPipeline;
 use crate::gc::last_used;
@@ -55,6 +56,8 @@ mod instructions;
 pub(crate) use instructions::test_support as instructions_test_support;
 mod not_indexed;
 mod overrides;
+#[cfg(test)]
+mod probe_tests;
 mod progress;
 #[cfg(test)]
 mod progress_tests;
@@ -189,6 +192,25 @@ fn render_early(early: query::Refusal) -> Result<CallToolResult, ErrorData> {
     response_bound::render(&query::Redirect::Refused(early))
 }
 
+/// An accepted connection's two halves, with the reader's first bytes
+/// buffered and still unread.
+pub(crate) type SessionTransport = (BufReader<ReadHalf<AsyncStream>>, WriteHalf<AsyncStream>);
+
+/// `None` when the connection's first byte is [`crate::ipc::PROBE_BYTE`]: a
+/// liveness probe, not an MCP session, so nothing about it is an error.
+/// Otherwise the connection, its first bytes intact for the MCP handshake; a
+/// peer that hangs up before sending anything is left for that handshake to
+/// report.
+pub(crate) async fn unless_probe(stream: AsyncStream) -> Result<Option<SessionTransport>> {
+    let (read, write) = tokio::io::split(stream);
+    let mut read = BufReader::new(read);
+    let first = read.fill_buf().await.context("MCP initialization failed: reading the first request")?;
+    if first.first() == Some(&crate::ipc::PROBE_BYTE) {
+        return Ok(None);
+    }
+    Ok(Some((read, write)))
+}
+
 /// Serves one accepted connection as an MCP session until the peer
 /// disconnects; the shim opens one connection per client, so a session dies
 /// with its shim. `indexing` is consulted per call, so a session opened
@@ -200,8 +222,11 @@ pub async fn serve_connection(
     indexing: IndexingStatus,
     embedding: Arc<EmbeddingPipeline>,
 ) -> Result<()> {
+    let Some(transport) = unless_probe(stream).await? else {
+        return Ok(());
+    };
     let service = GMeshMcpServer::new(store, host, indexing, embedding)
-        .serve(stream)
+        .serve(transport)
         .await
         .context("MCP initialization failed")?;
     service.waiting().await.context("MCP session task failed")?;

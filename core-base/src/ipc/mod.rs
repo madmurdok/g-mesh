@@ -52,6 +52,11 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{AsyncListener, AsyncStream, Endpoint, Listener, Stream};
 
+/// The one byte a liveness probe writes before it hangs up, so the server can
+/// tell the probe from an MCP client that dropped before initializing. No MCP
+/// message starts with it: every JSON-RPC line starts with `{`.
+pub const PROBE_BYTE: u8 = 0;
+
 /// Where the daemon of the project whose state directory this is listens: the
 /// socket file inside it on Unix, a pipe named after its final component (the
 /// project hash) on Windows. `None` only for a path with no final component.

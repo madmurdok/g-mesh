@@ -21,7 +21,7 @@ Arms:
 
 Controls (any failure is a STOP):
   C1  the Python structured-text port reproduces the Rust fixture
-      (core/src/embedding/testdata/structured_text.json);
+      (core-embed/src/testdata/structured_text.json);
   C2  seeded cache values: a sample of pairs is rescored and must agree;
   C3  this script's F4 path on the old int8 lists, the old cache and the old
       floors reproduces GM-443 S14's F4 K=30 beta=80 row;
@@ -73,7 +73,7 @@ def tsha(t):
 
 
 def c1_fixture():
-    cases = json.loads((HERE.parents[1] / "core/src/embedding/testdata/structured_text.json").read_text())
+    cases = json.loads((HERE.parents[1] / "core-embed/src/testdata/structured_text.json").read_text())
     bad = [c["rule"] for c in cases
            if form_text("structured", c["doc"], c["signature"], R.text_to_embed(c["doc"], c["signature"])) != c["expected"]]
     print(f"C1 Python structured port vs Rust fixture: {len(cases) - len(bad)}/{len(cases)} equal")

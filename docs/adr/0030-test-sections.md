@@ -45,7 +45,9 @@ section has one CI step.
   holds every test of `g-mesh-base` (`core-base/`), the foundation modules
   split out of core. The lib tests of `g-mesh-index` (`core-index/`, the
   data-layer modules split out of core) are selected as core's own: its
-  `graph` and `link` tests in `core-graph`, the rest in `core-rest`.
+  `graph` and `link` tests in `core-graph`, the rest in `core-rest`. Every
+  test of `g-mesh-embed` (`core-embed/`, the embedding layer split out of
+  core) is in `core-rest`.
 - **A partition check.** `test-sections.sh check` lists the suite once and
   each section once (ignored tests included) and
   `scripts/test-sections-check.py` fails on a test in no section, in two
