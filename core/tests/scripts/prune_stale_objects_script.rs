@@ -843,6 +843,13 @@ mod real_crate {
             .args(["build", "--quiet", "--offline"])
             .current_dir(krate)
             .env("CARGO_TARGET_DIR", target)
+            // Incremental on whatever the caller's env or config says: only an
+            // incremental rustc gives a rebuild's objects new names, so only it
+            // leaves stale first-build objects behind for the prune to remove.
+            .env("CARGO_INCREMENTAL", "1")
+            // No wrapper: sccache refuses to run with `CARGO_INCREMENTAL` set.
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_BUILD_RUSTFLAGS")
