@@ -296,6 +296,13 @@ pub struct SemanticConfig {
     /// [`OverloadDisambiguation::None`] by default: a manifest that says
     /// nothing never asks a server for `hover`.
     pub overload_disambiguation: OverloadDisambiguation,
+    /// Whether a `ReceiverCall` or `ReceiverField` site is skipped when its
+    /// name is not the name of any node, of any kind, in the whole index.
+    /// Such a site's answer cannot be a project declaration, so asking it
+    /// costs a server round-trip and yields no edge.
+    ///
+    /// `false` by default: every receiver site is asked.
+    pub skip_undeclared_receiver_names: bool,
 }
 
 impl SemanticConfig {
@@ -317,6 +324,7 @@ impl SemanticConfig {
             settings: BTreeMap::new(),
             readiness: ServerReadiness::default(),
             overload_disambiguation: OverloadDisambiguation::default(),
+            skip_undeclared_receiver_names: false,
         }
     }
 
@@ -372,6 +380,7 @@ impl SemanticConfig {
         }
         config.implementation_kinds = semantic.implementation_kinds;
         config.initialization_options = semantic.initialization_options.map(to_json);
+        config.skip_undeclared_receiver_names = semantic.skip_undeclared_receiver_names;
         // Unknown spellings are reported rather than defaulted, and for the
         // reason `implementation_kinds` records: this key changes when the
         // bridge is willing to believe a server, so a typo that silently read

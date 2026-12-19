@@ -799,6 +799,13 @@ impl SemanticEngine for LspBridge {
                 plan.unanswerable
             );
         }
+        if plan.skipped_names > 0 {
+            g_mesh_plugin_sdk::log_line!(
+                "[{}] {} receiver site(s) whose name no indexed node has were not asked",
+                self.language,
+                plan.skipped_names
+            );
+        }
         if plan.asking.is_empty() {
             if plan.truncated {
                 // An empty list the ceiling produced, not one the scope did:
