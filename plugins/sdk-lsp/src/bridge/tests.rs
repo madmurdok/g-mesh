@@ -1798,3 +1798,229 @@ fn the_kill_hook_is_registered_before_a_server_is_listed_live() {
     let listed = body.find("servers.push(Arc::downgrade(&child))").expect("start lists the server");
     assert!(register < listed, "the kill hook must be registered before the server is listed live");
 }
+
+// --- GM-778: receiver sites whose name no node has ----------------------------
+
+fn skipping() -> SemanticConfig {
+    let mut config = SemanticConfig::new("toy-server");
+    config.skip_undeclared_receiver_names = true;
+    config
+}
+
+/// `path`, declaring one function called `name`.
+fn declares(index: &mut SdkIndex, path: &str, name: &str) {
+    let path = RelPath::new(path);
+    let mut builder = FileGraphBuilder::new("toy", "toy-parser", &path);
+    builder.file_node(line_range(0));
+    builder.add_node(
+        NodeSpec::new(NodeKind::Function, name, name, line_range(0)).native_kind("function").public(),
+    );
+    index.insert(path, "fn x\n".to_string(), builder.finish());
+}
+
+/// `path`, with a function `f` and one site per `(name, kind, replaces)`, on
+/// the lines 1, 2, ... in order.
+fn receivers_in(index: &mut SdkIndex, path: &str, sites: &[(&str, OpenSiteKind, Option<&str>)]) {
+    let path = RelPath::new(path);
+    let mut builder = FileGraphBuilder::new("toy", "toy-parser", &path);
+    builder.file_node(Range { start: Position { line: 0, col: 0 }, end: Position { line: 9, col: 0 } });
+    let f = builder.add_node(
+        NodeSpec::new(NodeKind::Function, "f", "f", line_range(0)).native_kind("function").public(),
+    );
+    for (line, (name, kind, replaces)) in sites.iter().enumerate() {
+        builder.open_site(OpenSite {
+            from_id: f.clone(),
+            position: Position { line: line as u32 + 1, col: 2 },
+            name: name.to_string(),
+            kind: *kind,
+            edge_kind: if *kind == OpenSiteKind::ReceiverField {
+                EdgeKind::References
+            } else {
+                EdgeKind::Calls
+            },
+            from_container: None,
+            replaces: replaces.map(str::to_string),
+        });
+    }
+    index.insert(path, "fn f\n".to_string(), builder.finish());
+}
+
+/// What `questions` asks over `scope`: the `(file, line)` of each question.
+fn asked_lines(plan: &Questions) -> Vec<(String, u32)> {
+    plan.asking.iter().map(|question| (question.file.to_string(), question.position.line)).collect()
+}
+
+fn plan_over(index: &SdkIndex, scope: &[&str], config: &SemanticConfig, budgets: &Budgets) -> Questions {
+    let scope: Vec<RelPath> = scope.iter().map(|path| RelPath::new(*path)).collect();
+    questions(index, &scope, config, budgets)
+}
+
+/// **GM-778, items 1 and 2.** With the flag on, a receiver call or field
+/// read whose name no node of any file has is not asked. It is counted in
+/// `skipped_names`, not in `unanswerable`; its file is `skipped_only` when
+/// nothing else of it is asked; only the untyped call is in
+/// `skipped_untyped`.
+///
+/// Control: in `questions`, remove the `continue` of the guarded
+/// `ReceiverCall | ReceiverField` arm (every site is asked).
+#[test]
+fn a_receiver_site_whose_name_no_node_has_is_not_asked() {
+    use OpenSiteKind::{ReceiverCall, ReceiverField};
+    let mut index = SdkIndex::new();
+    receivers_in(
+        &mut index,
+        "u.toy",
+        &[
+            ("ghost", ReceiverCall, None),
+            ("ghost", ReceiverCall, Some("e-x")),
+            ("ghost", ReceiverField, None),
+        ],
+    );
+    let plan = plan_over(&index, &["u.toy"], &skipping(), &Budgets::default());
+    assert_eq!(asked_lines(&plan), Vec::<(String, u32)>::new());
+    assert_eq!(plan.skipped_names, 3);
+    assert_eq!(plan.unanswerable, 0, "a skipped site is not unanswerable");
+    assert!(!plan.truncated);
+    assert_eq!(plan.skipped_only, BTreeSet::from([RelPath::new("u.toy")]));
+    assert_eq!(plan.skipped_untyped.len(), 1, "only the untyped call: {:?}", plan.skipped_untyped);
+    assert_eq!(plan.skipped_untyped.values().copied().collect::<Vec<_>>(), vec![1]);
+}
+
+/// **GM-778, items 3 and 4.** A name some node has is asked, though the file
+/// that has it is outside the pass's scope, and whatever the node's kind: a
+/// function, a variable (`self.now = now`) or a type. The set is built from
+/// the whole index.
+///
+/// Control: in `declared_names`, keep only `NodeKind::Function` nodes (the
+/// variable and type cases are skipped), or build the set from `scope`
+/// instead of `index.files()` (every case is skipped).
+#[test]
+fn a_name_a_node_of_any_kind_has_in_any_file_is_asked() {
+    use OpenSiteKind::{ReceiverCall, ReceiverField};
+    for declares_it in [Declares::Function, Declares::Variable, Declares::Type] {
+        let mut index = SdkIndex::new();
+        declaring_file(&mut index, declares_it);
+        receivers_in(&mut index, "u.toy", &[("n", ReceiverCall, None), ("n", ReceiverField, None)]);
+        let plan = plan_over(&index, &["u.toy"], &skipping(), &Budgets::default());
+        assert_eq!(asked_lines(&plan).len(), 2, "{declares_it:?}");
+        assert_eq!(plan.skipped_names, 0, "{declares_it:?}");
+        assert!(plan.skipped_only.is_empty(), "{declares_it:?}");
+        assert!(plan.skipped_untyped.is_empty(), "{declares_it:?}");
+    }
+}
+
+/// **GM-778, item 5.** Without the flag, the default, every receiver site is
+/// asked whatever its name.
+///
+/// Control: in `questions`, drop `config.skip_undeclared_receiver_names &&`
+/// from the guard (`ghost` is skipped).
+#[test]
+fn without_the_flag_every_receiver_site_is_asked() {
+    use OpenSiteKind::{ReceiverCall, ReceiverField};
+    let mut index = SdkIndex::new();
+    receivers_in(&mut index, "u.toy", &[("ghost", ReceiverCall, None), ("ghost", ReceiverField, None)]);
+    let plan = plan_over(&index, &["u.toy"], &SemanticConfig::new("toy-server"), &Budgets::default());
+    assert_eq!(asked_lines(&plan).len(), 2);
+    assert_eq!(plan.skipped_names, 0);
+    assert!(plan.skipped_only.is_empty());
+    assert!(plan.skipped_untyped.is_empty());
+}
+
+/// **GM-778, item 6.** A reference site (with or without `replaces`) and an
+/// overload call are asked as before whatever their name: the sites here are
+/// named `zzz`, which no node has, and the flag changes nothing about them.
+///
+/// Control: in `questions`, hoist the name check above the `match` so that it
+/// applies to every kind (these three are skipped).
+#[test]
+fn reference_and_overload_sites_are_not_skipped_for_their_name() {
+    let mut index = SdkIndex::new();
+    declaring_file(&mut index, Declares::Nothing);
+    overload_file(&mut index);
+    using_file(
+        &mut index,
+        PlaceholderKind::PendingSymbol,
+        file_name("m.toy", "n"),
+        &[
+            (OpenSiteKind::Reference, Replaces::Nothing, 1),
+            (OpenSiteKind::Reference, Replaces::TheEdge, 2),
+            (OpenSiteKind::OverloadCall, Replaces::TheEdge, 3),
+        ],
+    );
+    let u = RelPath::new("u.toy");
+    let entry = index.entry(&u).unwrap();
+    let (source, mut graph) = (entry.source.clone(), entry.graph.clone());
+    for site in &mut graph.open_sites {
+        site.name = "zzz".to_string();
+    }
+    index.insert(u, source, graph);
+
+    let kinds = |config: &SemanticConfig| {
+        let plan = plan_over(&index, &["u.toy"], config, &Budgets::default());
+        assert_eq!(plan.skipped_names, 0);
+        let mut asked: Vec<(String, u32)> = plan
+            .asking
+            .iter()
+            .map(|question| match &question.ask {
+                Ask::Definition(site) => (format!("{:?}", site.kind), site.position.line),
+                Ask::Overload(site) => ("OverloadCall".to_string(), site.position.line),
+                other => panic!("only open sites are asked here: {other:?}"),
+            })
+            .collect();
+        asked.sort();
+        asked
+    };
+    let on = kinds(&skipping());
+    assert_eq!(on.len(), 3, "{on:?}");
+    assert_eq!(on, kinds(&SemanticConfig::new("toy-server")));
+}
+
+/// **GM-778, item 7.** The name filter runs before the per-file budget check,
+/// and a file the ceiling cuts contributes nothing to `skipped_names`. `y.toy`
+/// has six sites and fits the ceiling of two only once five are skipped;
+/// `z.toy` is cut, so its three skipped sites are not counted.
+///
+/// Controls: in `questions`, move the name filter after the `fits` check
+/// (`y.toy` is cut and `asking` holds one question); or add
+/// `skipped_for_file` to `skipped_names` before the `fits` check (the count
+/// is 8).
+#[test]
+fn the_name_filter_runs_before_the_site_ceiling_and_a_cut_file_counts_nothing() {
+    use OpenSiteKind::ReceiverCall;
+    let known = ("known", ReceiverCall, None);
+    let ghost = ("ghost", ReceiverCall, None);
+    let mut index = SdkIndex::new();
+    declares(&mut index, "d.toy", "known");
+    receivers_in(&mut index, "x.toy", &[known]);
+    receivers_in(&mut index, "y.toy", &[known, ghost, ghost, ghost, ghost, ghost]);
+    receivers_in(&mut index, "z.toy", &[known, ghost, ghost, ghost]);
+    let budgets = Budgets { max_sites: 2, ..Budgets::default() };
+    let plan = plan_over(&index, &["x.toy", "y.toy", "z.toy"], &skipping(), &budgets);
+    assert_eq!(
+        asked_lines(&plan),
+        vec![("x.toy".to_string(), 1), ("y.toy".to_string(), 1)],
+        "y.toy is whole once its skipped sites are gone, z.toy is cut"
+    );
+    assert!(plan.truncated);
+    assert_eq!(plan.skipped_names, 5, "z.toy was not admitted");
+    assert!(plan.skipped_only.is_empty());
+}
+
+/// **GM-778, item 11, `skipped_only`.** A file all of whose sites were
+/// skipped is listed, and a file with one question left is not.
+///
+/// Control: in `questions`, drop the `for_file.is_empty()` condition (the
+/// mixed file is listed).
+#[test]
+fn only_a_file_with_nothing_left_to_ask_is_skipped_only() {
+    use OpenSiteKind::ReceiverCall;
+    let mut index = SdkIndex::new();
+    declares(&mut index, "d.toy", "known");
+    receivers_in(&mut index, "all.toy", &[("ghost", ReceiverCall, None)]);
+    receivers_in(&mut index, "mixed.toy", &[("ghost", ReceiverCall, None), ("known", ReceiverCall, None)]);
+    receivers_in(&mut index, "none.toy", &[("known", ReceiverCall, None)]);
+    let plan = plan_over(&index, &["all.toy", "mixed.toy", "none.toy"], &skipping(), &Budgets::default());
+    assert_eq!(plan.skipped_only, BTreeSet::from([RelPath::new("all.toy")]));
+    assert_eq!(plan.skipped_names, 2);
+    assert_eq!(asked_lines(&plan).len(), 2);
+}

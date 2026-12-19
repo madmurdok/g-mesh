@@ -1,6 +1,6 @@
 //! Which questions a pass asks.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use g_mesh_wire::{EdgeKind, NodeKind, Position, TargetKey, TargetScope, WireDeclaration, WireNode};
 use serde_json::Value;
@@ -104,6 +104,19 @@ pub(super) struct Questions {
     /// and a pass that stays permanently "incomplete" for a reason no retry
     /// can change would keep a language owed a pass forever.
     pub(super) unanswerable: usize,
+    /// Receiver sites not asked because no node in the index has their name
+    /// (see [`SemanticConfig::skip_undeclared_receiver_names`]). Not part of
+    /// `unanswerable`: such a site has no structural edge and nothing to
+    /// retract. Counted only for admitted files, like `unanswerable`.
+    pub(super) skipped_names: usize,
+    /// Admitted files with at least one site skipped for its name and no
+    /// question asked. Nothing is left to ask about them, so the pass treats
+    /// them as finished and an earlier pass's edges for them are retracted.
+    pub(super) skipped_only: BTreeSet<RelPath>,
+    /// The skipped untyped receiver calls of admitted files, by caller id and
+    /// name: each counts as answered for `untypedCalls`, as an answer outside
+    /// the index would.
+    pub(super) skipped_untyped: HashMap<(String, String), usize>,
     /// Whether [`Budgets::max_sites`] cut the list short - which, per that
     /// field's doc, now means the project is past a ceiling no measured
     /// corpus comes near rather than merely large.
@@ -145,13 +158,22 @@ pub(super) fn questions(
 ) -> Questions {
     let mut asking: Vec<Question> = Vec::new();
     let mut unanswerable = 0usize;
+    let mut skipped_names = 0usize;
+    let mut skipped_only: BTreeSet<RelPath> = BTreeSet::new();
+    let mut skipped_untyped: HashMap<(String, String), usize> = HashMap::new();
     let mut truncated = false;
     // Built on the first `OverloadCall` site, once per pass.
     let mut overloaded: Option<Overloaded> = None;
+    // Built on the first receiver site, once per pass, from the whole index
+    // rather than `scope`: an unchanged file's `x.foo()` is asked once any
+    // file declares `foo`.
+    let mut declared: Option<HashSet<&str>> = None;
     for path in scope {
         let Some(entry) = index.entry(path) else { continue };
         let mut for_file = Vec::new();
         let mut skipped = 0usize;
+        let mut skipped_for_file = 0usize;
+        let mut untyped_for_file: Vec<(String, String)> = Vec::new();
         let mut kept_overloads: HashSet<(String, u32, u32)> = HashSet::new();
         for site in &entry.graph.open_sites {
             let ask = match site.kind {
@@ -187,6 +209,18 @@ pub(super) fn questions(
                         continue;
                     }
                     Ask::Definition(site.clone())
+                }
+                OpenSiteKind::ReceiverCall | OpenSiteKind::ReceiverField
+                    if config.skip_undeclared_receiver_names
+                        && !declared
+                            .get_or_insert_with(|| declared_names(index))
+                            .contains(site.name.as_str()) =>
+                {
+                    skipped_for_file += 1;
+                    if site.kind == OpenSiteKind::ReceiverCall && site.replaces.is_none() {
+                        untyped_for_file.push((site.from_id.clone(), site.name.clone()));
+                    }
+                    continue;
                 }
                 OpenSiteKind::ReceiverCall | OpenSiteKind::ReceiverField | OpenSiteKind::Reference => {
                     Ask::Definition(site.clone())
@@ -230,9 +264,21 @@ pub(super) fn questions(
             break;
         }
         unanswerable += skipped;
+        skipped_names += skipped_for_file;
+        if skipped_for_file > 0 && for_file.is_empty() {
+            skipped_only.insert(path.clone());
+        }
+        for key in untyped_for_file {
+            *skipped_untyped.entry(key).or_default() += 1;
+        }
         asking.append(&mut for_file);
     }
-    Questions { asking, unanswerable, truncated }
+    Questions { asking, unanswerable, skipped_names, skipped_only, skipped_untyped, truncated }
+}
+
+/// The name of every node of every file in `index`, of any kind.
+fn declared_names(index: &SdkIndex) -> HashSet<&str> {
+    index.files().flat_map(|(_, entry)| entry.graph.nodes.iter().map(|node| node.name.as_str())).collect()
 }
 
 /// Where a site is, as [`questions`] matches an overload call with a hop

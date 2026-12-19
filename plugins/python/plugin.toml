@@ -154,6 +154,18 @@ readiness = "on-demand"
 # docs/adr/0024-semantic-tier-refines-by-binding-a-declaration.md.
 overload_disambiguation = "hover"
 
+# A receiver site (`x.name()`, `x.name`) whose `name` no node in the index has
+# is not asked: pyright's answer to it cannot be a project declaration, and
+# most such sites are builtin methods (`append`, `join`, `format`) whose stub
+# lookup dominates the pass. Names of every node kind count, but an attribute
+# assignment is not a node: a callable stored in one (`self.on_done = cb`) is
+# asked only when some node in the index has that name, and otherwise skipped
+# along with whatever edge pyright's answer would have recorded. A method that
+# exists only at runtime under a name nothing declares is skipped too; pyright
+# cannot answer it either. Measured in docs/results/GM-767-python-pass-breakdown.md
+# and docs/design/GM-767-python-pass-speedup.md.
+skip_undeclared_receiver_names = true
+
 # EMPTY ON PURPOSE, and it is the one key here that would silently break the
 # whole tier if it were filled in with the obvious value. The Rust plugin sets
 # `implementation_kinds = ["trait"]` and the bridge asks

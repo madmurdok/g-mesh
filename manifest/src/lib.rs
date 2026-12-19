@@ -164,4 +164,8 @@ pub struct SemanticSection {
     pub readiness: Option<String>,
     /// `"none"` or `"hover"`, checked by the bridge.
     pub overload_disambiguation: Option<String>,
+    /// Whether the bridge skips a receiver call or field site whose name no
+    /// node in the index has.
+    #[serde(default)]
+    pub skip_undeclared_receiver_names: bool,
 }
