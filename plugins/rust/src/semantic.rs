@@ -2558,4 +2558,133 @@ mod tests {
         let error = format!("{error:#}");
         assert!(error.contains("semantic tier refused") && error.contains("no layer works here"), "{error}");
     }
+
+    /// The server's lockfile path is `Cargo.lock` inside the same directory
+    /// as its `TMPDIR`, whatever the OS, so every resolving `cargo` writes
+    /// its lockfile there and never under the project root.
+    ///
+    /// Control: drop the `CARGO_RESOLVER_LOCKFILE_PATH` entry in `temp_env`.
+    #[test]
+    fn the_server_env_puts_the_lockfile_in_the_private_temp_dir() {
+        let temp = Path::new("gm780-temp-env");
+        let env = temp_env(temp);
+        let tmpdir = env.get("TMPDIR").map(Path::new).unwrap_or_else(|| panic!("no TMPDIR: {env:?}"));
+        let lockfile = env
+            .get("CARGO_RESOLVER_LOCKFILE_PATH")
+            .map(Path::new)
+            .unwrap_or_else(|| panic!("no CARGO_RESOLVER_LOCKFILE_PATH: {env:?}"));
+        assert_eq!(tmpdir, temp, "{env:?}");
+        assert_eq!(lockfile, temp.join("Cargo.lock"), "{env:?}");
+        assert_eq!(lockfile.parent(), Some(tmpdir), "{env:?}");
+    }
+
+    /// `server_setup` applies `temp_env` for the dir it made, and `engine_with`
+    /// hands that dir's guard to the bridge: both are source-level checks, as
+    /// the wiring has no other cross-OS observer.
+    ///
+    /// Control: drop the `config.env.extend(temp_env(..))` line in `server_setup`.
+    #[test]
+    fn the_engine_starts_the_server_with_the_private_temp_env() {
+        let source = include_str!("semantic.rs");
+        let engine = &source[source.find("\nfn server_setup(").expect("this file defines `server_setup`")..];
+        let body = &engine[..engine.find("\n}\n").expect("`server_setup` ends")];
+        assert!(body.contains("config.env.extend(temp_env(&temp.0));"), "{body}");
+        let from = source.find("\npub fn engine_with(").expect("this file defines `engine_with`");
+        let engine_with = &source[from..from + source[from..].find("\n}\n").expect("`engine_with` ends")];
+        assert!(
+            engine_with.contains("CheckedBridge::new(root, bridge(root, config), temp)"),
+            "{engine_with}"
+        );
+    }
+
+    /// With no sandbox to stop the write, a private temp dir that cannot be
+    /// made refuses the start, with the reason in the error. A source-level
+    /// check: this needs `SandboxOutcome::NoBackend` with a failing temp dir,
+    /// which only Windows (no backend) produces and no seam fakes.
+    ///
+    /// Control: drop the `NoBackend` bail in `server_setup`.
+    #[test]
+    fn a_temp_dir_failure_without_a_sandbox_refuses_with_its_reason() {
+        let source = include_str!("semantic.rs");
+        let setup = &source[source.find("\nfn server_setup(").expect("this file defines `server_setup`")..];
+        let setup = &setup[..setup.find("\n}\n").expect("`server_setup` ends")];
+        let guard = setup
+            .find("if matches!(outcome, SandboxOutcome::NoBackend)")
+            .expect("no refusal when the outcome is `NoBackend`");
+        let bail = &setup[guard..];
+        let bail = &bail[..bail.find("log_line!").expect("the degrade path follows the refusal")];
+        assert!(
+            bail.contains("anyhow::bail!")
+                && bail.contains("{err:#}")
+                && bail.contains("semantic tier refused"),
+            "the refusal does not carry the temp dir's error: {bail}"
+        );
+        let error_at = setup.find("if let Some(err) = temp_error").expect("the temp error is handled");
+        assert!(
+            error_at < guard && setup.find("admit(outcome").unwrap() > guard,
+            "refusal order changed: {setup}"
+        );
+    }
+
+    /// A private temp dir is a fresh, existing, empty directory on every OS,
+    /// a different one per call, under the shared temp dir.
+    ///
+    /// Control: return `Err` from `private_temp_dir` off macOS/Linux (fails
+    /// on Windows CI), or reuse one name per process (fails everywhere).
+    #[test]
+    fn a_private_temp_dir_is_fresh_and_distinct_on_every_call() {
+        let first = PrivateTemp(private_temp_dir().expect("a temp dir could not be made"));
+        let second = PrivateTemp(private_temp_dir().expect("a second temp dir could not be made"));
+        assert_ne!(first.0, second.0);
+        for dir in [&first.0, &second.0] {
+            assert!(dir.is_dir(), "{}", dir.display());
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{} is not empty", dir.display());
+            let name = dir.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with(&format!("g-mesh-rust-{}-", std::process::id())), "{name}");
+            assert!(dir.is_absolute(), "{}", dir.display());
+        }
+    }
+
+    /// Dropping the guard removes the dir with whatever is in it, such as a
+    /// lockfile the server resolved there; a dir already gone is fine; `keep`
+    /// leaves it.
+    ///
+    /// Control: make `PrivateTemp::drop` a no-op.
+    #[test]
+    fn the_private_temp_dir_is_removed_with_its_lockfile_when_dropped() {
+        let temp = PrivateTemp(private_temp_dir().unwrap());
+        let dir = temp.0.clone();
+        std::fs::write(dir.join("Cargo.lock"), "version = 3\n").unwrap();
+        std::fs::create_dir(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/file"), "x").unwrap();
+        drop(temp);
+        assert!(!dir.exists(), "{} survived the drop", dir.display());
+
+        let gone = PrivateTemp(dir.clone());
+        drop(gone);
+
+        let kept = PrivateTemp(private_temp_dir().unwrap());
+        let kept_dir = kept.0.clone();
+        kept.keep();
+        assert!(kept_dir.is_dir(), "`keep` removed {}", kept_dir.display());
+        std::fs::remove_dir_all(&kept_dir).unwrap();
+    }
+
+    /// Dropping the engine removes its private temp dir, whatever the server
+    /// resolved into it.
+    ///
+    /// Control: pass `None` for the guard in `engine_with`'s `CheckedBridge::new`,
+    /// or make `PrivateTemp::drop` a no-op.
+    #[test]
+    fn dropping_the_engine_removes_its_private_temp_dir() {
+        let temp = PrivateTemp(private_temp_dir().unwrap());
+        let dir = temp.0.clone();
+        std::fs::write(dir.join("Cargo.lock"), "version = 3\n").unwrap();
+        let root = std::env::temp_dir();
+        let config = SemanticConfig::new(Path::new("gm780-no-such-server"));
+        let engine = CheckedBridge::new(&root, bridge(&root, config), Some(temp));
+        assert!(dir.is_dir());
+        drop(engine);
+        assert!(!dir.exists(), "{} survived the engine's drop", dir.display());
+    }
 }
