@@ -831,9 +831,14 @@ impl SemanticEngine for LspBridge {
                 self.emitted.insert(file.clone(), Vec::new());
             }
             let (mut diff, _) = answers.finish();
-            // No question means no untyped receiver call in these files, so
-            // this only forgets what an earlier pass trimmed in them.
-            diff.upsert_nodes.extend(trim_untyped_calls(index, &covered, &HashMap::new(), &mut self.trimmed));
+            // The only untyped receiver calls left in these files are the ones
+            // skipped for their name, which count as answered.
+            diff.upsert_nodes.extend(trim_untyped_calls(
+                index,
+                &covered,
+                &plan.skipped_untyped,
+                &mut self.trimmed,
+            ));
             // Nothing left to ask is nothing unfinished.
             return Ok(SemanticAnswer::complete(diff).with_unfinished(BTreeSet::new()));
         }
@@ -891,7 +896,7 @@ impl SemanticEngine for LspBridge {
         self.opened = opened;
         self.unforwarded = unforwarded;
 
-        let (mut answers, covered, failure) = match outcome {
+        let (mut answers, mut covered, failure) = match outcome {
             Ok(outcome) => outcome,
             // No server, or one that never became ready: no answers, and -
             // crucially - nothing recorded as "no target", which is what the
@@ -901,25 +906,36 @@ impl SemanticEngine for LspBridge {
                     .or_else(|| self.start_failure.clone())
                     .unwrap_or_else(|| "the language server is not running".to_string());
                 // Not one file was finished: every one asked about is
-                // unfinished. A file in scope with no question has nothing to
-                // finish, and the ceiling did not cut any (`plan.truncated`
-                // aside, which this answer is incomplete for anyway).
+                // unfinished, and so is every file whose sites were all
+                // skipped, since nothing of it was retracted. A file in scope
+                // with no site at all has nothing to finish, and the ceiling
+                // did not cut any (`plan.truncated` aside, which this answer
+                // is incomplete for anyway).
+                let mut unfinished = asked_about;
+                unfinished.extend(plan.skipped_only.iter().cloned());
                 return Ok(SemanticAnswer::incomplete_because(FileChangeDiff::default(), reason)
-                    .with_unfinished(asked_about));
+                    .with_unfinished(unfinished));
             }
         };
 
         // The files this pass asked about and finished. A file reached only by
         // an implementation sweep's second hop is covered without its own
-        // sites having been asked, so it is not one of them.
-        let finished: BTreeSet<RelPath> = covered.intersection(&asked_about).cloned().collect();
+        // sites having been asked, so it is not one of them. A file whose
+        // sites were all skipped for their name had nothing to ask, so it is
+        // finished and covered.
+        let mut finished: BTreeSet<RelPath> = covered.intersection(&asked_about).cloned().collect();
+        finished.extend(plan.skipped_only.iter().cloned());
+        covered.extend(plan.skipped_only.iter().cloned());
         // Restores structural edges and drops the semantic edges they cover,
         // before `by_file` is read: a dropped edge an earlier pass emitted is
         // then retracted below.
         answers.settle(index, &finished);
         let produced = answers.by_file.clone();
         retract_stale(&mut answers, &self.emitted, &covered, &produced);
-        let untyped_answered = std::mem::take(&mut answers.untyped_answered);
+        let mut untyped_answered = std::mem::take(&mut answers.untyped_answered);
+        for (key, count) in &plan.skipped_untyped {
+            *untyped_answered.entry(key.clone()).or_default() += count;
+        }
         let (mut diff, emitted) = answers.finish();
         // Callers whose untyped receiver calls were all answered (GM-486), in
         // the files this pass finished.
@@ -973,7 +989,12 @@ impl SemanticEngine for LspBridge {
         // ceiling is not why it had none.
         let mut unfinished: BTreeSet<RelPath> = asked_about.difference(&finished).cloned().collect();
         if plan.truncated {
-            unfinished.extend(scope.iter().filter(|file| !asked_about.contains(*file)).cloned());
+            unfinished.extend(
+                scope
+                    .iter()
+                    .filter(|file| !asked_about.contains(*file) && !plan.skipped_only.contains(*file))
+                    .cloned(),
+            );
         }
         Ok(SemanticAnswer {
             diff,
