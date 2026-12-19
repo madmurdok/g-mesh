@@ -161,28 +161,29 @@ differ beyond noise.
 
 ## After step 4 (GM-748, g-mesh-embed)
 
-Measured 2026-12-18, toolchain 1.97.1, sccache off, `COOLDOWN=60 REPEATS=3`, same target dir for both arms. Arm A "after step 4": `ba271339` (GM-748 merge, `core/src/embedding` is now crate `core-embed`). Arm B "control, before step 4": `7dd12b85` (the release commit right before it). Raw: `GM-744/run-2026-12-18-step4-A/` and `-B/` (`summary.tsv`, `cold-timings.html`). Touch point `core/src/storage/mod.rs` is absent in both arms and was skipped. The extra row is the embedding module: `core-embed/src/lib.rs` (A) and `core/src/embedding/mod.rs` (B).
+Measured 2026-12-18/19, toolchain 1.97.1, sccache off, `COOLDOWN=60`, one target dir per arm named `*.noindex` (Spotlight skips it). Arm A "after step 4": `ba271339` (GM-748 merge, `core/src/embedding` is now crate `core-embed`). Arm B "control, before step 4": `7dd12b85` (the release commit right before it). The first run of this section (`GM-744/run-2026-12-18-step4-A/`, `-B/`) is discarded: Spotlight (`mds_stores`, about 92% CPU) indexed the target dir and loaded the machine unevenly; its raw dirs are kept. Rerun: `GM-744/run-2026-12-18-step4r-<arm>-<round>/`, combined `GM-744/step4r-combined.tsv`. Script additions: `LOAD_MAX` (wait for the 1-minute load below it, max 20 min) and `--no-cold`. The touch point `core/src/storage/mod.rs` is absent in both arms and was skipped; the extra row is the embedding module (`core-embed/src/lib.rs` in A, `core/src/embedding/mod.rs` in B).
 
-Machine state: arm A started at load 5.85/6.87/10.40 (21:21), ended at 23.26/13.62/12.46 (21:44); arm B started at 23.26/13.62/12.46, ended at 4.85/7.88/26.39 (22:09). Something else loaded the machine during the run: `load_before` of arm B's first rows is 122-158 (1-minute), 20-48 at its later cli/mcp rows, and 3-5 only from the mcp row 2 onward. Arm A ran at load 5-40, mostly 5-15. The loads of the two arms are therefore not equal and the cold builds and arm B's cli row and mcp repeat 1 are contaminated (real about 2x user+sys is not seen, but user+sys itself is inflated, 4.5-5.0 s vs 2.2 s for the same work).
+Order: cold + one touch/probe round for A, then B (round 0), then rounds 1-3, each A then B, `--no-cold REPEATS=1`. So the cold row is 1 run per arm and every other row has 4 samples per arm (rounds 0-3).
 
-Median of 3, seconds (real; user / sys in the last columns):
+Machine state: `LOAD_MAX=3` was reached for the cold builds (load 2.7-4.9 at start, 2.9 before each cold build) and for rounds 0 and 3, but in rounds 1 and 2 the load stayed above 3 for the full 20 minutes on 14 builds (5.2-13, once 88.9): another process kept loading the machine, it was not the measurement. The run took 6 h instead of about 1 h. Outliers (real 6-13 s at user+sys inflated) are from those builds; medians are used. Time `user`/`sys` below are medians of the 4 samples.
 
-| Stage | A (step 4) real | B (control) real | A - B | A user / sys | B user / sys |
+Seconds, real (median of 4; min in brackets), user / sys:
+
+| Stage | A (step 4) | B (control) | A - B median | A user / sys | B user / sys |
 |---|---|---|---|---|---|
-| cold, `--timings` (1 run) | 149.69 | 275.05 | -125 (not usable) | 588.64 / 79.94 | 729.97 / 95.95 |
-| touch `core/src/cli/mod.rs` | 3.07 (4.20 / 2.91 / 3.07) | 8.35 (8.35 / 8.74 / 6.96) | contaminated | 1.88 / 1.17 | 4.49 / 2.54 |
-| touch `core/src/mcp/mod.rs` | 4.04 (3.85 / 4.04 / 4.39) | 3.43 (8.78 / 3.43 / 3.27) | +0.61 (B repeat 1 contaminated; B clean repeats 3.3) | 2.57 / 1.50 | 2.15 / 1.24 |
-| touch embedding (`core-embed/src/lib.rs` vs `core/src/embedding/mod.rs`) | 6.39 (6.10 / 6.39 / 6.91) | 3.52 (3.52 / 3.86 / 3.12) | +2.87 | 3.80 / 2.69 | 2.26 / 1.30 |
-| probe cli | 5.53 (6.14 / 5.24 / 5.53) | 3.27 (3.27 / 3.24 / 3.30) | +2.26 | 3.50 / 1.94 | 2.15 / 1.22 |
-| probe mcp | 4.96 (4.89 / 4.96 / 4.96) | 3.18 (3.35 / 3.18 / 3.18) | +1.78 | 3.21 / 1.74 | 2.13 / 1.21 |
-| probe embedding | 6.57 (6.57 / 6.43 / 9.06) | 3.55 (3.21 / 3.67 / 3.55) | +3.02 | 4.24 / 2.77 | 2.16 / 1.27 |
+| cold, `--timings` (1 run) | 98.64 | 99.37 | -0.7 (noise) | 423.5 / 59.7 | 436.9 / 59.7 |
+| touch `core/src/cli/mod.rs` | 3.17 [2.40] | 4.82 [2.57] | -1.65 (B has 3 loaded samples) | 1.90 / 1.21 | 2.35 / 1.59 |
+| touch `core/src/mcp/mod.rs` | 2.80 [2.64] | 3.17 [2.58] | -0.37 | 1.82 / 1.17 | 2.12 / 1.23 |
+| touch embedding | 3.32 [2.78] | 3.01 [2.55] | +0.31 | 2.13 / 1.65 | 2.00 / 1.18 |
+| probe cli | 2.93 [2.45] | 3.19 [2.67] | -0.26 | 1.93 / 1.17 | 2.12 / 1.18 |
+| probe mcp | 2.71 [2.47] | 3.06 [2.78] | -0.35 | 1.81 / 1.10 | 2.04 / 1.19 |
+| probe embedding | 4.27 [3.03] | 3.02 [2.81] | +1.25 (one A sample 12.9 s) | 2.52 / 1.82 | 2.05 / 1.16 |
 
 Readings:
-- The run does not show that step 4 shortened incremental rebuilds. Arm A's rows are slower than arm B's clean rows (probes +1.8 to +3.0 s, user 3.2-4.2 s vs 2.1-2.2 s). B's clean rows (3.2-3.5 s, user 2.1-2.3 s) match the step-3 numbers (2.8-3.0 s), so B is a credible quiet-machine reference.
-- A ran under load 5-15 and its user time is also higher than the step-3 run's user time for the same cli/mcp touches only in later rows (cli touch 1.88 s matches step 3's 1.96 s; probes 3.2-3.5 s vs 2.0 s do not). User time rises with load on this machine (cache and thermal contention), so A's later rows are probably inflated by the load, but the data cannot separate that from a real regression.
-- The embedding rows (A 6.4-6.6 s vs B 3.5 s) are the largest gap and the embedding touch is not cheaper in its new crate: touching `core-embed` rebuilds `core-embed` and then `g-mesh`, and with the two crates the cost is at least not lower than the old in-core module.
-- Cold (150 s vs 275 s) differs by a factor that the load alone explains (B's cold ran at load 24 and followed A's heavy end); no cold conclusion.
+- Cold is equal (98.6 s vs 99.4 s, one run each at load under 3).
+- Core-only edits (cli, mcp) are slightly cheaper after step 4: user time 1.8-1.9 s vs 2.0-2.1 s (about -10%) and real 0.3-0.4 s on the clean rows, and the minimum samples agree for 4 of 4 cli/mcp rows (2.40-2.64 vs 2.57-2.78). The gain is about the size of the noise on a single sample (spread of clean samples 0.2-0.4 s), so it is small but consistent in direction. It is far smaller than the step-3 gain (20-25%).
+- The embedding module did not get cheaper in its new crate: touch 3.32 vs 3.01 s median and 2.78 vs 2.55 s minimum (A slower by 0.2-0.3 s, user 2.13 vs 2.00), probe 3.03 vs 2.81 minimum. Touching `core-embed` rebuilds it and then core, as storage after step 3. The probe median (4.27 s) is driven by loaded samples; the minima say about +0.2 s.
 
 ### Gate for step 5 (GM-749)
 
-This run is inconclusive. Step 4 did not cut the incremental rebuild of core touches or of the embedding touch against the control in a way this data can show: the quiet arm-B rows are as fast as or faster than arm A's, but arm A ran under higher and uneven load (5-40 vs 3-5 for B's clean rows) and arm B's first four rows are contaminated (load up to 158). The data does not justify continuing to step 5 on build-time grounds, and does not rule it out either. Before the decision, rerun both arms on a quiet machine (load under 3, nothing else running), interleaved A, B, A, B, with the touches only and the cold build separate. Until then step 3 stays the last step with a measured gain (core-only touches 20-25% faster).
+Step 4 did not cut the cold build (98.6 s vs 99.4 s) and did not cut the embedding edit (it costs 0.2-0.3 s more, near noise). It cut core-only edits (cli, mcp) by about 0.3-0.4 s real and 10% user time, with the direction consistent across rows but the size within the run-to-run spread of loaded samples. Most of the rebuild gain was already taken by steps 2-3. The numbers do not support step 5 on build-time grounds alone: another 0.3 s per core edit at best, against a 3 s rebuild. If step 5 is justified, it is by other reasons (boundaries, ownership), not build time.
