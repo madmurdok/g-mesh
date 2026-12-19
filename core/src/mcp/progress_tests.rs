@@ -49,10 +49,8 @@ impl Transport<RoleServer> for Wire {
             self.attempts.lock().unwrap().push(Attempt { at: self.t0.elapsed(), progress });
         }
         let mut gate = self.gate.clone();
-        let fail = self
-            .failures
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
-            .is_ok();
+        let fail =
+            self.failures.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
         async move {
             let _ = gate.wait_for(|open| *open).await;
             if fail {
