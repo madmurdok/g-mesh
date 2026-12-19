@@ -463,11 +463,7 @@ fn decode(blob: &[u8]) -> Option<Vec<f32>> {
     if blob.len() != EMBEDDING_DIM * 4 {
         return None;
     }
-    Some(
-        blob.chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-            .collect(),
-    )
+    Some(blob.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect())
 }
 
 fn size_and_mtime(path: &Path) -> Result<(i64, i64)> {

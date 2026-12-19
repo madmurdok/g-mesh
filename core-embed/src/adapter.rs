@@ -33,7 +33,7 @@ impl QueryAdapter {
         if !actual.eq_ignore_ascii_case(expected_sha256) {
             bail!("adapter {} has sha256 {actual}, expected {expected_sha256}", path.display());
         }
-        let w = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let w = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         Ok(Self { dim, w })
     }
 
@@ -139,8 +139,10 @@ mod tests {
         let read = |name: &str| -> Vec<f32> {
             std::fs::read(fixture.join(name))
                 .unwrap()
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
                 .collect()
         };
         let sha = std::fs::read_to_string(fixture.join("W.f32.sha256")).unwrap();
@@ -150,7 +152,7 @@ mod tests {
         let queries = read("q.f32");
         let expected = read("expected.f32");
         assert_eq!(queries.len(), 9);
-        for (q, want) in queries.chunks_exact(3).zip(expected.chunks_exact(3)) {
+        for (q, want) in queries.as_chunks::<3>().0.iter().zip(expected.as_chunks::<3>().0) {
             let got = adapter.apply(q);
             for (g, w) in got.iter().zip(want) {
                 assert!((g - w).abs() <= 1e-6, "q {q:?}: rust {got:?}, python {want:?}");
