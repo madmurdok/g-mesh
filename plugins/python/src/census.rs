@@ -67,11 +67,12 @@ pub(crate) struct Data {
     pub files_with_internal_glob: u64,
     /// Open sites the extractor really emitted, summed over the corpus.
     pub open_sites: u64,
-    /// Exactly what `lsp::bridge::questions` would put in `asking`: every open
-    /// site except `Implementation`, plus one question per node whose
-    /// `nativeKind` is in `implementation_kinds` - which `plugin.toml` sets to
-    /// `[]` for this plugin (GM-299 finding 3), so the two are equal here.
-    /// This is the number `max_sites` caps.
+    /// What `lsp::bridge::questions` would put in `asking` before its
+    /// declared-name filter: every open site except `Implementation`, plus one
+    /// question per node whose `nativeKind` is in `implementation_kinds`, which
+    /// `plugin.toml` sets to `[]` for this plugin. An upper bound: with
+    /// `skip_undeclared_receiver_names` on, a receiver site whose name no node
+    /// has is not asked and does not count toward `max_sites`.
     pub questions: u64,
     /// Whether the file currently being extracted has an internal glob. Set
     /// by the declaration pass, read when a `BareUnknown` is recorded.
