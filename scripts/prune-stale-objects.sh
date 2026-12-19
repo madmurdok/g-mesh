@@ -16,10 +16,15 @@
 # kept, exactly, and everything else is a leftover. See
 # docs/results/gm-538-deps-growth.md.
 #
-# Honours CARGO_TARGET_DIR. Holds cargo's lock on <target>/debug/.cargo-lock
-# while it works: a target a cargo build is using is left untouched (objects of
-# a compile that has not linked yet look unreferenced), and a build started
-# meanwhile waits. On other operating systems it does nothing.
+# Honours CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR (a separate build dir,
+# where deps/ and build/ then live; its only template resolved is
+# `{workspace-root}`). Holds cargo's locks while it works:
+# <target>/debug/.cargo-lock, plus <build-dir>/debug/.cargo-build-lock when the
+# build dir is separate. A target a cargo build is using is left untouched
+# (objects of a compile that has not linked yet look unreferenced), and a build
+# started meanwhile waits. A universal (fat) file in a unit's out dir is skipped
+# with a warning and that unit's objects are all kept. On other operating
+# systems it does nothing.
 set -euo pipefail
 
 dry_run=0
@@ -39,12 +44,20 @@ fi
 
 cd "$(dirname "$0")/.."
 target="${CARGO_TARGET_DIR:-target}"
-if [ ! -d "$target/debug/deps" ] && [ ! -d "$target/debug/build" ]; then
-	echo "prune-stale-objects: no $target/debug/deps or $target/debug/build, nothing to do"
+build_dir="${CARGO_BUILD_BUILD_DIR:-$target}"
+build_dir="${build_dir//\{workspace-root\}/$PWD}"
+case "$build_dir" in
+*"{"*)
+	echo "prune-stale-objects: cannot resolve CARGO_BUILD_BUILD_DIR=$build_dir, nothing deleted"
+	exit 0
+	;;
+esac
+if [ ! -d "$build_dir/debug/deps" ] && [ ! -d "$build_dir/debug/build" ]; then
+	echo "prune-stale-objects: no $build_dir/debug/deps or $build_dir/debug/build, nothing to do"
 	exit 0
 fi
 
-exec python3 - "$target/debug" "$dry_run" <<'PY'
+exec python3 - "$target/debug" "$build_dir/debug" "$dry_run" <<'PY'
 import fcntl
 import mmap
 import os
@@ -52,9 +65,10 @@ import re
 import struct
 import sys
 
-debug, dry_run = sys.argv[1], sys.argv[2] == "1"
-deps = os.path.join(debug, "deps")
-build = os.path.join(debug, "build")
+debug, build_debug, dry_run = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+split = os.path.realpath(debug) != os.path.realpath(build_debug)
+deps = os.path.join(build_debug, "deps")
+build = os.path.join(build_debug, "build")
 MH_MAGIC_64 = b"\xcf\xfa\xed\xfe"
 FAT_MAGICS = (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
 LC_SYMTAB = 0x2
@@ -62,13 +76,17 @@ N_OSO = 0x66
 SKIP_EXT = (".o", ".d", ".rlib", ".rmeta")
 UNIT = re.compile(r"[0-9a-f]{16}")
 
-# Held until the process exits.
-lock = os.open(os.path.join(debug, ".cargo-lock"), os.O_RDWR | os.O_CREAT, 0o644)
-try:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    print(f"prune-stale-objects: a cargo build is using {debug} (.cargo-lock is held), nothing deleted")
-    sys.exit(0)
+# cargo holds .cargo-lock in the artifact dir and .cargo-build-lock in a
+# separate build dir for a whole build. Both are held until the process exits.
+locks = [(debug, ".cargo-lock")] + ([(build_debug, ".cargo-build-lock")] if split else [])
+for d, name in locks:
+    os.makedirs(d, exist_ok=True)
+    fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"prune-stale-objects: a cargo build is using {d} ({name} is held), nothing deleted")
+        sys.exit(0)
 
 
 def unit_out_dirs():
@@ -130,11 +148,15 @@ def oso_paths(path):
 
 outs = unit_out_dirs()
 seen = set()
+seen_dirs = set()
 scanned = 0
 referenced = set()
-for d in [debug, deps, os.path.join(debug, "examples")] + outs:
-    if not os.path.isdir(d):
+protected = set()  # unit out dirs holding a file this script cannot read
+roots = [debug, os.path.join(debug, "examples"), build_debug, deps, os.path.join(build_debug, "examples")]
+for d in roots + outs:
+    if not os.path.isdir(d) or os.path.realpath(d) in seen_dirs:
         continue
+    seen_dirs.add(os.path.realpath(d))
     for entry in os.scandir(d):
         if entry.name.endswith(SKIP_EXT) or not entry.is_file(follow_symlinks=False):
             continue
@@ -145,6 +167,15 @@ for d in [debug, deps, os.path.join(debug, "examples")] + outs:
         with open(entry.path, "rb") as f:
             magic = f.read(4)
         if magic in FAT_MAGICS:
+            # 0xcafebabe is also a Java class file; a build script may write either into its out dir.
+            if d in outs:
+                print(
+                    f"prune-stale-objects: warning: skipped universal or class file {entry.path}; "
+                    f"keeping every object in {d}",
+                    file=sys.stderr,
+                )
+                protected.add(d)
+                continue
             sys.exit(f"prune-stale-objects: universal binary {entry.path} is not supported; nothing deleted")
         if magic != MH_MAGIC_64:
             continue
@@ -160,7 +191,7 @@ for d in [debug, deps, os.path.join(debug, "examples")] + outs:
 def prune(dirs, label):
     """Deletes the unreferenced `.rcgu.o` in `dirs` and prints one summary line."""
     objects = [os.path.join(d, e.name) for d in dirs for e in os.scandir(d) if e.name.endswith(".rcgu.o")]
-    stale = [p for p in objects if object_key(p) not in referenced]
+    stale = [p for p in objects if object_key(p) not in referenced and os.path.dirname(p) not in protected]
     deleted = 0
     if not dry_run:
         for p in stale:
