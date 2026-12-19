@@ -267,7 +267,7 @@ fn read_vectors(path: &Path, count: usize, dimension: usize) -> Result<Vec<Vec<f
     }
     Ok(bytes
         .chunks_exact(dimension * 4)
-        .map(|row| row.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+        .map(|row| row.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
         .collect())
 }
 
@@ -1914,8 +1914,7 @@ fn parity(args: &ParityArgs) -> Result<()> {
         for (id, _) in &production {
             let stored: Vec<u8> =
                 conn.query_row("SELECT embedding FROM vectors WHERE nodeId = ?1", [id], |r| r.get(0))?;
-            let stored: Vec<f32> =
-                stored.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            let stored: Vec<f32> = stored.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
             match vector_of.get(id.as_str()) {
                 Some(v) if f64::from(cosine_similarity(v, &stored)) >= 1.0 - PARITY_TOLERANCE => {}
                 Some(_) => failures
