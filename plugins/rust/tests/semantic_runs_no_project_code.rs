@@ -2181,8 +2181,9 @@ mod sandbox_writes_and_network {
     /// unchanged, nothing else is written under the root, and the edge to a
     /// method of its path dependency resolves.
     ///
-    /// Control: point `CARGO_RESOLVER_LOCKFILE_PATH` at `<root>/Cargo.lock`
-    /// in `temp_env` (the lock is then rewritten or the write refused).
+    /// A guard, not a pin of `temp_env`: when the root has a lock,
+    /// rust-analyzer sets its own `CARGO_RESOLVER_LOCKFILE_PATH` per command
+    /// and that value wins, so no revert of `temp_env` makes this test fail.
     #[test]
     fn a_workspace_with_a_cargo_lock_resolves_from_it_and_leaves_it_unchanged() {
         let test = "sandbox_writes_and_network::a_workspace_with_a_cargo_lock_resolves_from_it_and_leaves_it_unchanged";
