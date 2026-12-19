@@ -4849,3 +4849,168 @@ fn a_path_call_asked_at_its_last_segment_records_the_written_path_as_its_range()
         "a site asked at its own start covers its own text"
     );
 }
+
+// --- GM-778: receiver sites whose name no node has ----------------------------
+
+/// A bridge over `config` that skips receiver sites whose name no indexed
+/// node has.
+fn skipping_bridge(scratch: &Scratch, mut config: SemanticConfig, budgets: Budgets) -> LspBridge {
+    config.skip_undeclared_receiver_names = true;
+    LspBridge::with_budgets("toy", scratch.path(), config, budgets)
+}
+
+/// `relative`, a file declaring one function called `name`.
+fn declaring_toy(scratch: &Scratch, index: &mut SdkIndex, relative: &str, name: &str) {
+    let source = format!("fn {name}\n");
+    scratch.write(relative, &source);
+    let path = RelPath::new(relative);
+    let mut builder = FileGraphBuilder::new("toy", "toy-parser", &path);
+    builder.file_node(range(0, 0, 1, 0));
+    builder.add_node(
+        NodeSpec::new(NodeKind::Function, name, name, range(0, 3, 0, 3 + name.len() as u32))
+            .native_kind("function")
+            .in_container("pkg", None)
+            .public(),
+    );
+    index.insert(path, source, builder.finish());
+}
+
+/// **GM-778, a skipped-only file is finished and its old edge retracted.**
+/// Pass 1 emits `b.toy`'s edge for `add`. By pass 2 no node is called `add`,
+/// so every site of `b.toy` is skipped; `c.toy` has a question to ask, so the
+/// pass does start the server. `b.toy` is retracted and not unfinished.
+///
+/// Control: in `LspBridge::answer`, drop `covered.extend(plan.skipped_only..)`
+/// (the edge is not retracted) or `finished.extend(plan.skipped_only..)`
+/// (`b.toy` is reported unfinished).
+#[test]
+fn a_file_whose_sites_were_all_skipped_is_retracted_and_finished_when_another_file_is_asked() {
+    let scratch = Scratch::new("skip-retract");
+    let (index, _) = fixture(&scratch);
+    let mut answers = answers_the_site(&scratch);
+    answers.as_array_mut().unwrap().push(answered_by_std(&scratch, "src/c.toy", 1));
+    let config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": answers,
+    }));
+    let mut bridge = skipping_bridge(&scratch, config, budgets());
+
+    let first = pass(&mut bridge, &index);
+    assert!(first.complete, "{:?}", first.reason);
+    let edge = semantic_edges(&first).first().map(|edge| edge.id.clone()).expect("pass 1 emits the edge");
+
+    let mut later = SdkIndex::new();
+    declaring_toy(&scratch, &mut later, "src/a.toy", "other");
+    let b = index.entry(&RelPath::new("src/b.toy")).unwrap();
+    later.insert(RelPath::new("src/b.toy"), b.source.clone(), b.graph.clone());
+    untyped_caller(&scratch, &mut later, "src/c.toy", "c_caller", &[("other", 1)]);
+
+    let second = pass_over(&mut bridge, &later, &["src/b.toy", "src/c.toy"]);
+    assert!(second.diff.delete_edge_ids.contains(&edge), "{:#?}", second.diff);
+    let unfinished = second.unfinished.expect("the bridge always names its unfinished files");
+    assert!(!unfinished.contains(&RelPath::new("src/b.toy")), "{unfinished:?}");
+}
+
+/// **GM-778, a skipped-only file when the server fails.** Nothing of it was
+/// retracted, so it is unfinished beside the file that was asked about.
+///
+/// Control: in `LspBridge::answer`'s failure branch, drop
+/// `unfinished.extend(plan.skipped_only..)`.
+#[test]
+fn a_file_whose_sites_were_all_skipped_is_unfinished_when_the_server_never_becomes_ready() {
+    let scratch = Scratch::new("skip-never-ready");
+    let mut index = SdkIndex::new();
+    declaring_toy(&scratch, &mut index, "src/a.toy", "known");
+    untyped_caller(&scratch, &mut index, "src/b.toy", "b_caller", &[("ghost", 1)]);
+    untyped_caller(&scratch, &mut index, "src/c.toy", "c_caller", &[("known", 1)]);
+    let config = scratch.server(json!({
+        "readiness": { "kind": "never", "beginAfterMs": 0 },
+    }));
+    let mut budgets = budgets();
+    budgets.readiness = Duration::from_millis(600);
+    budgets.settle = Duration::from_secs(2);
+    let mut bridge = skipping_bridge(&scratch, config, budgets);
+
+    let answer = pass(&mut bridge, &index);
+    assert!(!answer.complete);
+    assert_eq!(answer.unfinished, Some(files(&["src/b.toy", "src/c.toy"])));
+}
+
+/// **GM-778, the budget.** The ceiling admits `b.toy` (all skipped, so it
+/// costs nothing) and `c.toy`, and stops before `d.toy`. `b.toy` was
+/// admitted and is not unfinished; `d.toy` was not admitted and is, as is
+/// `e.toy`, which would have been skipped-only had the ceiling reached it.
+///
+/// Control: in `LspBridge::answer`, drop `&& !plan.skipped_only.contains(..)`
+/// from the truncated extension (`b.toy` becomes unfinished).
+#[test]
+fn a_skipped_only_file_is_unfinished_only_when_the_ceiling_did_not_admit_it() {
+    let scratch = Scratch::new("skip-ceiling");
+    let mut index = SdkIndex::new();
+    declaring_toy(&scratch, &mut index, "src/a.toy", "known");
+    untyped_caller(&scratch, &mut index, "src/b.toy", "b_caller", &[("ghost", 1)]);
+    untyped_caller(&scratch, &mut index, "src/c.toy", "c_caller", &[("known", 1), ("known", 2)]);
+    untyped_caller(&scratch, &mut index, "src/d.toy", "d_caller", &[("known", 1), ("known", 2)]);
+    untyped_caller(&scratch, &mut index, "src/e.toy", "e_caller", &[("ghost", 1)]);
+    let config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": [answered_by_std(&scratch, "src/c.toy", 1), answered_by_std(&scratch, "src/c.toy", 2)],
+    }));
+    let mut budgets = budgets();
+    budgets.max_sites = 2;
+    let mut bridge = skipping_bridge(&scratch, config, budgets);
+
+    let answer = pass(&mut bridge, &index);
+    assert!(!answer.complete, "the ceiling cut the pass short");
+    let unfinished = answer.unfinished.expect("the bridge always names its unfinished files");
+    assert!(!unfinished.contains(&RelPath::new("src/b.toy")), "admitted, skipped-only: {unfinished:?}");
+    assert!(!unfinished.contains(&RelPath::new("src/c.toy")), "asked in full: {unfinished:?}");
+    assert!(unfinished.contains(&RelPath::new("src/d.toy")), "not admitted: {unfinished:?}");
+    assert!(unfinished.contains(&RelPath::new("src/e.toy")), "not admitted: {unfinished:?}");
+}
+
+/// **GM-778, a skipped untyped call counts as answered, with something
+/// asked.** `caller` calls `x.ghost()` (no node has that name, skipped) and
+/// `x.known()` (asked, answered by std). Both leave `untypedCalls`.
+///
+/// Control: in `LspBridge::answer`, drop the loop merging
+/// `plan.skipped_untyped` into `untyped_answered` (`ghost` stays listed).
+#[test]
+fn a_skipped_untyped_call_leaves_untyped_calls_with_the_asked_ones() {
+    let scratch = Scratch::new("skip-untyped-asked");
+    let mut index = SdkIndex::new();
+    declaring_toy(&scratch, &mut index, "src/a.toy", "known");
+    let caller = untyped_caller(&scratch, &mut index, "src/b.toy", "b_caller", &[("ghost", 1), ("known", 2)]);
+    let config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": [answered_by_std(&scratch, "src/b.toy", 2)],
+    }));
+    let mut bridge = skipping_bridge(&scratch, config, budgets());
+
+    let answer = pass(&mut bridge, &index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(re_sent(&answer), BTreeMap::from([(caller, Vec::new())]));
+}
+
+/// **GM-778, the same when nothing at all is asked.** Every site of the
+/// project is skipped, so no server is started and the answer is built by the
+/// empty-plan branch.
+///
+/// Control: in `LspBridge::answer`'s empty-plan branch, pass
+/// `&HashMap::new()` to `trim_untyped_calls` instead of `&plan.skipped_untyped`.
+#[test]
+fn a_skipped_untyped_call_leaves_untyped_calls_when_nothing_is_asked() {
+    let scratch = Scratch::new("skip-untyped-none");
+    let mut index = SdkIndex::new();
+    let caller = untyped_caller(&scratch, &mut index, "src/b.toy", "b_caller", &[("ghost", 1)]);
+    let config = SemanticConfig::new(scratch.path().join("there-is-no-such-server"));
+    let mut bridge = skipping_bridge(&scratch, config, budgets());
+
+    let answer = pass(&mut bridge, &index);
+    assert!(answer.complete, "nothing to ask starts no server: {:?}", answer.reason);
+    assert_eq!(answer.unfinished, Some(files(&[])));
+    assert_eq!(re_sent(&answer), BTreeMap::from([(caller, Vec::new())]));
+}

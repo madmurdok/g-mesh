@@ -581,6 +581,32 @@ mod tests {
         );
     }
 
+    /// **GM-778.** `skip_undeclared_receiver_names` is off when the key is
+    /// absent, on when `true`, and a value that is not a boolean is reported
+    /// rather than read as off.
+    ///
+    /// Control: in `from_manifest_at`, drop the copy of
+    /// `semantic.skip_undeclared_receiver_names` (`true` reads as off).
+    #[test]
+    fn the_skip_undeclared_receiver_names_key_is_read_and_a_wrong_type_is_reported() {
+        let of = |tag: &str, value: &str| {
+            read(
+                tag,
+                Some(&format!(
+                    "[plugin.semantic]\ncommand = \"toy-server\"\nskip_undeclared_receiver_names = {value}\n"
+                )),
+            )
+        };
+        let absent =
+            read("skip-absent", Some("[plugin.semantic]\ncommand = \"toy-server\"\n")).unwrap().unwrap();
+        assert!(!absent.skip_undeclared_receiver_names, "off by default");
+        assert!(of("skip-true", "true").unwrap().unwrap().skip_undeclared_receiver_names);
+        assert!(!of("skip-false", "false").unwrap().unwrap().skip_undeclared_receiver_names);
+        for bad in ["\"true\"", "1", "[true]"] {
+            assert!(of("skip-bad", bad).is_err(), "{bad} is not a boolean");
+        }
+    }
+
     /// `settings` that is not a table of sections is a manifest this reader
     /// cannot act on - reported, never shipped as "the server runs on
     /// defaults".
