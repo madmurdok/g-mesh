@@ -137,6 +137,7 @@ fn container(key: &str) -> TargetScope {
 }
 
 mod block_imports;
+mod crate_alias;
 mod fn_local_impls;
 mod glob_paths;
 mod module_paths;
