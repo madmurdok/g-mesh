@@ -59,6 +59,8 @@ impl ConformanceReport {
 ///    names no empty string ([`untyped_calls_violation`]).
 ///  - a target's `alsoScopes`, when sent, sits on a `resolved_module`
 ///    placeholder with a `File` scope ([`also_scopes_violation`]).
+///  - a target's `scopePath`, when sent, joins back to its `Container` scope
+///    ([`scope_path_violation`]).
 pub fn check_bulk_output(ndjson: &[u8]) -> ConformanceReport {
     let reader = NdjsonReader::new(BufReader::new(Cursor::new(ndjson.to_vec())));
     let mut violations = Vec::new();
@@ -80,6 +82,7 @@ fn node_shape_violations(context: &str, node: &WireNode) -> Vec<Violation> {
         .chain(qualified_path_violation(node))
         .chain(untyped_calls_violation(node))
         .chain(also_scopes_violation(node))
+        .chain(scope_path_violation(node))
         .map(|message| Violation { context: context.to_string(), message })
         .collect()
 }
@@ -115,6 +118,17 @@ pub fn also_scopes_violation(node: &WireNode) -> Option<String> {
             node.id, node.native_kind
         )
     })
+}
+
+/// The `scopePath` rule: a target's scope segments join back to its
+/// `Container` scope, and a `File` scope carries none. Absent is conformant.
+/// Core drops a path that breaks this at ingest and keeps the node.
+pub fn scope_path_violation(node: &WireNode) -> Option<String> {
+    let error = node.target.as_ref()?.check_scope_path().err()?;
+    Some(format!(
+        "node {:?} (qualifiedName {:?}) has an invalid scopePath: {error}",
+        node.id, node.qualified_name
+    ))
 }
 
 /// The `untypedCalls` rule (GM-486): only a `File` or `Function` node - the

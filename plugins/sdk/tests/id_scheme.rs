@@ -100,6 +100,7 @@ fn a_name_keyed_placeholder_keeps_its_recorded_id() {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     };
     let at = RelPath::new("src/a.ts");
     let by_name =

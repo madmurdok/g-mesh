@@ -94,7 +94,11 @@ use rusqlite::{Connection, OptionalExtension};
 /// "17" adds the `placeholder_also_scopes` table. An existing index holds no
 /// extra waiting scopes, so an import waiting at a static fallback would stay
 /// unlinked when that file is created; it is rebuilt.
-pub const CURRENT_SCHEMA_VERSION: &str = "17";
+///
+/// "18" adds `placeholder_targets.scopePath` and the `scope_aliases` table.
+/// An existing index holds neither, so a call through a module re-exported
+/// from another crate would stay unlinked; it is rebuilt.
+pub const CURRENT_SCHEMA_VERSION: &str = "18";
 
 /// The generation of the extractor+linker whose output an index holds.
 ///
@@ -177,7 +181,11 @@ pub const CURRENT_SCHEMA_VERSION: &str = "17";
 /// edges (type and method level) for a trait that reaches the impl's module
 /// only through a glob `use`. An index built before has neither, and nothing
 /// else would ever re-extract its files.
-pub const CURRENT_INDEXER_VERSION: &str = "4";
+///
+/// "5": the symbol linker resolves a container scope that holds no node
+/// through an ancestor's re-export when the placeholder carries a
+/// `scopePath`, so the same tree links more usages.
+pub const CURRENT_INDEXER_VERSION: &str = "5";
 
 /// DDL per the architecture doc's Data Model erDiagram
 /// (docs/architecture/g-mesh-v1.md).
@@ -405,7 +413,10 @@ CREATE TABLE IF NOT EXISTS placeholder_targets (
     fromFile      TEXT NOT NULL,
     -- The segments of a `qualifiedName` key, encoded like `nodes.qualifiedPath`.
     -- NULL for a `name` key and for a plugin that sends no paths.
-    keyPath       TEXT
+    keyPath       TEXT,
+    -- The segments of a `container` scope, encoded like `keyPath`. NULL for a
+    -- `file` scope and for a plugin that sends no paths.
+    scopePath     TEXT
 );
 
 -- The shape every linker lookup needs: "placeholders waiting on (this scope
@@ -435,6 +446,24 @@ CREATE TABLE IF NOT EXISTS placeholder_also_scopes (
     PRIMARY KEY (nodeId, scope)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_also_scopes_scope ON placeholder_also_scopes(scope);
+
+-- A container scope some placeholder waits at that holds no node, with the
+-- containers it resolves to through re-exports for any requester
+-- (`resolved = ''` when it resolves to none). Written by the symbol linker
+-- only; `link_all` rebuilds it. Read by `link_diff`'s alias triggers, which
+-- need each scope's answer from before the diff.
+--
+-- Keyed by scope, not by placeholder node, so no node delete has to clean it:
+-- a row whose scope lost its last placeholder costs one extra re-resolution
+-- per trigger and goes at the next `link_all`.
+CREATE TABLE IF NOT EXISTS scope_aliases (
+    language  TEXT NOT NULL,
+    scope     TEXT NOT NULL,
+    scopePath TEXT NOT NULL,
+    resolved  TEXT NOT NULL,
+    PRIMARY KEY (language, scope, resolved)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_scope_aliases_resolved ON scope_aliases(language, resolved);
 
 -- Every spelling by which a partial path finds a declaration: each suffix of
 -- its `qualifiedPath` that starts at segment 1 or later and keeps at least
@@ -903,7 +932,7 @@ fn wipe(conn: &Connection) -> Result<()> {
         // just the project-wide roll-up).
         "DROP TABLE IF EXISTS declarations; DROP TABLE IF EXISTS edges; DROP TABLE IF EXISTS vectors; \
          DROP TABLE IF EXISTS containers; DROP TABLE IF EXISTS placeholder_targets; \
-         DROP TABLE IF EXISTS placeholder_also_scopes; \
+         DROP TABLE IF EXISTS placeholder_also_scopes; DROP TABLE IF EXISTS scope_aliases; \
          DROP TABLE IF EXISTS qualified_suffixes; DROP TABLE IF EXISTS untyped_calls; \
          DROP TABLE IF EXISTS nodes; DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS indexed_files; \
          DROP TABLE IF EXISTS language_state; DROP TABLE IF EXISTS pending_reindex; \

@@ -206,7 +206,14 @@ mod tests {
     }
 
     fn target(scope: TargetScope, key: TargetKey) -> PlaceholderTarget {
-        PlaceholderTarget { scope, key, from_container: None, key_path: None, also_scopes: Vec::new() }
+        PlaceholderTarget {
+            scope,
+            key,
+            from_container: None,
+            key_path: None,
+            also_scopes: Vec::new(),
+            scope_path: None,
+        }
     }
 
     #[test]

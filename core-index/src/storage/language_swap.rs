@@ -62,7 +62,8 @@ const NODE_COLUMNS: &str = "id, kind, name, qualifiedName, filePath, startLine, 
      signature, visibility, visibilityContainer, docComment, language, nativeKind, hasSyntaxErrors, generated, container, \
      qualifiedPath";
 const DECLARATION_COLUMNS: &str = "nodeId, ordinal, startLine, startCol, endLine, endCol, signature, hasBody";
-const TARGET_COLUMNS: &str = "nodeId, scopeKind, scope, keyKind, key, fromContainer, fromFile, keyPath";
+const TARGET_COLUMNS: &str =
+    "nodeId, scopeKind, scope, keyKind, key, fromContainer, fromFile, keyPath, scopePath";
 const ALSO_SCOPE_COLUMNS: &str = "nodeId, scope";
 const SUFFIX_COLUMNS: &str = "suffix, nodeId";
 const UNTYPED_COLUMNS: &str = "name, nodeId";
@@ -446,8 +447,8 @@ pub struct SwapBookkeeping<'a> {
 /// staging, the vectors of deleted nodes and of nodes whose text changed
 /// removed and `vectors` stored, `language_state` of the language written
 /// (walked now, semantic pass owed), both meta roll-ups reconciled, the
-/// language's `pending_reindex` row removed, its resolution facts replaced by
-/// staging's, for a language with a semantic pass, its semantic-pending
+/// language's `pending_reindex` row removed, its resolution facts and scope
+/// aliases replaced by staging's, for a language with a semantic pass, its semantic-pending
 /// rows written and, for a retry ([`SwapBookkeeping::retried`]), its outcome
 /// recorded `indexed` and its retry count dropped. A failure rolls all of it
 /// back. Returns the ids of the placeholders the plan kept.
@@ -632,6 +633,17 @@ fn swap_attached(
         params![language],
     )
     .with_context(|| format!("failed to swap in {language}'s resolution facts"))?;
+    // Staging was linked whole, so its alias scopes are the language's
+    // complete set; a Rust scope resolves only through Rust rows, so the
+    // other languages' rows stay.
+    tx.execute("DELETE FROM scope_aliases WHERE language = ?1", params![language])
+        .with_context(|| format!("failed to drop {language}'s scope aliases"))?;
+    tx.execute(
+        "INSERT INTO scope_aliases (language, scope, scopePath, resolved)
+         SELECT language, scope, scopePath, resolved FROM staging.scope_aliases WHERE language = ?1",
+        params![language],
+    )
+    .with_context(|| format!("failed to swap in {language}'s scope aliases"))?;
     tx.execute("DELETE FROM resolution_watch_paths WHERE language = ?1", params![language])
         .with_context(|| format!("failed to drop {language}'s watch paths"))?;
     tx.execute(
@@ -1111,6 +1123,7 @@ mod tests {
                 qpath("a", &[("::", "T.f")])
             }),
             also_scopes: Vec::new(),
+            scope_path: None,
         });
         node
     }
@@ -1158,6 +1171,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: also.iter().map(|scope| scope.to_string()).collect(),
+            scope_path: None,
         });
         node
     }

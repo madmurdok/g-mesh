@@ -304,8 +304,8 @@ fn write_diff(tx: &Connection, diff: &Diff) -> Result<()> {
             }
             tx.prepare_cached(
                 "INSERT INTO placeholder_targets
-                    (nodeId, scopeKind, scope, keyKind, key, fromContainer, fromFile, keyPath)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    (nodeId, scopeKind, scope, keyKind, key, fromContainer, fromFile, keyPath, scopePath)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )
             .context("failed to prepare the placeholder target insert")?
             .execute(params![
@@ -322,6 +322,7 @@ fn write_diff(tx: &Connection, diff: &Diff) -> Result<()> {
                 // `placeholder_targets.fromFile`'s own DDL comment.
                 node.file_path,
                 target.key_path.as_ref().map(qualified_path::encode),
+                target.scope_path.as_ref().map(qualified_path::encode),
             ])
             .context("failed to insert a placeholder target")?;
         }
@@ -821,6 +822,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }
     }
 
@@ -1289,6 +1291,7 @@ mod tests {
     fn placeholder_also(also: &[&str]) -> NodeRecord {
         let target = PlaceholderTargetRecord {
             also_scopes: also.iter().map(|scope| scope.to_string()).collect(),
+            scope_path: None,
             ..file_scoped_target("generated/a", "*")
         };
         placeholder("p1", "src/a.ts", target)

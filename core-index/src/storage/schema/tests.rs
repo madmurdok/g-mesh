@@ -50,6 +50,7 @@ fn creates_all_tables_and_indexes() {
             "reextract_owed_files",
             "resolution_facts",
             "resolution_watch_paths",
+            "scope_aliases",
             "seed_origin",
             "semantic_gap_files",
             "semantic_owed_files",
@@ -81,6 +82,7 @@ fn creates_all_tables_and_indexes() {
         "idx_qualified_suffixes_nodeId",
         "idx_untyped_calls_nodeId",
         "idx_resolution_watch_paths_language",
+        "idx_scope_aliases_resolved",
     ] {
         assert!(indexes.contains(&expected.to_string()), "missing index {expected}");
     }
@@ -310,8 +312,9 @@ fn wipes_and_reindexes_on_version_mismatch() {
         conn.query_row("SELECT schema_version FROM meta WHERE id = 1", [], |row| row.get(0)).unwrap();
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
     // Pinned as a literal on purpose, alongside the constant: a schema change
-    // has to update this line by hand. "17" adds `placeholder_also_scopes`.
-    assert_eq!(version, "17");
+    // has to update this line by hand. "18" adds `placeholder_targets.scopePath`
+    // and `scope_aliases`.
+    assert_eq!(version, "18");
 
     let node_count: i64 = conn.query_row("SELECT COUNT(*) FROM nodes", [], |row| row.get(0)).unwrap();
     assert_eq!(node_count, 0, "old data must not survive a version mismatch wipe");

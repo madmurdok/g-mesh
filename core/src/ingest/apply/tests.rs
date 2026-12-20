@@ -293,6 +293,7 @@ fn to_node_record_derives_visibility_container_and_target_from_the_wire_v2_shape
         from_container: Some("github.com/x/app/client".to_string()),
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     });
 
     let record = to_node_record(node, &mut PathWarnings::default());
@@ -328,6 +329,7 @@ fn to_node_record_keeps_also_scopes_only_on_a_file_scoped_target() {
             from_container: None,
             key_path: None,
             also_scopes: vec!["src/env.ts".to_string()],
+            scope_path: None,
         });
 
         let record = to_node_record(node, &mut PathWarnings::default());
@@ -1282,6 +1284,7 @@ fn a_bad_key_path_is_dropped_and_the_target_kept() {
         from_container: None,
         key_path: Some(key_path),
         also_scopes: Vec::new(),
+        scope_path: None,
     };
     let good =
         WireNode { target: Some(target(path_of("a", &[("::", "T"), (".", "f")]))), ..canned_node("p1") };
@@ -1620,6 +1623,7 @@ fn rich_caller() -> WireNode {
             from_container: Some("mod".to_string()),
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }),
         untyped_calls: vec!["frob".to_string(), "len".to_string()],
         ..pathed_node("caller", "Alias")
@@ -1862,6 +1866,7 @@ fn pending(id: &str, file_path: &str, language: &str, scope: TargetScope, name: 
             from_container: Some("mycrate".to_string()),
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }),
         ..node_in(id, file_path)
     }
@@ -1883,6 +1888,7 @@ fn lib_rs_reparse() -> FileChangeDiff {
             from_container: Some("mycrate".to_string()),
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }),
         ..node_in("glob", "src/lib.rs")
     };

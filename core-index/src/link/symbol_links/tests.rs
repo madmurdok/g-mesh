@@ -186,6 +186,7 @@ fn target(
         from_container: from.map(str::to_string),
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     }
 }
 
