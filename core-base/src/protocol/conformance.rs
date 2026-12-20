@@ -346,6 +346,32 @@ mod tests {
         }
     }
 
+    /// A `scopePath` joining its `Container` scope is conformant; one that
+    /// does not join, or that sits on a `File` scope, is a violation naming
+    /// the node. Controls: return `None` from `scope_path_violation`, or drop
+    /// its chain from `node_shape_violations` (no violation).
+    #[test]
+    fn a_scope_path_must_join_its_container_scope() {
+        let node = |scope: &str, path: &str| {
+            ALSO_SCOPED_IMPORT.replace(
+                "{\"file\":\"generated/a\"},\"key\":{\"name\":\"*\"},\"alsoScopes\":[\"src/env.ts\"]",
+                &format!("{scope},\"key\":{{\"name\":\"*\"}},\"scopePath\":{path}"),
+            )
+        };
+        let joined = "[{\"name\":\"a\"},{\"sep\":\"::\",\"name\":\"b\"}]";
+        let wrong = "[{\"name\":\"a\"},{\"sep\":\"::\",\"name\":\"c\"}]";
+        let container = "{\"container\":\"a::b\"}";
+        let ok = node(container, joined);
+        assert!(check_bulk_output(ok.as_bytes()).is_conformant(), "{ok}");
+
+        for bad in [node(container, wrong), node("{\"file\":\"generated/a\"}", joined)] {
+            let report = check_bulk_output(bad.as_bytes());
+            assert_eq!(report.violations.len(), 1, "{bad}: {:?}", report.violations);
+            assert!(report.violations[0].message.contains("scopePath"), "{:?}", report.violations);
+            assert!(report.violations[0].message.contains("n1"), "{:?}", report.violations);
+        }
+    }
+
     #[test]
     fn well_formed_control_frame_is_conformant() {
         let frame = b"Content-Length: 72\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"reindex\",\"params\":{\"filePath\":\"a.ts\"}}";

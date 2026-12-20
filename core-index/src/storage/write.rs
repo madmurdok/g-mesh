@@ -1179,6 +1179,28 @@ mod tests {
         assert_eq!(stored.as_deref(), Some("a\u{1f}::\u{1f}T\u{1f}.\u{1f}f"));
     }
 
+    /// A placeholder's `scopePath` is stored encoded beside its container
+    /// scope. Control: drop the `scopePath` parameter from the target insert
+    /// (NULL).
+    #[test]
+    fn a_placeholder_targets_scope_path_is_stored() {
+        let mut conn = setup();
+        let mut target = file_scoped_target("src/b.rs", "record");
+        target.scope_kind = "container".to_string();
+        target.scope = "app::storage::schema".to_string();
+        target.scope_path = Some(qpath("app", &[("::", "storage"), ("::", "schema")]));
+        apply_diff(
+            &mut conn,
+            &Diff { upsert_nodes: vec![placeholder("p1", "src/a.rs", target)], ..Default::default() },
+        )
+        .unwrap();
+
+        let stored: Option<String> = conn
+            .query_row("SELECT scopePath FROM placeholder_targets WHERE nodeId = 'p1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("app\u{1f}::\u{1f}storage\u{1f}::\u{1f}schema"));
+    }
+
     /// `n1`, a function calling `names` through untyped receivers.
     fn untyped_caller(names: &[&str]) -> NodeRecord {
         let mut node = NodeRecord::new("n1", "Function", "run", "m::run", "src/m.rs", "rust");

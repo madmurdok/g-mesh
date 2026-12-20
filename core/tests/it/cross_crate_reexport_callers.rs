@@ -192,15 +192,20 @@ fn a_call_through_a_cross_crate_reexport_is_a_resolved_calls_edge() {
 /// file-change path, then returns the edges of that store beside the edges of
 /// a full walk of the same final tree.
 fn edit_core1(lib: &[&str]) -> (BTreeSet<Call>, BTreeSet<Call>) {
+    edit("core1/src/lib.rs", lib)
+}
+
+/// [`edit_core1`] for any file of the fixture.
+fn edit(file: &str, texts: &[&str]) -> (BTreeSet<Call>, BTreeSet<Call>) {
     let project = Project::new();
     let store = project.walk();
     let plugin = project.spawn();
     let embedding = EmbeddingPipeline::disabled();
     // The control process has no baseline for a file the walk indexed.
-    plugin.apply_file_change(&store, "core1/src/lib.rs", &embedding, true).unwrap();
-    for text in lib {
-        project.write("core1/src/lib.rs", text);
-        plugin.apply_file_change(&store, "core1/src/lib.rs", &embedding, true).unwrap();
+    plugin.apply_file_change(&store, file, &embedding, true).unwrap();
+    for text in texts {
+        project.write(file, text);
+        plugin.apply_file_change(&store, file, &embedding, true).unwrap();
     }
     plugin.shutdown(Duration::from_secs(5)).unwrap();
     let incremental = calls(store);
@@ -226,10 +231,36 @@ fn removing_the_reexports_matches_a_full_walk() {
 
 /// Putting them back relinks the calls, as a full walk does.
 ///
-/// Control: as the previous test, or drop trigger 9 (`alias_images`).
+/// Control: as the previous test.
 #[test]
 fn restoring_the_reexports_matches_a_full_walk() {
     let (incremental, full) = edit_core1(&["pub mod daemon;\n", CORE1_LIB]);
     assert_eq!(incremental, full);
     assert_all_linked(&incremental);
+}
+
+/// Removing the declaration the calls reach, then adding it back, through the
+/// plugin's file-change path matches a full walk: the calls go unresolved
+/// and relink although no re-export row changed, so the placeholders waiting
+/// at the alias scopes are found only from the container that gained the
+/// declaration.
+///
+/// Control: in core, drop trigger 9 (`alias_images`) from `link_diff` - the
+/// calls through `core1::storage::schema` stay unresolved after the restore.
+#[test]
+fn restoring_a_declaration_behind_the_reexports_matches_a_full_walk() {
+    let idx_lib = files().into_iter().find(|(path, _)| *path == "idx/src/lib.rs").unwrap().1;
+    let without = idx_lib.replace("pub fn record_failure() {}", "");
+    let (removed, full) = edit("idx/src/lib.rs", &[&without]);
+    assert_eq!(removed, full);
+    for (from, to) in [LINKED[0], LINKED[2]] {
+        assert!(
+            !resolved(&full, from, to),
+            "{from} -> {to} must be unresolved without the function: {full:#?}"
+        );
+    }
+
+    let (restored, full) = edit("idx/src/lib.rs", &[&without, &idx_lib]);
+    assert_eq!(restored, full);
+    assert_all_linked(&restored);
 }

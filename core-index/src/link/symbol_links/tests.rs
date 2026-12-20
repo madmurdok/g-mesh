@@ -4971,11 +4971,9 @@ fn gm774_a_module_eight_re_exports_away_is_reached_and_nine_is_not() {
 }
 
 /// A re-export cycle ends without a module and without a hang, and a cycle
-/// beside a real exit does not stop the exit from being found.
-///
-/// Control: none distinguishes the visited set from the depth cap by outcome
-/// (both end the cycle); this pins that a cycle terminates and does not
-/// poison the exit.
+/// beside a real exit does not stop the exit from being found. The outcome
+/// alone cannot tell the visited set from the hop budget (both end the cycle
+/// with no module); the next test reads the budget the cycle leaves.
 fn gm774_cycle() -> Vec<NodeRecord> {
     vec![
         gm774_use("app", "x", "b", "x"),
@@ -4999,6 +4997,25 @@ fn gm774_a_re_export_cycle_ends_and_does_not_hide_the_exit() {
     with_exit.push(gm774_fn("m::x", "record"));
     let landing = gm774_landing_at_every_prefix(&[gm774_diff(with_exit), call], &edge);
     assert_eq!(landing.last(), Some(&("Function:m/x.rs:m::x::record".to_string(), true)));
+}
+
+/// A cycle in one segment's walk ends by the visited set and leaves the rest
+/// of the path's hop budget, which a hop-cap-only walk would spend to zero.
+///
+/// Control: drop the `visited.insert` check in `segment_modules` - the cycle
+/// spends the whole budget and the assertion on it fails.
+#[test]
+fn gm774_a_re_export_cycle_ends_by_the_visited_set_and_keeps_the_budget() {
+    let conn = gm774_full(&[gm774_diff(gm774_cycle())]);
+    let rules = bundled_rules();
+    let mut resolver = Resolver::new(&conn, &rules).unwrap();
+    let (mut budget, mut visited) = (MAX_REEXPORT_DEPTH, HashSet::new());
+
+    let modules =
+        resolver.segment_modules("rust", "app", "::", "x", None, &mut budget, &mut visited).unwrap();
+
+    assert!(modules.is_empty(), "{modules:?}");
+    assert_eq!(budget, MAX_REEXPORT_DEPTH - 3, "app::x, b::x, then app::x again, already visited");
 }
 
 /// Two modules at the shallowest level that names any are ambiguous and the

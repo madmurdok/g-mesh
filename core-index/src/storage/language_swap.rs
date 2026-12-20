@@ -1142,6 +1142,72 @@ mod tests {
         );
     }
 
+    /// `p1`, a placeholder for `record` waiting at the container `app::storage`.
+    fn scoped_placeholder(scope_path: Option<g_mesh_base::protocol::types::QualifiedPath>) -> NodeRecord {
+        let mut node = NodeRecord::new("p1", "Module", "record", "a.rs#record", "src/b.rs", "rust");
+        node.native_kind = Some(PENDING_SYMBOL_NATIVE_KIND.to_string());
+        node.target = Some(crate::model::PlaceholderTargetRecord {
+            scope_kind: "container".to_string(),
+            scope: "app::storage".to_string(),
+            key_kind: "name".to_string(),
+            key: "record".to_string(),
+            from_container: None,
+            key_path: None,
+            also_scopes: Vec::new(),
+            scope_path,
+        });
+        node
+    }
+
+    /// A placeholder whose only change is its `scopePath` is re-swapped, and
+    /// live ends with staging's. Control: drop `scopePath` from
+    /// `TARGET_COLUMNS` (upsert count 0, live keeps no path).
+    #[test]
+    fn a_swap_carries_a_scope_path_only_change() {
+        let (_dir, live, counts) =
+            swap_one(scoped_placeholder(None), scoped_placeholder(Some(qpath("app", &[("::", "storage")]))));
+
+        assert_eq!(counts.upsert_nodes, 1, "the scopePath change alone marks the placeholder upserted");
+        assert_eq!(
+            column(&live, "SELECT scopePath FROM placeholder_targets WHERE nodeId = 'p1'"),
+            vec!["app\u{1f}::\u{1f}storage"]
+        );
+    }
+
+    /// The swap replaces the swapped language's `scope_aliases` rows with
+    /// staging's and leaves another language's rows. Controls: drop the
+    /// DELETE (the stale `rust` row stays); drop the INSERT (live has no
+    /// `rust` row); make the DELETE ignore the language (the `python` row
+    /// goes).
+    #[test]
+    fn a_swap_replaces_the_languages_scope_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_path = dir.path().join("index.db");
+        let staging_path = dir.path().join("staging-rust.db");
+        let mut live = open_staging(&live_path).unwrap();
+        live.execute(
+            "INSERT INTO meta (id, schema_version, indexer_version, lastUsed) VALUES (1, 'x', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        let alias =
+            "INSERT INTO scope_aliases (language, scope, scopePath, resolved) VALUES (?1, ?2, 'p', ?3)";
+        live.execute(alias, params!["rust", "old::scope", "old::target"]).unwrap();
+        live.execute(alias, params!["python", "py::scope", "py::target"]).unwrap();
+        let mut staging = open_staging(&staging_path).unwrap();
+        apply_diff(&mut staging, &Diff::default()).unwrap();
+        staging.execute(alias, params!["rust", "new::scope", "new::target"]).unwrap();
+        plan(&mut staging, live_path.to_str().unwrap(), "rust", &SignatureText { version: "model" }, true)
+            .unwrap();
+        drop(staging);
+        swap(&mut live, &staging_path, None, &bookkeeping(&HashSet::new())).unwrap();
+
+        assert_eq!(
+            column(&live, "SELECT language || ' ' || scope || ' ' || resolved FROM scope_aliases ORDER BY 1"),
+            vec!["python py::scope py::target", "rust new::scope new::target"]
+        );
+    }
+
     /// A swept placeholder takes any suffix rows under its id with it.
     /// Control: drop the `qualified_suffixes` delete from
     /// `delete_placeholders` (the row remains).

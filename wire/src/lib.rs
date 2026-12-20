@@ -1892,6 +1892,27 @@ mod tests {
         assert_eq!(target.check_key_path(), Ok(()));
     }
 
+    /// `scopePath` sits in the target and round-trips; `check_scope_path`
+    /// accepts a path joining its container scope and none, and names a path
+    /// on a file scope or one that does not join. Controls: make
+    /// `check_scope_path` always `Ok` (the two errors); drop the `scope_path`
+    /// field's serde attributes (the round trip).
+    #[test]
+    fn a_scope_path_round_trips_and_is_checked_against_its_container_scope() {
+        let json = r#"{"scope":{"container":"a::b"},"key":{"name":"f"},"scopePath":[{"name":"a"},{"sep":"::","name":"b"}]}"#;
+        let target: PlaceholderTarget = serde_json::from_str(json).unwrap();
+        assert_eq!(target.scope_path, Some(path("a", &[("::", "b")])));
+        assert_eq!(serde_json::to_string(&target).unwrap(), json);
+        assert_eq!(target.check_scope_path(), Ok(()));
+
+        let without = PlaceholderTarget { scope_path: None, ..target.clone() };
+        assert_eq!(without.check_scope_path(), Ok(()));
+        let off = PlaceholderTarget { scope_path: Some(path("a", &[("::", "c")])), ..target.clone() };
+        assert!(matches!(off.check_scope_path(), Err(PathError::DoesNotJoin { .. })));
+        let on_file = PlaceholderTarget { scope: TargetScope::File("b.rs".to_string()), ..target };
+        assert_eq!(on_file.check_scope_path(), Err(PathError::ScopePathOnFileScope));
+    }
+
     #[test]
     fn a_path_joins_its_own_separators_and_reports_each_broken_rule() {
         let p = path("a", &[("::", "T"), (".", "f")]);
