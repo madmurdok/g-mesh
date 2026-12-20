@@ -17,7 +17,16 @@
 //!     `g-mesh-embed` (`core-embed/src`) reads
 //!     `../plugins` or uses `typescript_manifest`,
 //!     `bundled_roots` or `PluginProcess::spawn`, and has no `lib:` row (an
-//!     explicit `none` row says it only reads `plugin.toml`).
+//!     explicit `none` row says it only reads `plugin.toml`);
+//! (d) an `it` module whose source (comment lines removed) runs
+//!     `arg("init")` or `arg("reindex")` and does not mention
+//!     `PLUGIN_ROOTS_OVERRIDE` walks every bundled plugin, so its row lists
+//!     every plugin that has a `plugins/<p>/plugin.toml`. Only that spelling
+//!     is matched: a walk started through a helper or `args([...])` is seen
+//!     by `scripts/test-plugin-spawns.sh check` only;
+//! (e) rows are in the observer's order (`it` before `scripts` before `lib`,
+//!     then by module name) and each row's plugins follow `PLUGINS`, so
+//!     `observe --write` changes a current map only where a spawn is new.
 //!
 //! Plain file reading: it runs in milliseconds, in `core-it`, so in CI and in
 //! every narrowed run that touches `core/tests/it/`. A literal such as
@@ -381,6 +390,56 @@ fn violations(root: &Path) -> Vec<String> {
             problems.push(format!("{MAP} has a row for lib:{key}, which is not a core module with tests"));
         }
     }
+
+    // (d) a CLI walk with the bundled plugin roots starts every plugin.
+    let bundled: Vec<&str> = PLUGINS
+        .iter()
+        .copied()
+        .filter(|p| root.join("plugins").join(p).join("plugin.toml").is_file())
+        .collect();
+    for module in &modules {
+        let Some(listed) = rows.get(&format!("it:{module}")) else { continue };
+        let source = without_comments(&module_source(&it_dir, module));
+        let walks = source.contains("arg(\"init\")") || source.contains("arg(\"reindex\")");
+        if !walks || source.contains("PLUGIN_ROOTS_OVERRIDE") {
+            continue;
+        }
+        let missing: Vec<&str> = bundled.iter().copied().filter(|p| !listed.contains(*p)).collect();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "it:{module}: runs `g-mesh init|reindex` with the bundled plugin roots, which walks every \
+                 discovered plugin, but its row in {MAP} does not list {}",
+                missing.join(" ")
+            ));
+        }
+    }
+
+    // (e) rows in the observer's order.
+    let mut previous: Option<(usize, (usize, String), String)> = None;
+    for (index, line) in read(&root.join(MAP)).lines().enumerate() {
+        let code = line.split('#').next().unwrap_or("");
+        let mut words = code.split_whitespace();
+        let Some(key) = words.next() else { continue };
+        let Some((prefix, module)) = key.split_once(':') else { continue };
+        let Some(rank) = ["it", "scripts", "lib"].iter().position(|p| *p == prefix) else { continue };
+        let at = index + 1;
+        let order = (rank, module.to_string());
+        if let Some((prev_at, prev_order, prev_key)) = &previous {
+            if order < *prev_order {
+                problems.push(format!(
+                    "{MAP}:{at}: row {key} is out of order, it belongs before {prev_key} (line {prev_at}); \
+                     rows go it, scripts, lib, then by module name"
+                ));
+            }
+        }
+        if previous.as_ref().is_none_or(|(_, prev_order, _)| order >= *prev_order) {
+            previous = Some((at, order, key.to_string()));
+        }
+        let positions: Vec<usize> = words.filter_map(|w| PLUGINS.iter().position(|p| *p == w)).collect();
+        if positions.windows(2).any(|w| w[0] >= w[1]) {
+            problems.push(format!("{MAP}:{at}: the plugins of {key} are not in the order {PLUGINS:?}"));
+        }
+    }
     problems
 }
 
@@ -463,7 +522,7 @@ fn an_it_module_without_a_row_is_named() {
     tree.add_it_module("probe", "fn f() {}\n");
     let problems = tree.problems();
     assert!(mentions(&problems, &["it:probe", "no row"]), "{problems:?}");
-    tree.map("it:quiet none\nit:probe none\n");
+    tree.map("it:probe none\nit:quiet none\n");
     assert_eq!(tree.problems(), Vec::<String>::new());
 }
 
@@ -503,10 +562,10 @@ fn a_marker_in_a_modules_source_needs_its_plugin_in_the_row() {
     ];
     for (plugin, body) in cases {
         tree.add_it_module("probe", &body);
-        tree.map("it:quiet none\nit:probe none\n");
+        tree.map("it:probe none\nit:quiet none\n");
         let problems = tree.problems();
         assert!(mentions(&problems, &["it:probe", plugin]), "{body} -> {problems:?}");
-        tree.map(&format!("it:quiet none\nit:probe {plugin}\n"));
+        tree.map(&format!("it:probe {plugin}\nit:quiet none\n"));
         assert_eq!(tree.problems(), Vec::<String>::new(), "{body}");
         // Back to the clean tree for the next case.
         let main = tree.dir.path().join("core/tests/it/main.rs");
@@ -520,7 +579,7 @@ fn a_marker_in_a_directory_module_or_a_named_fixture_dir_counts() {
     tree.put("core/tests/it/main.rs", "mod common;\nmod quiet;\nmod nested;\n");
     tree.put("core/tests/it/nested/mod.rs", "mod inner;\n");
     tree.put("core/tests/it/nested/inner.rs", &format!("fn f() {{ let _ = \"x{FAKE_RS}\"; }}\n"));
-    tree.map("it:quiet none\nit:nested none\n");
+    tree.map("it:nested none\nit:quiet none\n");
     assert!(mentions(&tree.problems(), &["it:nested", "rust"]), "{:?}", tree.problems());
 
     // A fixture dir counts only when the module names it.
@@ -583,4 +642,52 @@ fn a_lib_row_of_a_module_that_is_gone_is_named() {
     let tree = Tree::new();
     tree.map("it:quiet none\nlib:foo::vanished none\n");
     assert!(mentions(&tree.problems(), &["lib:foo::vanished", "not a core module"]), "{:?}", tree.problems());
+}
+
+#[test]
+fn a_cli_walk_without_a_plugin_root_override_needs_every_plugin() {
+    let tree = Tree::new();
+    tree.add_it_module("probe", "fn f() { Command::new(BIN).arg(\"init\"); }\n");
+    tree.map("it:probe typescript\nit:quiet none\n");
+    let problems = tree.problems();
+    assert!(mentions(&problems, &["it:probe", "does not list rust"]), "{problems:?}");
+    assert!(!mentions(&problems, &["it:probe", "typescript"]), "{problems:?}");
+
+    // `reindex` is a walk too; a commented-out call is not.
+    tree.put("core/tests/it/probe.rs", "fn f() { Command::new(BIN).arg(\"reindex\"); }\n");
+    assert!(mentions(&tree.problems(), &["it:probe", "rust"]), "{:?}", tree.problems());
+    tree.put("core/tests/it/probe.rs", "// Command::new(BIN).arg(\"init\");\nfn f() {}\n");
+    assert_eq!(tree.problems(), Vec::<String>::new());
+
+    // The override restricts the walk; a full row is enough without it.
+    tree.put(
+        "core/tests/it/probe.rs",
+        "fn f() { Command::new(BIN).arg(\"init\"); let _ = \"G_MESH_PLUGIN_ROOTS_OVERRIDE\"; }\n",
+    );
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    tree.put("core/tests/it/probe.rs", "fn f() { Command::new(BIN).arg(\"init\"); }\n");
+    tree.map("it:probe typescript rust\nit:quiet none\n");
+    assert_eq!(tree.problems(), Vec::<String>::new());
+}
+
+#[test]
+fn rows_out_of_observer_order_are_named() {
+    let tree = Tree::new();
+    tree.add_it_module("probe", "fn f() {}\n");
+    tree.map("it:probe none\nit:quiet none\nscripts:a_script none\nlib:foo::tests none\n");
+    assert_eq!(tree.problems(), Vec::<String>::new());
+
+    // Two `it` rows swapped.
+    tree.map("it:quiet none\nit:probe none\n");
+    let problems = tree.problems();
+    assert!(mentions(&problems, &["it:probe", "out of order", "it:quiet"]), "{problems:?}");
+
+    // `lib:` before `it:`.
+    tree.map("lib:foo::tests none\nit:probe none\nit:quiet none\n");
+    let problems = tree.problems();
+    assert!(mentions(&problems, &["it:probe", "out of order", "lib:foo::tests"]), "{problems:?}");
+
+    // A row's plugins follow PLUGINS.
+    tree.map("it:probe none\nit:quiet rust typescript\n");
+    assert!(mentions(&tree.problems(), &["it:quiet", "not in the order"]), "{:?}", tree.problems());
 }

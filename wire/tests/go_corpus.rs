@@ -98,6 +98,7 @@ fn full_node() -> WireNode {
             from_container: Some("example.com/m/pkg".into()),
             key_path: Some(path(&["other", "Thing"])),
             also_scopes: vec!["example.com/m/third".into()],
+            scope_path: None,
         }),
         qualified_path: Some(path(&["pkg", "Do"])),
         alias_paths: vec![path(&["alias", "Do"])],

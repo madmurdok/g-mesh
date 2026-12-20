@@ -79,6 +79,7 @@ fn placeholder(importer: &str, scope_kind: &str, scope: &str) -> NodeRecord {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     });
     node
 }

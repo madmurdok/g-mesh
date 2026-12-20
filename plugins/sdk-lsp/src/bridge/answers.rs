@@ -664,6 +664,7 @@ pub(super) fn address_of(node: &WireNode, from_container: Option<String>) -> Pla
         from_container,
         key_path: node.qualified_path.clone(),
         also_scopes: Vec::new(),
+        scope_path: None,
     }
 }
 

@@ -140,6 +140,7 @@ impl Extractor for ToyExtractor {
                         from_container: None,
                         key_path: None,
                         also_scopes: Vec::new(),
+                        scope_path: None,
                     },
                     range,
                 );
@@ -208,6 +209,7 @@ impl SemanticEngine for ToyEngine {
                         from_container: site.from_container.clone(),
                         key_path: None,
                         also_scopes: Vec::new(),
+                        scope_path: None,
                     },
                     Range { start: site.position, end: site.position },
                 );

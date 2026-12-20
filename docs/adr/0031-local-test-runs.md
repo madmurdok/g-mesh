@@ -100,7 +100,10 @@ CI must keep running everything exactly as before.
   real plugin binaries and logs the `NEXTEST_TEST_NAME` each was started
   under, and is kept correct by a static guard in `core-it`
   (`plugin_spawn_map`): every `it` module has a row, and a module whose
-  source or fixture names a plugin's extensions lists that plugin. A
+  source or fixture names a plugin's extensions lists that plugin. The
+  guard cannot see a plugin started through discovery, so a full CI run also
+  runs `scripts/test-plugin-spawns.sh check` on Linux (GM-784): one more core
+  run with the wrappers installed, failing on a spawn the map lacks. A
   `core-spawns-*` selector is not a section (`list` and `check` ignore it);
   it is printed only while some core section is not selected. Rejected: a
   per-test map (churns with every test, and only a run could guard it) and a

@@ -255,6 +255,7 @@ fn fixture_with_structural_edge(scratch: &Scratch, structural: bool) -> (SdkInde
                 from_container: Some("pkg".to_string()),
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             },
             range(1, SITE_CHAR_COL, 1, SITE_CHAR_COL + 3),
         );
@@ -2277,6 +2278,7 @@ fn typed_site_fixture(
                     from_container: Some("pkg".to_string()),
                     key_path: d_add.qualified_path.clone(),
                     also_scopes: Vec::new(),
+                    scope_path: None,
                 },
                 range(AGREE, 4, AGREE, 7),
             );
@@ -2292,6 +2294,7 @@ fn typed_site_fixture(
                     from_container: Some("pkg".to_string()),
                     key_path: d_add.qualified_path.clone(),
                     also_scopes: Vec::new(),
+                    scope_path: None,
                 },
                 range(AGREE, 4, AGREE, 7),
             );
@@ -3134,6 +3137,7 @@ fn overload_fixture(scratch: &Scratch, sites: &[OSite]) -> Overloads {
                 from_container: Some("pkg".to_string()),
                 key_path,
                 also_scopes: Vec::new(),
+                scope_path: None,
             },
             range(line, 2, line, 3),
         );

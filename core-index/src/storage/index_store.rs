@@ -986,6 +986,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         });
         let diff = Diff {
             upsert_nodes: vec![
@@ -1222,6 +1223,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         });
         node
     }
@@ -1582,6 +1584,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: vec![also.to_string()],
+            scope_path: None,
         });
         let diff = Diff {
             upsert_nodes: vec![
