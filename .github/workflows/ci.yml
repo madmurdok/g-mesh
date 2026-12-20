@@ -914,6 +914,20 @@ jobs:
           cargo test -p g-mesh --doc
           cargo test -p g-mesh --test it --test scripts -- --test-threads=2
 
+      # A row of scripts/test-plugin-spawns.txt that lacks a plugin its tests
+      # start makes a narrowed local run skip them; this observes every core
+      # test's real spawns and fails on such a row. Full runs only (the map
+      # does not depend on the platform; Linux has the fastest core run), and
+      # never sharing a section run: its wrappers replace the plugin binaries,
+      # which fails the tests that hash them (ignored here, only spawns count).
+      # `--features` matches "Build the test binaries", so nothing rebuilds;
+      # the default profile writes no JUnit over the sections' files.
+      - name: Plugin spawn map covers every observed spawn
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.target == 'x86_64-unknown-linux-gnu' && needs.select.outputs.mode == 'full' }}
+        timeout-minutes: 25
+        shell: bash
+        run: scripts/test-plugin-spawns.sh check --features g-mesh/embed-eval
+
       # `always()` because the interesting case is the failing one, and a
       # section step has already failed the job by the time this runs.
       - name: Test results, by binary
