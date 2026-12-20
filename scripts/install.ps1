@@ -426,7 +426,8 @@ function Add-UserPathEntry {
 # interactive console (default yes); with redirected input or output nothing
 # is asked or installed. Ends with one line per language saying what its
 # semantic tier will run. A failed server install is reported, never a failed
-# g-mesh install. The same rule as install.sh's install_servers.
+# g-mesh install. A binary with no `servers` command is left alone. The same
+# rule as install.sh's install_servers.
 function Install-LanguageServers {
     param(
         [Parameter(Mandatory = $true)][string]$Exe,
@@ -434,13 +435,32 @@ function Install-LanguageServers {
         [switch]$NoServers
     )
     $dir = if ($env:G_MESH_SERVERS_DIR) { $env:G_MESH_SERVERS_DIR } else { Join-Path $env:USERPROFILE '.g-mesh\servers' }
+    # A release older than `g-mesh servers` (an explicit -Version): nothing to do.
+    # Windows PowerShell turns redirected native stderr into an error under
+    # $ErrorActionPreference = 'Stop', hence the try.
+    try {
+        & $Exe servers --help *> $null
+        $hasServers = $LASTEXITCODE -eq 0
+    }
+    catch {
+        $hasServers = $false
+    }
+    if (-not $hasServers) {
+        return
+    }
     $install = $false
     if ($WithServers) {
         $install = $true
     }
     elseif (-not $NoServers -and [Environment]::UserInteractive -and
         -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
-        $answer = Read-Host "Install the language servers the semantic tiers run (pyright, vtsls, rust-analyzer; up to ~200 MB) into $dir? [Y/n]"
+        # `pwsh -NonInteractive` refuses Read-Host even in a console: a "no".
+        try {
+            $answer = Read-Host "Install the language servers the semantic tiers run (pyright, vtsls, rust-analyzer; up to ~200 MB) into $dir? [Y/n]"
+        }
+        catch {
+            $answer = 'n'
+        }
         $install = @('', 'y', 'yes') -contains "$answer".Trim().ToLowerInvariant()
     }
     Write-Host ""

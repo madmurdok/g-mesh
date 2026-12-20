@@ -651,10 +651,13 @@ check_staged_plugins() {
 # /dev/tty because stdin is this script when piped into sh, and only when
 # stdout is a terminal too; with no terminal nothing is asked or installed.
 # Ends with one line per language saying what its semantic tier will run. A
-# failed server install is reported, never a failed g-mesh install.
+# failed server install is reported, never a failed g-mesh install. A binary
+# with no `servers` command is left alone.
 install_servers() {
 	_is_bin="$INSTALL_DIR/g-mesh"
 	_is_dir="${G_MESH_SERVERS_DIR:-${HOME:-}/.g-mesh/servers}"
+	# A release older than `g-mesh servers` (an explicit --version): nothing to do.
+	"$_is_bin" servers --help >/dev/null 2>&1 || return 0
 	if [ -z "$SERVERS" ]; then
 		SERVERS=0
 		if [ -t 1 ] && (: </dev/tty) 2>/dev/null; then

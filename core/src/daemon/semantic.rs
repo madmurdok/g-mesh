@@ -396,14 +396,34 @@ pub fn run_with_registry_and_progress(
     conn: &IndexStore,
     progress: Option<&IndexingStatus>,
 ) -> SemanticPassRun {
+    run_owed(registry, conn, progress, None)
+}
+
+/// [`run_with_registry`] for `language` alone, if it is owed a pass: the
+/// daemon asks it when a language's engine starts answering after its
+/// whole-project pass came back incomplete (`PluginSupervisor::note`).
+pub fn run_language(registry: &PluginRegistry, conn: &IndexStore, language: &str) -> SemanticPassRun {
+    run_owed(registry, conn, None, Some(language))
+}
+
+/// The owed languages' passes, or only `only`'s when given.
+fn run_owed(
+    registry: &PluginRegistry,
+    conn: &IndexStore,
+    progress: Option<&IndexingStatus>,
+    only: Option<&str>,
+) -> SemanticPassRun {
     let capable: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
-    let owed = match conn.with(|conn| schema::owed_semantic_pass_languages(conn, &capable)) {
+    let mut owed = match conn.with(|conn| schema::owed_semantic_pass_languages(conn, &capable)) {
         Ok(owed) => owed,
         Err(err) => {
             crate::log_role!("failed to determine which languages owe a semantic pass ({err:#})");
             Vec::new()
         }
     };
+    if let Some(only) = only {
+        owed.retain(|language| language == only);
+    }
 
     // Each language told its pass is coming stays awake until that pass has
     // been asked; the rest drop at the end of this function.

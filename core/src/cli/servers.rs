@@ -35,7 +35,6 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use base64::Engine as _;
@@ -43,8 +42,8 @@ use clap::Args;
 
 use crate::cli::model::{self, HashAlgo};
 use crate::language_servers::{
-    exe, install_lines, installed_versions, on_path, path_node, rustup_rust_analyzer, version_line, Pins,
-    Probe, MIN_NODE_MAJOR,
+    exe, install_lines, installed_versions, on_path, path_node, rustup_command, rustup_rust_analyzer,
+    rustup_toolchain, version_line, Pins, Probe, MIN_NODE_MAJOR,
 };
 pub use crate::language_servers::{servers_dir, Language};
 
@@ -116,7 +115,8 @@ pub fn install(args: &InstallArgs) -> Result<()> {
 
 /// Installs `languages`' servers into `root`, then prints one
 /// [`Presence::install_line`] per language, also after a failed install, so
-/// the last thing said is what each semantic tier will run.
+/// the last thing said is what each semantic tier will run. Before them, it
+/// says when a running daemon picks a new server up.
 pub fn install_and_report(
     root: &Path,
     languages: &[Language],
@@ -124,6 +124,14 @@ pub fn install_and_report(
     out: &mut impl Write,
 ) -> Result<()> {
     let result = install_into(root, languages, from, out);
+    if languages.iter().any(|&language| language != Language::Go) {
+        writeln!(
+            out,
+            "A running g-mesh daemon starts a newly installed server at the next edit of a file in its \
+             language, then re-runs that language's whole-project pass; `g-mesh stop` makes the next \
+             query start it instead."
+        )?;
+    }
     for line in install_lines(root, languages, Probe::Full, Some(&PINS)) {
         writeln!(out, "{line}")?;
     }
@@ -307,6 +315,7 @@ impl Staging {
     fn create(server_dir: &Path) -> Result<Self> {
         fs::create_dir_all(server_dir)
             .with_context(|| format!("failed to create {}", server_dir.display()))?;
+        sweep_stale_staging(server_dir);
         let path = server_dir.join(format!(".staging-{}", std::process::id()));
         if path.exists() {
             fs::remove_dir_all(&path).with_context(|| format!("failed to clear {}", path.display()))?;
@@ -321,6 +330,30 @@ impl Staging {
 
     fn tree(&self) -> PathBuf {
         self.0.join("tree")
+    }
+}
+
+/// How old another process's staging directory must be before an install
+/// takes it for one a killed install left behind.
+const STALE_STAGING: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Removes `.staging-*` directories in `server_dir` last modified more than
+/// [`STALE_STAGING`] ago. Best-effort.
+fn sweep_stale_staging(server_dir: &Path) {
+    let Ok(entries) = fs::read_dir(server_dir) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(".staging-") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_STAGING);
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -343,14 +376,24 @@ fn place(staging: &Staging, final_dir: &Path, server: &str, out: &mut impl Write
     prune_other_versions(final_dir, out)
 }
 
-/// Removes every non-dot sibling directory of `keep`.
+/// Removes every non-dot sibling directory of `keep`. One that cannot be
+/// removed (a running server holds it, as Windows locks a running
+/// `node.exe`) is a warning, not a failed install: the new version is in
+/// place, and the next install tries again.
 fn prune_other_versions(keep: &Path, out: &mut impl Write) -> Result<()> {
     let Some(server_dir) = keep.parent() else { return Ok(()) };
     for version in installed_versions(server_dir) {
         let path = server_dir.join(&version);
-        if path != keep {
-            fs::remove_dir_all(&path).with_context(|| format!("failed to remove {}", path.display()))?;
-            writeln!(out, "  removed the previous version {}", path.display())?;
+        if path == keep {
+            continue;
+        }
+        match fs::remove_dir_all(&path) {
+            Ok(()) => writeln!(out, "  removed the previous version {}", path.display())?,
+            Err(err) => writeln!(
+                out,
+                "  warning: could not remove the previous version {} ({err}); the next install retries",
+                path.display()
+            )?,
         }
     }
     Ok(())
@@ -485,18 +528,27 @@ fn managed_node(root: &Path) -> Option<PathBuf> {
     node.is_file().then_some(node)
 }
 
-/// Makes sure a Node >= [`MIN_NODE_MAJOR`] exists: the one on PATH, else the
-/// managed one, else installs the managed one.
+/// Makes sure the pinned managed Node is installed, whatever Node is on this
+/// shell's `PATH`: the daemon is often started with another `PATH` (by an MCP
+/// client or an IDE) and the plugins run the managed Node first. Only where
+/// nodejs.org publishes no build does a Node >= [`MIN_NODE_MAJOR`] on `PATH`
+/// stand in for it.
 fn ensure_node(root: &Path, from: Option<&Path>, out: &mut impl Write) -> Result<()> {
-    if let Some((node, version, major)) = path_node() {
-        if major >= MIN_NODE_MAJOR {
-            writeln!(out, "node: using {version} from PATH ({})", node.display())?;
-            return Ok(());
-        }
-    }
     if let Some(node) = managed_node(root) {
         writeln!(out, "node: {} already installed ({})", pins::NODE_VERSION, node.display())?;
         return Ok(());
+    }
+    if node_platform().is_none() {
+        if let Some((node, version, major)) = path_node() {
+            if major >= MIN_NODE_MAJOR {
+                writeln!(
+                    out,
+                    "node: nodejs.org publishes no Node build for this platform; using {version} from PATH ({})",
+                    node.display()
+                )?;
+                return Ok(());
+            }
+        }
     }
     install_node(root, from, out)
 }
@@ -509,7 +561,7 @@ fn install_node(root: &Path, from: Option<&Path>, out: &mut impl Write) -> Resul
         .iter()
         .find(|file| file.target == platform)
         .with_context(|| format!("no pinned Node file for {platform}"))?;
-    writeln!(out, "node: no Node >= {MIN_NODE_MAJOR} on PATH; installing {}", pins::NODE_VERSION)?;
+    writeln!(out, "node: installing {}", pins::NODE_VERSION)?;
 
     let server_dir = root.join("node");
     let final_dir = server_dir.join(pins::NODE_VERSION);
@@ -573,23 +625,22 @@ fn rustup_available() -> bool {
     on_path("rustup").is_some_and(|rustup| version_line(&rustup).is_some())
 }
 
-/// With rustup: the `rust-analyzer` and `rust-src` components of the default
-/// toolchain (rustup checks its own manifest hashes). Without it: the pinned
-/// GitHub release asset into the managed directory.
+/// With rustup: the `rust-analyzer` and `rust-src` components of the
+/// toolchain the Rust plugin runs ([`rustup_toolchain`], never the current
+/// directory's override; rustup checks its own manifest hashes). Without
+/// rustup or a toolchain: the pinned GitHub release asset into the managed
+/// directory.
 fn install_rust_analyzer(root: &Path, from: Option<&Path>, out: &mut impl Write) -> Result<()> {
-    if rustup_available() {
+    if let Some(toolchain) = rustup_available().then(rustup_toolchain).flatten() {
         if let Some(path) = rustup_rust_analyzer() {
-            writeln!(out, "rust-analyzer: provided by rustup ({})", path.display())?;
+            writeln!(out, "rust-analyzer: provided by rustup toolchain {toolchain} ({})", path.display())?;
             return Ok(());
         }
-        writeln!(out, "rust-analyzer: running `rustup component add rust-analyzer rust-src`")?;
-        let status = Command::new(on_path("rustup").context("rustup vanished from PATH")?)
-            .args(["component", "add", "rust-analyzer", "rust-src"])
-            .stdin(Stdio::null())
-            .status()
-            .context("failed to run rustup")?;
+        let args = ["component", "add", "--toolchain", toolchain.as_str(), "rust-analyzer", "rust-src"];
+        writeln!(out, "rust-analyzer: running `rustup {}`", args.join(" "))?;
+        let status = rustup_command(&args).status().context("failed to run rustup")?;
         if !status.success() {
-            bail!("`rustup component add rust-analyzer rust-src` failed ({status})");
+            bail!("`rustup {}` failed ({status})", args.join(" "));
         }
         return Ok(());
     }
@@ -610,7 +661,7 @@ fn install_rust_analyzer(root: &Path, from: Option<&Path>, out: &mut impl Write)
         .iter()
         .find(|file| file.target == target)
         .with_context(|| format!("no pinned rust-analyzer file for {target}"))?;
-    writeln!(out, "rust-analyzer: no rustup; installing release {}", pins::RUST_ANALYZER_RELEASE)?;
+    writeln!(out, "rust-analyzer: no rustup toolchain; installing release {}", pins::RUST_ANALYZER_RELEASE)?;
 
     let staging = Staging::create(&server_dir)?;
     let url = format!("{}{}", pins::RUST_ANALYZER_BASE_URL, pinned.name);
@@ -638,12 +689,13 @@ fn install_rust_analyzer(root: &Path, from: Option<&Path>, out: &mut impl Write)
 fn status_of(root: &Path, languages: &[Language], out: &mut impl Write) -> Result<()> {
     writeln!(out, "managed servers: {}", root.display())?;
     if languages.iter().any(|l| matches!(l, Language::Python | Language::Typescript)) {
-        let line = match (path_node(), managed_node(root)) {
-            (Some((node, version, major)), _) if major >= MIN_NODE_MAJOR => {
-                format!("{version} from PATH ({})", node.display())
-            }
-            (_, Some(node)) => format!("managed {} ({})", pins::NODE_VERSION, node.display()),
-            (Some((_, version, _)), None) => format!(
+        let line = match (managed_node(root), path_node()) {
+            (Some(node), _) => format!("managed {} ({})", pins::NODE_VERSION, node.display()),
+            (None, Some((node, version, major))) if major >= MIN_NODE_MAJOR => format!(
+                "{version} from PATH ({}); `g-mesh servers install` adds the managed one the plugins prefer",
+                node.display()
+            ),
+            (None, Some((_, version, _))) => format!(
                 "{version} on PATH is older than {MIN_NODE_MAJOR}; `g-mesh servers install` adds a managed one"
             ),
             (None, None) => "missing; `g-mesh servers install` adds a managed one".to_string(),
@@ -656,16 +708,28 @@ fn status_of(root: &Path, languages: &[Language], out: &mut impl Write) -> Resul
     Ok(())
 }
 
-/// Deletes the managed servers of `languages`, or the whole managed directory
-/// when none is named. The managed Node goes once neither pyright nor vtsls
-/// is left. Never touches rustup or anything outside `root`.
+/// The directories under `root` that g-mesh writes (staging directories sit
+/// inside them).
+const OWNED_DIRS: [&str; 4] = ["pyright", "vtsls", "node", "rust-analyzer"];
+
+/// Deletes the managed servers of `languages`, or every one of them when none
+/// is named. The managed Node goes once neither pyright nor vtsls is left.
+/// Only [`OWNED_DIRS`] are deleted, and `root` itself
+/// only once that leaves it empty: `$G_MESH_SERVERS_DIR` may name a directory
+/// that holds other files. Never touches rustup or anything outside `root`.
 fn remove_from(root: &Path, languages: &[Language], out: &mut impl Write) -> Result<()> {
     if languages.is_empty() {
-        if root.exists() {
-            fs::remove_dir_all(root).with_context(|| format!("failed to remove {}", root.display()))?;
+        if !root.exists() {
+            writeln!(out, "nothing to remove: {} does not exist", root.display())?;
+            return Ok(());
+        }
+        for server in OWNED_DIRS {
+            remove_server(root, server, out)?;
+        }
+        if fs::remove_dir(root).is_ok() {
             writeln!(out, "removed {}", root.display())?;
         } else {
-            writeln!(out, "nothing to remove: {} does not exist", root.display())?;
+            writeln!(out, "kept {}: it holds files g-mesh did not write", root.display())?;
         }
         return Ok(());
     }

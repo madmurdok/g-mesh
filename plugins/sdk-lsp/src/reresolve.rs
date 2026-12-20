@@ -10,7 +10,7 @@
 //! managed servers directory and its direct children (where
 //! `g-mesh servers install` renames a finished version into place), plus any
 //! the plugin names (rustup's toolchain `bin` directories for Rust). A pass
-//! with nothing changed costs one `read_dir` and a few `stat`s; nothing is
+//! with nothing changed costs a few `read_dir`s and `stat`s; nothing is
 //! ever downloaded here.
 
 use std::path::{Path, PathBuf};
@@ -66,35 +66,54 @@ fn failure(err: &anyhow::Error) -> String {
     format!("the semantic engine could not be started: {err:#}")
 }
 
-/// The modification times of the watched directories (`None`: absent).
+/// The modification times of the watched directories (`None`: absent), and
+/// the entries of the server directories and of the directories the plugin
+/// names: an install within the same second as the last stamp leaves the
+/// times unchanged on a filesystem with one-second times, but not the
+/// entries.
 #[derive(Debug, PartialEq, Eq)]
-struct Stamp(Vec<(PathBuf, Option<SystemTime>)>);
+struct Stamp {
+    times: Vec<(PathBuf, Option<SystemTime>)>,
+    entries: Vec<PathBuf>,
+}
 
 impl Stamp {
     fn now(also_watched: fn() -> Vec<PathBuf>) -> Self {
         let mut dirs = Vec::new();
+        let mut entries = Vec::new();
         if let Some(root) = servers_dir() {
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                dirs.extend(
-                    entries
-                        .flatten()
-                        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-                        .map(|entry| entry.path()),
-                );
+            for server in non_dot_children(&root) {
+                entries.extend(non_dot_children(&server));
+                dirs.push(server);
             }
             dirs.push(root);
         }
-        dirs.extend(also_watched());
+        for dir in also_watched() {
+            entries.extend(non_dot_children(&dir));
+            dirs.push(dir);
+        }
         dirs.sort();
-        Self(
-            dirs.into_iter()
-                .map(|dir| {
-                    let modified = std::fs::metadata(&dir).and_then(|meta| meta.modified()).ok();
-                    (dir, modified)
-                })
-                .collect(),
-        )
+        entries.sort();
+        let times = dirs
+            .into_iter()
+            .map(|dir| {
+                let modified = std::fs::metadata(&dir).and_then(|meta| meta.modified()).ok();
+                (dir, modified)
+            })
+            .collect();
+        Self { times, entries }
     }
+}
+
+/// The entries of `dir` whose name does not start with `.`; none when it
+/// cannot be read.
+fn non_dot_children(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// The engine a failed build stands in with.

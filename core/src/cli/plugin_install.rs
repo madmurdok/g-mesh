@@ -106,7 +106,7 @@ pub fn install(args: &InstallArgs) -> Result<()> {
     let choice = match (args.with_server, args.no_server) {
         (true, _) => ServerChoice::Install,
         (_, true) => ServerChoice::Skip,
-        _ if io::stdin().is_terminal() => ServerChoice::Ask,
+        _ if io::stdin().is_terminal() && io::stdout().is_terminal() => ServerChoice::Ask,
         _ => ServerChoice::Skip,
     };
     language_server(&language, choice, &mut io::stdin().lock(), &mut out)
@@ -148,9 +148,10 @@ fn language_server(
                     root.display()
                 )?;
                 out.flush()?;
+                // End of input is a "no"; an empty line is the default "yes".
                 let mut reply = String::new();
-                answers.read_line(&mut reply)?;
-                matches!(reply.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
+                answers.read_line(&mut reply)? > 0
+                    && matches!(reply.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
             }
         };
     if install {

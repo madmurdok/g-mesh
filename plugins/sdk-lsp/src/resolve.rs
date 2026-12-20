@@ -151,38 +151,33 @@ pub const SERVERS_DIR_VAR: &str = "G_MESH_SERVERS_DIR";
 /// The [`Candidate::origin`] of a server found in the managed directory.
 pub const MANAGED_ORIGIN: &str = "the managed servers directory";
 
-/// The oldest Node major a managed npm server runs under. A `node` on `PATH`
-/// at least this new is used instead of the managed one.
-pub const MIN_NODE_MAJOR: u32 = 18;
-
 /// The managed servers directory: `$G_MESH_SERVERS_DIR` when set and
 /// non-empty, else `.g-mesh/servers` in the user's home directory (it does
 /// not follow `G_MESH_HOME`). `None` when neither can be told.
 ///
-/// Must agree with core's `cli::servers::servers_dir`, which writes there;
-/// plugins do not depend on core, so the rule is repeated here. The home
-/// directory is `$USERPROFILE` on Windows and `$HOME` elsewhere, the values
-/// core's `dirs::home_dir` reads in an ordinary session.
+/// Must agree with core's `language_servers::servers_dir`, which installs
+/// there; plugins do not depend on core, so the rule is repeated here, with
+/// the home directory from the same `dirs::home_dir` (on Unix it falls back
+/// to the passwd entry when `$HOME` is unset).
 pub fn servers_dir() -> Option<PathBuf> {
-    servers_dir_from(std::env::var_os(SERVERS_DIR_VAR), home_dir())
+    servers_dir_from(std::env::var_os(SERVERS_DIR_VAR), dirs::home_dir())
 }
 
 /// [`servers_dir`] from the override and the home directory, as given.
 pub fn servers_dir_from(overridden: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(dir) = overridden.filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(dir));
+        let dir = PathBuf::from(dir);
+        // Relative, it would resolve against this process's directory, which
+        // may be the indexed project; core refuses to install there too.
+        return dir.is_absolute().then_some(dir);
     }
     Some(home?.join(".g-mesh").join("servers"))
 }
 
-fn home_dir() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from)
-}
-
 /// The installed version directories of `server` under the managed `root`,
-/// newest name first. Dot-named entries (an install's staging directory) are
-/// never versions. Empty when nothing is installed.
+/// newest first by [`compare_versions`] (core's order too). Dot-named
+/// entries (an install's staging directory) are never versions. Empty when
+/// nothing is installed.
 pub fn managed_versions(root: &Path, server: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(root.join(server)) else { return Vec::new() };
     let mut versions: Vec<PathBuf> = entries
@@ -191,9 +186,34 @@ pub fn managed_versions(root: &Path, server: &str) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
         .collect();
-    versions.sort();
-    versions.reverse();
+    versions.sort_by(|a, b| {
+        let name = |path: &Path| {
+            path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        };
+        compare_versions(&name(b), &name(a))
+    });
     versions
+}
+
+/// Orders version directory names oldest first: runs of digits compare as
+/// numbers (`22.9.0` before `22.24.0`), everything else as text.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(name: &str) -> Vec<Result<u64, &str>> {
+        name.split(['.', '-']).map(|part| part.parse::<u64>().map_err(|_| part)).collect()
+    }
+    let (a, b) = (parts(a), parts(b));
+    for (x, y) in a.iter().zip(&b) {
+        let order = match (x, y) {
+            (Ok(x), Ok(y)) => x.cmp(y),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(x), Err(y)) => x.cmp(y),
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 /// The managed native binaries `<root>/<server>/<version>/bin/<bin>` (with the
@@ -249,23 +269,18 @@ pub fn npm_managed_candidates(
         .collect()
 }
 
-/// The Node a managed npm server runs under: `node` from `PATH` when it
-/// answers with a major of at least [`MIN_NODE_MAJOR`], else the managed
-/// `<root>/node/<version>/bin/node` when installed, else `node` (whose probe
-/// then fails with a reason). The same rule `g-mesh servers install` uses to
-/// decide whether to install Node.
+/// The Node a managed npm server runs under: the managed
+/// `<root>/node/<version>/bin/node` when installed, else `node` from `PATH`
+/// (whose probe fails with a reason when there is none). The managed one
+/// comes first
+/// because `g-mesh servers install` installs it beside every npm server, and
+/// the daemon's `PATH` may hold no Node, or another one, than the shell that
+/// ran the install.
 pub fn managed_node(root: &Path) -> PathBuf {
-    let path_node = PathBuf::from("node");
-    let recent = probe(&path_node, &[], PROBE_BUDGET).ok().and_then(|version| node_major(&version));
-    if recent.is_some_and(|major| major >= MIN_NODE_MAJOR) {
-        return path_node;
+    if let Some(node) = managed_binaries(root, "node", "node").into_iter().next() {
+        return node;
     }
-    managed_binaries(root, "node", "node").into_iter().next().unwrap_or(path_node)
-}
-
-/// The major version in `node --version`'s answer (`v22.1.0` is 22).
-pub fn node_major(version: &str) -> Option<u32> {
-    version.trim().trim_start_matches('v').split('.').next()?.parse().ok()
+    PathBuf::from("node")
 }
 
 /// Whether a manifest `command` is the server's own default name, the only

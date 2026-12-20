@@ -9,6 +9,15 @@ recommended); ADR 0046 written from section 6.
 - D3: "Копия g-mesh первой (Recommended)"
 - D4: "rustup, если он есть (Recommended)"
 
+## Owner decision (2026-12-20, GM-773 review M1)
+- D2 revised: "Always download our own Node (Recommended)". The daemon is
+  often started by an MCP client or an IDE whose `PATH` lacks the shell's
+  Node (nvm, fnm, Homebrew), so "fetch Node only when none is on `PATH`"
+  left pyright and vtsls without a Node in the daemon while
+  `g-mesh servers install` reported nothing to do. Now every install of
+  pyright or vtsls also installs the pinned Node, and the plugins run the
+  managed Node first.
+
 ## 1. Problem
 
 GM-754 found that pyright had been missing on the owner's machine for three
@@ -142,7 +151,9 @@ look there before `PATH`.
   - vtsls: 18 npm tarballs, each sha512 pinned (the same lock as the tests),
     unpacked into a `node_modules` tree; no `npm` needed, no install scripts
     run. ~27 MB.
-  - Node.js, only when no Node >= 18 is on `PATH`: one official archive,
+  - Node.js, with every install of pyright or vtsls, also when a Node is on
+    `PATH` (D2 as revised 2026-12-20; the plugins run this one first, so
+    the daemon's `PATH` does not matter): one official archive,
     sha256 pinned (nodejs.org publishes a GPG-signed `SHASUMS256.txt`;
     the pin is taken from it when the pin is bumped), keeping only
     `bin/node` (110 MB on darwin-x64). Download 26-36 MB.
@@ -285,9 +296,9 @@ command**, amending plugin-distribution.md and ADR 0032; ADR 0033 unchanged.
 >
 > **Decision.**
 > - D1. g-mesh keeps a managed server directory, `~/.g-mesh/servers/`
->   (`G_MESH_SERVERS_DIR` overrides), holding pyright, vtsls, and a Node
->   runtime when none >= 18 is on `PATH`, and rust-analyzer when `rustup`
->   is absent. Each artifact's version and digest are compiled into the
+>   (`G_MESH_SERVERS_DIR` overrides), holding pyright, vtsls, the pinned
+>   Node runtime they run under (installed with them even when a Node is on
+>   `PATH`; revised 2026-12-20), and rust-analyzer when `rustup` is absent. Each artifact's version and digest are compiled into the
 >   g-mesh binary and equal the test suite's pins (`plugins/*/package-lock.json`).
 > - D2. Only the person-run CLI fills it: `g-mesh servers install`, and the
 >   installer and `g-mesh plugins install`, which call it. The daemon, the
@@ -350,6 +361,9 @@ forget, g-mesh quietly works without it for that language.
 
 **D2. pyright and the TypeScript server need Node.js. What if the machine
 has none?**
+Revised 2026-12-20 (see "Owner decision" at the top): g-mesh always fetches
+its own Node with pyright or vtsls, and the plugins prefer it.
+
 - **(Recommended) g-mesh fetches its own Node (110 MB on disk, ~30 MB
   download) only when none is installed.** Python and TypeScript work on a
   clean machine. Risk: a second Node that gets security fixes only when

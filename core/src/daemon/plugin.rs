@@ -865,19 +865,23 @@ impl PluginProcess {
         semantic_suspended: bool,
     ) -> Result<FileChangeOutcome> {
         let mut reextracted = 0;
+        let mut semantic_complete = false;
         let mut owed = None;
         loop {
             let next = { self.pending().first().cloned() };
             let Some(file_path) = next else {
                 let outcome = match owed {
                     Some(reason) => FileChangeOutcome::ReindexLanguage { reason },
-                    None => FileChangeOutcome::Applied { reextracted },
+                    None => FileChangeOutcome::Applied { reextracted, semantic_complete },
                 };
                 self.relaunch_if_reindex_owed(&outcome);
                 return Ok(outcome);
             };
             match self.send_one(conn, &file_path, embedding, semantic_suspended, false).1? {
-                FileChangeOutcome::Applied { reextracted: count } => reextracted += count,
+                FileChangeOutcome::Applied { reextracted: count, semantic_complete: complete } => {
+                    reextracted += count;
+                    semantic_complete |= complete;
+                }
                 FileChangeOutcome::ReindexLanguage { reason } => owed = owed.or(Some(reason)),
             }
             self.remove_pending(&file_path);
@@ -941,7 +945,10 @@ impl PluginProcess {
         semantic_suspended: bool,
     ) -> Result<(StalenessOutcome, FileChangeOutcome)> {
         if !conn.with(|conn| staleness::is_stale(conn, &self.project_root, file_path))? {
-            return Ok((StalenessOutcome::AlreadyFresh, FileChangeOutcome::Applied { reextracted: 0 }));
+            return Ok((
+                StalenessOutcome::AlreadyFresh,
+                FileChangeOutcome::Applied { reextracted: 0, semantic_complete: false },
+            ));
         }
 
         let id = RequestId::Number(self.next_id.fetch_add(1, Ordering::SeqCst));
@@ -1247,7 +1254,7 @@ impl PluginProcess {
                 self.timeouts.file_changed,
                 &mut on_timeout,
             )
-            .map(|()| FileChangeOutcome::Applied { reextracted: 0 })
+            .map(|()| FileChangeOutcome::Applied { reextracted: 0, semantic_complete: false })
         } else {
             apply_file_change_diff(
                 reader,

@@ -36,7 +36,7 @@ use anyhow::{bail, Context, Result};
 use crate::config::ProjectConfig;
 use crate::daemon::plugin::PluginProcess;
 use crate::embedding::EmbeddingPipeline;
-use crate::ingest::apply::{FileChangeOutcome, SemanticPassOutcome};
+use crate::ingest::apply::{FileChangeOutcome, IncompleteWholeProjectPass, SemanticPassOutcome};
 use crate::ingest::staleness::{self, StalenessOutcome};
 use crate::paths::state_dir::StateDir;
 use crate::plugin_manifest::PluginManifest;
@@ -211,6 +211,15 @@ pub struct PluginSupervisor {
     /// the registry once this supervisor's lock is released
     /// ([`take_owed_reindex`](Self::take_owed_reindex)).
     owed_reindex: Mutex<Option<(String, String)>>,
+    /// Set when a whole-project pass came back incomplete without naming its
+    /// files ([`IncompleteWholeProjectPass`]), as a plugin whose engine could
+    /// not start answers. The next per-file pass answered complete moves it
+    /// to `owed_pass_due` ([`note`](Self::note)).
+    owed_pass_armed: AtomicBool,
+    /// The whole-project pass to ask again, run by the registry once this
+    /// supervisor's lock is released
+    /// ([`take_owed_semantic_pass`](Self::take_owed_semantic_pass)).
+    owed_pass_due: AtomicBool,
 }
 
 /// Keeps a [`PluginSupervisor`] from idling to sleep while it lives
@@ -264,6 +273,8 @@ impl PluginSupervisor {
             sampling_unavailable_logged: AtomicBool::new(false),
             semantic_holds: AtomicUsize::new(0),
             owed_reindex: Mutex::new(None),
+            owed_pass_armed: AtomicBool::new(false),
+            owed_pass_due: AtomicBool::new(false),
         }))
     }
 
@@ -409,7 +420,11 @@ impl PluginSupervisor {
         let inner = self.inner();
         let Some(process) = inner.process.as_ref() else { return Ok(None) };
         self.touch();
-        process.semantic_pass(conn, file_paths, file_count, &self.embedding).map(Some)
+        let outcome = process.semantic_pass(conn, file_paths, file_count, &self.embedding);
+        if outcome.as_ref().is_err_and(|err| err.downcast_ref::<IncompleteWholeProjectPass>().is_some()) {
+            self.owed_pass_armed.store(true, Ordering::SeqCst);
+        }
+        outcome.map(Some)
     }
 
     /// Tells the plugin a whole-project pass is owed, so it can start its
@@ -521,14 +536,36 @@ impl PluginSupervisor {
 
     /// Keeps the whole-language reindex `outcome` asks for, if any, for
     /// [`take_owed_reindex`](Self::take_owed_reindex); the first one asked
-    /// for wins, since one reindex covers every later edit too.
+    /// for wins, since one reindex covers every later edit too. A per-file
+    /// pass answered complete after an incomplete whole-project one makes
+    /// that whole-project pass due again
+    /// ([`take_owed_semantic_pass`](Self::take_owed_semantic_pass)): the
+    /// plugin's engine runs now (a language server was installed meanwhile),
+    /// and without it only edited files would get semantic edges until a
+    /// restart.
     fn note(&self, trigger: &str, outcome: FileChangeOutcome) {
-        if let FileChangeOutcome::ReindexLanguage { reason } = outcome {
-            let mut owed = self.owed_reindex.lock().unwrap();
-            if owed.is_none() {
-                *owed = Some((trigger.to_string(), reason));
+        match outcome {
+            FileChangeOutcome::ReindexLanguage { reason } => {
+                let mut owed = self.owed_reindex.lock().unwrap();
+                if owed.is_none() {
+                    *owed = Some((trigger.to_string(), reason));
+                }
             }
+            FileChangeOutcome::Applied { semantic_complete: true, .. } => {
+                if self.owed_pass_armed.swap(false, Ordering::SeqCst) {
+                    self.owed_pass_due.store(true, Ordering::SeqCst);
+                }
+            }
+            FileChangeOutcome::Applied { semantic_complete: false, .. } => {}
         }
+    }
+
+    /// Whether the whole-project pass is due again since the last call
+    /// ([`note`](Self::note)). The caller runs it
+    /// (`PluginRegistry::run_owed_semantic_pass`) outside this supervisor's
+    /// lock, which the pass takes.
+    pub(crate) fn take_owed_semantic_pass(&self) -> bool {
+        self.owed_pass_due.swap(false, Ordering::SeqCst)
     }
 
     /// The whole-language reindex a file change asked for since the last

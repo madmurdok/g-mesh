@@ -96,10 +96,10 @@ pub use config::{OverloadDisambiguation, SemanticConfig, ServerReadiness};
 pub use profile::ServerProfile;
 pub use reresolve::{reresolving, EngineBuilder};
 pub use resolve::{
-    is_bare, managed_binaries, managed_node, managed_versions, names_default_bin, node_major,
-    npm_candidates_on_path, npm_managed_candidates, probe, resolve, script_spellings, servers_dir,
-    servers_dir_from, Candidate, ManagedNpm, NpmServer, Resolved, HOST_SCRIPT_EXTENSIONS, MANAGED_ORIGIN,
-    MIN_NODE_MAJOR, NO_CWD_EXE_LOOKUP, PROBE_BUDGET, SERVERS_DIR_VAR, WINDOWS_SCRIPT_EXTENSIONS,
+    is_bare, managed_binaries, managed_node, managed_versions, names_default_bin, npm_candidates_on_path,
+    npm_managed_candidates, probe, resolve, script_spellings, servers_dir, servers_dir_from, Candidate,
+    ManagedNpm, NpmServer, Resolved, HOST_SCRIPT_EXTENSIONS, MANAGED_ORIGIN, NO_CWD_EXE_LOOKUP, PROBE_BUDGET,
+    SERVERS_DIR_VAR, WINDOWS_SCRIPT_EXTENSIONS,
 };
 
 /// Public only so an integration test can call it directly; a plugin never

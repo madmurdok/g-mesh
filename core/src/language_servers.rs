@@ -57,16 +57,27 @@ impl Language {
     }
 }
 
-/// `<root>`: `$G_MESH_SERVERS_DIR`, else `~/.g-mesh/servers`.
+/// `<root>`: `$G_MESH_SERVERS_DIR`, else `~/.g-mesh/servers`. A relative
+/// `$G_MESH_SERVERS_DIR` is an error: this command and the plugins run in
+/// different directories, so it would name two places, the plugins' one
+/// possibly inside the indexed project.
 pub fn servers_dir() -> Result<PathBuf> {
     if let Some(dir) = crate::knobs::os_non_empty(&crate::knobs::SERVERS_DIR) {
-        return Ok(PathBuf::from(dir));
+        let dir = PathBuf::from(dir);
+        anyhow::ensure!(
+            dir.is_absolute(),
+            "{} must be an absolute path, not {}",
+            crate::knobs::SERVERS_DIR.name,
+            dir.display()
+        );
+        return Ok(dir);
     }
     let home = dirs::home_dir().context("could not resolve home directory")?;
     Ok(home.join(".g-mesh").join("servers"))
 }
 
-/// The version directories of a server, sorted; dot-named ones are skipped.
+/// The version directories of a server, oldest first by
+/// [`compare_versions`]; dot-named ones are skipped.
 pub fn installed_versions(server_dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(server_dir) else { return Vec::new() };
     let mut versions: Vec<String> = entries
@@ -75,8 +86,29 @@ pub fn installed_versions(server_dir: &Path) -> Vec<String> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.'))
         .collect();
-    versions.sort();
+    versions.sort_by(|a, b| compare_versions(a, b));
     versions
+}
+
+/// Orders version directory names oldest first: runs of digits compare as
+/// numbers (`22.9.0` before `22.24.0`), everything else as text.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(name: &str) -> Vec<Result<u64, &str>> {
+        name.split(['.', '-']).map(|part| part.parse::<u64>().map_err(|_| part)).collect()
+    }
+    let (a, b) = (parts(a), parts(b));
+    for (x, y) in a.iter().zip(&b) {
+        let order = match (x, y) {
+            (Ok(x), Ok(y)) => x.cmp(y),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(x), Err(y)) => x.cmp(y),
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 /// `name` with this OS's executable suffix.
@@ -96,15 +128,44 @@ pub fn path_node() -> Option<(PathBuf, String, u32)> {
     Some((node, version, major))
 }
 
-/// rust-analyzer of the default rustup toolchain, when that component is
-/// installed.
-pub fn rustup_rust_analyzer() -> Option<PathBuf> {
-    let rustup = on_path("rustup")?;
-    let output = Command::new(rustup).args(["which", "rust-analyzer"]).stdin(Stdio::null()).output().ok()?;
+/// The rustup toolchain the Rust plugin runs rust-analyzer from: the
+/// `RUSTUP_TOOLCHAIN` this process has, else `rustup default`, asked from a
+/// directory no project configures, so a `rust-toolchain.toml` around the
+/// current directory does not count (`plugins/rust/src/semantic.rs`,
+/// `Toolchain::detect`, makes the same choice). `None` without rustup or a
+/// default toolchain.
+pub fn rustup_toolchain() -> Option<String> {
+    if let Some(pin) = crate::knobs::lookup("RUSTUP_TOOLCHAIN").filter(|pin| !pin.trim().is_empty()) {
+        return Some(pin);
+    }
+    let out = rustup(&["default"])?;
+    out.split_whitespace().next().map(str::to_string)
+}
+
+/// `rustup <args>` run in the system temp directory; its trimmed stdout when
+/// it succeeds and prints something.
+pub fn rustup(args: &[&str]) -> Option<String> {
+    let output = rustup_command(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!out.is_empty()).then_some(out)
+}
+
+/// A `rustup <args>` command run in the system temp directory, with stdin
+/// closed.
+pub fn rustup_command(args: &[&str]) -> Command {
+    let mut command = Command::new(on_path("rustup").unwrap_or_else(|| PathBuf::from("rustup")));
+    command.args(args).current_dir(std::env::temp_dir()).stdin(Stdio::null());
+    command
+}
+
+/// rust-analyzer of [`rustup_toolchain`], when that component is installed.
+pub fn rustup_rust_analyzer() -> Option<PathBuf> {
+    on_path("rustup")?;
+    let toolchain = rustup_toolchain()?;
+    let path = PathBuf::from(rustup(&["which", "--toolchain", &toolchain, "rust-analyzer"])?);
     version_line(&path).map(|_| path)
 }
 
@@ -396,16 +457,33 @@ fn is_rustup_proxy(path: &Path) -> bool {
     path.parent().is_some_and(|dir| dir.join(exe("rustup")).is_file())
 }
 
-/// A `rust-analyzer` component binary in any rustup toolchain, found by file
-/// checks alone (`$RUSTUP_HOME`, else `~/.rustup`).
+/// The `rust-analyzer` component binary of the toolchain the Rust plugin runs
+/// ([`rustup_toolchain`]), found by file checks alone: the toolchain is
+/// `RUSTUP_TOOLCHAIN`, else `default_toolchain` in rustup's `settings.toml`
+/// (`$RUSTUP_HOME`, else `~/.rustup`), and its directory is
+/// `toolchains/<name>` or `toolchains/<name>-<host>`.
 fn rustup_component_binary() -> Option<PathBuf> {
     let home = match crate::knobs::lookup_os("RUSTUP_HOME").filter(|value| !value.is_empty()) {
         Some(home) => PathBuf::from(home),
         None => dirs::home_dir()?.join(".rustup"),
     };
+    let toolchain = match crate::knobs::lookup("RUSTUP_TOOLCHAIN").filter(|pin| !pin.trim().is_empty()) {
+        Some(pin) => pin,
+        None => {
+            let settings = fs::read_to_string(home.join("settings.toml")).ok()?;
+            let settings: toml::Value = toml::from_str(&settings).ok()?;
+            settings.get("default_toolchain")?.as_str()?.to_string()
+        }
+    };
+    let prefix = format!("{toolchain}-");
     let entries = fs::read_dir(home.join("toolchains")).ok()?;
     entries
         .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name == toolchain.as_str() || name.starts_with(&prefix)
+        })
         .map(|entry| entry.path().join("bin").join(exe("rust-analyzer")))
         .find(|path| path.is_file())
 }
