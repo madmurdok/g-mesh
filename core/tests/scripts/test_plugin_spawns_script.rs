@@ -137,3 +137,79 @@ fn a_plugin_added_to_the_list_is_observed_and_rows_follow_the_list_order() {
         );
     }
 }
+
+fn observer(root: &Path, args: &[&str]) -> Output {
+    Command::new("bash")
+        .arg(root.join("scripts/test-plugin-spawns.sh"))
+        .args(args)
+        .current_dir(root)
+        .env("PATH", format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .output()
+        .expect("failed to run bash")
+}
+
+const MAP_FILE: &str = "scripts/test-plugin-spawns.txt";
+
+/// `observe --write` keeps the leading comment block of an existing map as
+/// written, and writes the built-in header only when the map is created.
+///
+/// Control: restore the unconditional built-in header in the observer's
+/// `if write:` block - the custom line is lost and this fails.
+#[test]
+fn write_keeps_the_maps_header_and_a_new_map_gets_the_built_in_one() {
+    let root = observer_root(WITH_FOO);
+    let map = root.path().join(MAP_FILE);
+
+    let output = observe_write(root.path());
+    assert!(output.status.success(), "{}", describe(&output));
+    let created = fs::read_to_string(&map).unwrap();
+    assert!(created.contains("# plugins/; `none` marks one that only reads plugin.toml)."), "{created}");
+
+    fs::write(&map, "# A custom first line.\n# And a second one.\nit:alpha typescript\n").unwrap();
+    let output = observe_write(root.path());
+    assert!(output.status.success(), "{}", describe(&output));
+    let rewritten = fs::read_to_string(&map).unwrap();
+    assert!(rewritten.starts_with("# A custom first line.\n# And a second one.\nit:alpha "), "{rewritten}");
+    assert!(!rewritten.contains("Core test modules"), "{rewritten}");
+    assert_eq!(map_row(root.path(), "it:alpha"), ["typescript", "foo", "go"], "{rewritten}");
+}
+
+/// `check` exits 1 on a row that lacks an observed plugin, prints the row as
+/// `observe --write` would write it, and never writes; it exits 0 on a map
+/// that lists every spawn (a wider row is only a warning), and refuses
+/// `--write`.
+///
+/// Control: let `check` exit 0 on a missing spawn, drop its diff print, or
+/// make it write the map - this fails.
+#[test]
+fn check_fails_on_a_stale_row_prints_the_fix_and_never_writes() {
+    let root = observer_root(WITH_FOO);
+    let map = root.path().join(MAP_FILE);
+
+    let stale = "# header\nit:alpha                                                typescript\nit:beta                                                 none\n";
+    fs::write(&map, stale).unwrap();
+    let output = observer(root.path(), &["check"]);
+    let text = describe(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("it:alpha spawns foo"), "{text}");
+    assert!(text.contains("it:alpha spawns go"), "{text}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let removed = stdout.lines().find(|l| l.starts_with("-it:alpha")).unwrap_or_else(|| panic!("{text}"));
+    let added = stdout.lines().find(|l| l.starts_with("+it:alpha")).unwrap_or_else(|| panic!("{text}"));
+    assert!(removed.ends_with("typescript"), "{text}");
+    assert!(added.ends_with("typescript foo go"), "{text}");
+    assert!(!stdout.contains("it:beta"), "{text}");
+    assert_eq!(fs::read_to_string(&map).unwrap(), stale, "check wrote the map");
+
+    let full = "# header\nit:alpha typescript foo go rust\nit:beta none\n";
+    fs::write(&map, full).unwrap();
+    let output = observer(root.path(), &["check"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("lists rust"), "{}", describe(&output));
+    assert_eq!(fs::read_to_string(&map).unwrap(), full, "check wrote the map");
+
+    let output = observer(root.path(), &["check", "--write"]);
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    assert_eq!(fs::read_to_string(&map).unwrap(), full, "check --write wrote the map");
+}
