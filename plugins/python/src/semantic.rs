@@ -210,8 +210,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use g_mesh_plugin_sdk::{walk_scope, SemanticEngine, WalkScope};
 use g_mesh_plugin_sdk_lsp::{
-    self as lsp, npm_candidates_on_path, Candidate, LspBridge, NpmServer, Resolved, SemanticConfig,
-    HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
+    self as lsp, npm_candidates_on_path, Candidate, LspBridge, ManagedNpm, NpmServer, Resolved,
+    SemanticConfig, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
 };
 
 /// The language id this plugin speaks, for `didOpen` and for log lines.
@@ -228,6 +228,14 @@ const CLI_BIN: &str = "pyright";
 /// because `pyright-langserver` has no `--version` (this module's doc,
 /// Decision 1).
 const PYRIGHT: NpmServer<'static> = NpmServer { bin: SERVER_BIN, twin: cli_twin };
+
+/// pyright as `g-mesh servers install python` lays it out: the language
+/// server entry point and its CLI twin, which answers `--version`.
+const MANAGED_PYRIGHT: ManagedNpm<'static> = ManagedNpm {
+    server: "pyright",
+    script: "node_modules/pyright/langserver.index.js",
+    probe_script: "node_modules/pyright/index.js",
+};
 
 /// The virtual-environment directory names looked for under the project root,
 /// in order.
@@ -306,20 +314,28 @@ fn add_project_settings(config: &mut SemanticConfig, root: &Path) {
 /// parameter so tests can exercise the Windows spellings from any host.
 fn resolve(command: &Path, script_extensions: &[&str]) -> Result<Resolved> {
     lsp::resolve(
-        candidates(command, script_extensions),
+        candidates(command, script_extensions, lsp::servers_dir().as_deref()),
         PROBE_BUDGET,
         "pyright",
-        "Install it with `npm install -g pyright` so pyright-langserver is on PATH (neither the \
-         project's node_modules nor npx is used: ADR 0032), or point [plugin.semantic] command in \
-         plugins/python/plugin.toml at a pyright-langserver",
+        "Install it with `g-mesh servers install python` (or `npm install -g pyright` so \
+         pyright-langserver is on PATH; neither the project's node_modules nor npx is used: ADR \
+         0032), or point [plugin.semantic] command in plugins/python/plugin.toml at a \
+         pyright-langserver",
     )
 }
 
-/// The spellings worth probing, in order - [`npm_candidates_on_path`] for
-/// pyright: `PATH` only, never the indexed project's own `node_modules/.bin`
-/// and never `npx` (Decision 1).
-fn candidates(command: &Path, script_extensions: &[&str]) -> Vec<Candidate> {
-    npm_candidates_on_path(command, &PYRIGHT, script_extensions)
+/// The spellings worth probing, in order. A path the manifest names is the
+/// only one. The default bare name is the managed copy under `servers` first
+/// ([`lsp::npm_managed_candidates`], run by Node), then
+/// [`npm_candidates_on_path`]: `PATH` only, never the indexed project's own
+/// `node_modules/.bin` and never `npx` (Decision 1).
+fn candidates(command: &Path, script_extensions: &[&str], servers: Option<&Path>) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    if let Some(root) = servers.filter(|_| lsp::names_default_bin(command, SERVER_BIN)) {
+        candidates.extend(lsp::npm_managed_candidates(root, &MANAGED_PYRIGHT, lsp::managed_node));
+    }
+    candidates.extend(npm_candidates_on_path(command, &PYRIGHT, script_extensions));
+    candidates
 }
 
 /// The CLI entry point beside a language-server one: `…/pyright-langserver`
@@ -456,7 +472,7 @@ mod tests {
     /// A bare name is `PATH` only: never a `node_modules/.bin`, never `npx`.
     #[test]
     fn a_bare_name_is_path_only_never_a_project_install_or_npx() {
-        let candidates = candidates(Path::new(SERVER_BIN), &[]);
+        let candidates = candidates(Path::new(SERVER_BIN), &[], None);
         assert_eq!(candidates.len(), 1, "{candidates:#?}");
 
         assert_eq!(candidates[0].command, PathBuf::from(SERVER_BIN), "the bare name stays a PATH lookup");
@@ -477,7 +493,7 @@ mod tests {
     /// server itself has no `--version` - see this module's doc, Decision 1.
     #[test]
     fn every_candidate_is_probed_through_the_cli_twin_and_never_the_server() {
-        for candidate in candidates(Path::new(SERVER_BIN), &WINDOWS_SCRIPT_EXTENSIONS) {
+        for candidate in candidates(Path::new(SERVER_BIN), &WINDOWS_SCRIPT_EXTENSIONS, None) {
             let (probe, args) = &candidate.probe;
             assert!(
                 !probe.to_string_lossy().contains("langserver"),

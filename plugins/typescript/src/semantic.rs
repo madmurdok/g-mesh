@@ -46,8 +46,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use g_mesh_plugin_sdk::SemanticEngine;
 use g_mesh_plugin_sdk_lsp::{
-    self as lsp, npm_candidates_on_path, Candidate, LspBridge, NpmServer, Resolved, SemanticConfig,
-    ServerProfile, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
+    self as lsp, npm_candidates_on_path, Candidate, LspBridge, ManagedNpm, NpmServer, Resolved,
+    SemanticConfig, ServerProfile, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
 };
 
 /// The language id this plugin speaks, for `didOpen` and for log lines.
@@ -89,6 +89,14 @@ const SERVER_BIN: &str = "vtsls";
 /// vtsls as an npm package. The server answers `--version` itself, so it is
 /// its own probe.
 const VTSLS: NpmServer<'static> = NpmServer { bin: SERVER_BIN, twin: same_binary };
+
+/// vtsls as `g-mesh servers install typescript` lays it out; the server
+/// answers `--version` itself.
+const MANAGED_VTSLS: ManagedNpm<'static> = ManagedNpm {
+    server: "vtsls",
+    script: "node_modules/@vtsls/language-server/bin/vtsls.js",
+    probe_script: "node_modules/@vtsls/language-server/bin/vtsls.js",
+};
 
 /// Builds the semantic engine for `root` - the
 /// [`SemanticEngineFactory`](g_mesh_plugin_sdk::SemanticEngineFactory) body,
@@ -136,20 +144,28 @@ fn prepare(config: &mut SemanticConfig) -> Result<()> {
 /// parameter so tests can exercise the Windows spellings from any host.
 fn resolve(command: &Path, script_extensions: &[&str]) -> Result<Resolved> {
     lsp::resolve(
-        candidates(command, script_extensions),
+        candidates(command, script_extensions, lsp::servers_dir().as_deref()),
         PROBE_BUDGET,
         "vtsls",
-        "Install it with `npm install -g @vtsls/language-server` so vtsls is on PATH (neither the \
-         project's node_modules nor npx is used: ADR 0032), or point [plugin.semantic] command in \
-         plugins/typescript/plugin.toml at a TypeScript language server",
+        "Install it with `g-mesh servers install typescript` (or `npm install -g \
+         @vtsls/language-server` so vtsls is on PATH; neither the project's node_modules nor npx is \
+         used: ADR 0032), or point [plugin.semantic] command in plugins/typescript/plugin.toml at a \
+         TypeScript language server",
     )
 }
 
-/// The spellings worth probing, in order - [`npm_candidates_on_path`] for
-/// vtsls: `PATH` only, never the indexed project's own `node_modules/.bin`
-/// and never `npx`.
-fn candidates(command: &Path, script_extensions: &[&str]) -> Vec<Candidate> {
-    npm_candidates_on_path(command, &VTSLS, script_extensions)
+/// The spellings worth probing, in order. A path the manifest names is the
+/// only one. The default bare name is the managed copy under `servers` first
+/// ([`lsp::npm_managed_candidates`], run by Node), then
+/// [`npm_candidates_on_path`]: `PATH` only, never the indexed project's own
+/// `node_modules/.bin` and never `npx`.
+fn candidates(command: &Path, script_extensions: &[&str], servers: Option<&Path>) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    if let Some(root) = servers.filter(|_| lsp::names_default_bin(command, SERVER_BIN)) {
+        candidates.extend(lsp::npm_managed_candidates(root, &MANAGED_VTSLS, lsp::managed_node));
+    }
+    candidates.extend(npm_candidates_on_path(command, &VTSLS, script_extensions));
+    candidates
 }
 
 /// vtsls's probe path: the server itself, which answers `--version`.
@@ -174,7 +190,7 @@ mod tests {
     /// is probed as itself, with no args of its own.
     #[test]
     fn a_bare_vtsls_is_path_only_in_every_spelling() {
-        let candidates = candidates(Path::new(SERVER_BIN), &WINDOWS_SCRIPT_EXTENSIONS);
+        let candidates = candidates(Path::new(SERVER_BIN), &WINDOWS_SCRIPT_EXTENSIONS, None);
         let spelled: Vec<(&str, PathBuf)> =
             candidates.iter().map(|candidate| (candidate.origin, candidate.command.clone())).collect();
         assert_eq!(

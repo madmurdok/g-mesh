@@ -87,6 +87,9 @@ use crate::sandbox::{self, SandboxOutcome, SandboxPolicy};
 /// The language id this plugin speaks, for `didOpen` and for log lines.
 const LANGUAGE: &str = "rust";
 
+/// The language server's default name, the manifest's `command`.
+const SERVER_BIN: &str = "rust-analyzer";
+
 /// How the bridge talks to rust-analyzer.
 pub const PROFILE: ServerProfile = ServerProfile {
     // rust-analyzer's start-up phases can be separated by more than the
@@ -961,8 +964,9 @@ fn script_proxy(cargo_home: &Path) -> Option<PathBuf> {
 
 /// The server to run, and the version string it answered with.
 ///
-/// A bare `command` (the manifest's default, `rust-analyzer`) is the pinned
-/// toolchain's own copy first, then a `PATH` install that is not a rustup
+/// A bare `command` (the manifest's default, `rust-analyzer`) is the managed
+/// copy `g-mesh servers install rust` put under `servers` first, then the
+/// pinned toolchain's own copy, then a `PATH` install that is not a rustup
 /// proxy - see [`candidates`].
 ///
 /// **Correction, GM-341:** an earlier version of this comment said
@@ -987,7 +991,7 @@ fn script_proxy(cargo_home: &Path) -> Option<PathBuf> {
 /// Each candidate's `--version` runs under [`PROBE_BUDGET`], like every
 /// plugin's, and is itself the probe: rust-analyzer answers `--version`.
 fn resolve(command: &Path, toolchain: &Toolchain) -> Result<lsp::Resolved> {
-    let candidates = candidates(command, toolchain)
+    let candidates = candidates(command, toolchain, lsp::servers_dir().as_deref())
         .into_iter()
         .map(|(command, origin)| Candidate {
             probe: (command.clone(), Vec::new()),
@@ -1000,22 +1004,30 @@ fn resolve(command: &Path, toolchain: &Toolchain) -> Result<lsp::Resolved> {
         candidates,
         PROBE_BUDGET,
         "rust-analyzer",
-        "Install it with `rustup component add rust-analyzer`, or point [plugin.semantic] command in \
-         plugins/rust/plugin.toml at one",
+        "Install it with `g-mesh servers install rust` (with rustup it runs `rustup component add \
+         rust-analyzer`), or point [plugin.semantic] command in plugins/rust/plugin.toml at one",
     )
 }
 
 /// The binaries worth probing, in order, with their origins.
 ///
-/// A path is the only candidate. A bare name is the pinned toolchain's
+/// A path is the only candidate. A bare name is the managed copy under
+/// `servers` when it is the default name, then the pinned toolchain's
 /// absolute binary, then the `PATH` lookup - unless that lookup is a rustup
 /// proxy ([`is_rustup_proxy`]): a proxy picks its toolchain from the working
 /// directory's `rust-toolchain.toml`, so it is never probed or run.
-fn candidates(command: &Path, toolchain: &Toolchain) -> Vec<(PathBuf, &'static str)> {
+fn candidates(command: &Path, toolchain: &Toolchain, servers: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     if !is_bare(command) {
         return vec![(command.to_path_buf(), "the path the manifest names")];
     }
     let mut candidates = Vec::new();
+    if let Some(root) = servers.filter(|_| lsp::names_default_bin(command, SERVER_BIN)) {
+        candidates.extend(
+            lsp::managed_binaries(root, "rust-analyzer", SERVER_BIN)
+                .into_iter()
+                .map(|path| (path, lsp::MANAGED_ORIGIN)),
+        );
+    }
     if let Some(path) = &toolchain.rust_analyzer {
         candidates.push((path.clone(), "rustup which"));
     }
@@ -1155,14 +1167,14 @@ mod tests {
     #[test]
     fn a_command_that_is_a_path_is_the_only_candidate() {
         let toolchain = Toolchain::detect();
-        assert_eq!(candidates(Path::new("/opt/ra/rust-analyzer"), &toolchain).len(), 1);
-        assert_eq!(candidates(Path::new("servers/rust-analyzer"), &toolchain).len(), 1);
+        assert_eq!(candidates(Path::new("/opt/ra/rust-analyzer"), &toolchain, None).len(), 1);
+        assert_eq!(candidates(Path::new("servers/rust-analyzer"), &toolchain, None).len(), 1);
     }
 
     /// Without rustup a bare name is the `PATH` lookup alone, as written.
     #[test]
     fn without_rustup_a_bare_name_is_a_path_lookup() {
-        let candidates = candidates(Path::new("rust-analyzer"), &Toolchain::default());
+        let candidates = candidates(Path::new("rust-analyzer"), &Toolchain::default(), None);
         assert_eq!(candidates, vec![(PathBuf::from("rust-analyzer"), "PATH")]);
     }
 
@@ -1171,7 +1183,7 @@ mod tests {
     #[test]
     fn with_rustup_the_pinned_binary_comes_first_and_no_proxy_follows() {
         let toolchain = Toolchain::detect();
-        let candidates = candidates(Path::new("rust-analyzer"), &toolchain);
+        let candidates = candidates(Path::new("rust-analyzer"), &toolchain, None);
         if let (Some(pinned), Some(first)) = (&toolchain.rust_analyzer, candidates.first()) {
             assert_eq!(first, &(pinned.clone(), "rustup which"), "{candidates:?}");
         }
@@ -2126,12 +2138,12 @@ mod tests {
         let toolchain = Toolchain { rustup: Some(root.join("rustup-home/rustup")), ..Toolchain::default() };
         for dir in ["other", "alias", "hard", "rustup-home"] {
             std::env::set_var("PATH", root.join(dir));
-            let found = candidates(Path::new("rust-analyzer"), &toolchain);
+            let found = candidates(Path::new("rust-analyzer"), &toolchain, None);
             assert!(found.is_empty(), "PATH={dir}: a proxy was offered: {found:?}");
         }
         std::env::set_var("PATH", root.join("own"));
         assert_eq!(
-            candidates(Path::new("rust-analyzer"), &toolchain),
+            candidates(Path::new("rust-analyzer"), &toolchain, None),
             vec![(root.join("own/rust-analyzer"), "PATH")],
             "sanity: a real binary on PATH is offered"
         );

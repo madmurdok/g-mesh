@@ -26,9 +26,14 @@ The structural tier always runs and never fails. The semantic tier runs when
 core asks for it and rust-analyzer is there.
 
 ```bash
-rustup component add rust-analyzer    # what the semantic tier needs
-rustup component add rust-src         # std, core and alloc for it (GM-603)
+g-mesh servers install rust           # what the semantic tier needs
 ```
+
+With rustup that runs `rustup component add rust-analyzer rust-src` on the
+default toolchain (rust-src gives it std, core and alloc); without rustup it
+puts the pinned rust-analyzer release in
+`~/.g-mesh/servers/rust-analyzer/<release>/bin/` (`G_MESH_SERVERS_DIR` moves
+it).
 
 std needs `rust-src` for the pinned toolchain: the plugin points
 rust-analyzer at that toolchain's sysroot (`cargo.sysroot`) and never
@@ -44,7 +49,9 @@ and restarting the daemon is enough to get the pass.
 A `rust-analyzer` on `PATH` is not proof of one: `~/.cargo/bin/rust-analyzer`
 is a rustup proxy that exists for every component rustup knows, installed or
 not, and exits 1 when the one behind it is missing. `src/semantic.rs` takes
-the absolute binary `rustup which --toolchain <default>` names, then a
+a path the manifest's `command` names as the only candidate; otherwise the
+managed copy above, then the absolute binary `rustup which --toolchain
+<default>` names, then a
 `PATH` install that is not a rustup proxy (it does not resolve to the
 `rustup` binary or sit beside it), and probes each with
 `--version` before believing it.

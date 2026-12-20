@@ -3,8 +3,14 @@
 A TypeScript/JavaScript plugin with a structural tier (extractor) and, since
 GM-325, a semantic tier driven by vtsls 0.3.0 over the SDK's generic
 `LspBridge`. `scripts/test-deps.sh typescript` installs vtsls (pinned in
-`package.json`). The semantic tier needs Node. This file lists what it does
-not see; the measurements are in `docs/results/gm-325-ts-semantic-gaps.md`.
+`package.json`) for the tests. For use, `g-mesh servers install typescript`
+puts the pinned vtsls in `~/.g-mesh/servers/vtsls/<version>/`
+(`G_MESH_SERVERS_DIR` moves it), plus a pinned Node only when no Node 18 or
+newer is on `PATH`; `npm install -g @vtsls/language-server` works too. The
+plugin takes a path the manifest's `command` names (the only candidate then),
+else the managed copy (`node .../bin/vtsls.js`), else `vtsls` on `PATH`, and
+probes each with `--version`; with none, the log line names `g-mesh servers
+install typescript`. This file lists what it does not see; the measurements are in `docs/results/gm-325-ts-semantic-gaps.md`.
 
 ## What it does not see
 
