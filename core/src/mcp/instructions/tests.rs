@@ -1,5 +1,15 @@
 use super::*;
 
+/// [`super::build`] with no language server missing.
+fn build(coverage: &Coverage) -> String {
+    super::build(coverage, &MissingServers::default())
+}
+
+/// [`super::cold_start`] with no language server missing.
+fn cold_start(root: &Path, walking: bool, cause: ColdCause, coverage: &Coverage) -> String {
+    super::cold_start(root, walking, cause, coverage, &MissingServers::default())
+}
+
 /// This module's own baseline rendering, byte for byte - transcribed by
 /// hand rather than derived from the paragraph constants, so a
 /// transcription slip in one of them cannot accidentally agree with

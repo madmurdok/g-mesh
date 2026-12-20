@@ -490,7 +490,7 @@ fn a_missing_rust_analyzer_is_reported_once_and_degrades_to_structural() {
     assert!(report.contains("no usable rust-analyzer"), "{report}");
     assert!(report.contains("rustup component add rust-analyzer"), "the remedy is named: {report}");
     assert!(
-        report.contains("structurally only for the rest of this process's life"),
+        report.contains("structurally until a language server is installed"),
         "and the consequence: {report}"
     );
 

@@ -60,6 +60,7 @@ use crate::gc::warning;
 use crate::index_health::{index_status, language_retries, language_section, semantic_pass_lines};
 pub use crate::index_health::{Coverage, IndexStatus, LanguageSection, Mode};
 use crate::indexing_status::{group_thousands, ProgressSnapshot};
+use crate::language_servers::{self, Presence, Probe};
 use crate::paths::state_dir::{read_pid_file, StateDir};
 use crate::plugin_manifest;
 use crate::storage::language_outcome::LanguageOutcome;
@@ -243,6 +244,32 @@ pub struct Report {
     /// cannot be read.
     pub embedding_model: Option<ResolvedModel>,
     pub rerank_model: RerankStatus,
+    /// The machine's language servers; `None` when the managed directory
+    /// cannot be resolved (no home directory).
+    pub servers: Option<ServersReport>,
+}
+
+/// Each language's server as the plugins would find it, independent of any
+/// index: [`Mode::Light`] checks files and `PATH` only, [`Mode::Full`] also
+/// runs each server's `--version`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServersReport {
+    /// The managed directory (`g-mesh servers install` fills it).
+    pub dir: PathBuf,
+    pub servers: Vec<Presence>,
+}
+
+fn servers_report(mode: Mode) -> Option<ServersReport> {
+    let dir = language_servers::servers_dir().ok()?;
+    let probe = match mode {
+        Mode::Light => Probe::Quick,
+        Mode::Full => Probe::Full,
+    };
+    let servers = language_servers::Language::ALL
+        .iter()
+        .map(|&language| language_servers::presence(&dir, language, probe, Some(&crate::cli::servers::PINS)))
+        .collect();
+    Some(ServersReport { dir, servers })
 }
 
 /// The rerank as `g-mesh status` reports it.
@@ -424,6 +451,7 @@ pub fn collect(project_root: &Path, mode: Mode) -> Result<Report> {
         languages: LanguagesReport { section, installed, retries },
         rerank_model: rerank_status(core, &state_dir, embed),
         embedding_model,
+        servers: servers_report(mode),
         project_root: project_root.to_path_buf(),
         state_dir,
     })
@@ -536,6 +564,12 @@ pub fn render(report: &Report) -> String {
     let _ = writeln!(out, "  last used:       {}", describe_last_used(report.last_used.as_ref()));
     let _ = writeln!(out, "  embedding model: {}", describe_embedding(report.embedding_model.as_ref()));
     let _ = writeln!(out, "  rerank model:    {}", describe_rerank(&report.rerank_model));
+    if let Some(servers) = &report.servers {
+        let _ = writeln!(out, "  language servers: {}", servers.dir.display());
+        for presence in &servers.servers {
+            let _ = writeln!(out, "    {}: {}", presence.language.name(), presence.describe());
+        }
+    }
 
     let index = &report.index;
     // A phase word or progress file whose daemon is not running was left

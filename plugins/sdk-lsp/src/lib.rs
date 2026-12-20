@@ -88,11 +88,13 @@ mod config;
 mod cwd_exe_lookup_windows_tests;
 mod position;
 mod profile;
+mod reresolve;
 mod resolve;
 
 pub use bridge::{Budgets, LspBridge};
 pub use config::{OverloadDisambiguation, SemanticConfig, ServerReadiness};
 pub use profile::ServerProfile;
+pub use reresolve::{reresolving, EngineBuilder};
 pub use resolve::{
     is_bare, managed_binaries, managed_node, managed_versions, names_default_bin, node_major,
     npm_candidates_on_path, npm_managed_candidates, probe, resolve, script_spellings, servers_dir,

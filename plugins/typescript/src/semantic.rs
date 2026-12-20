@@ -98,6 +98,13 @@ const MANAGED_VTSLS: ManagedNpm<'static> = ManagedNpm {
     probe_script: "node_modules/@vtsls/language-server/bin/vtsls.js",
 };
 
+/// The factory the plugin hands the SDK: [`engine`], built again after a
+/// failed start once `g-mesh servers install` changes the managed directory
+/// ([`lsp::reresolving`]).
+pub fn factory() -> g_mesh_plugin_sdk::SemanticEngineFactory {
+    lsp::reresolving(LANGUAGE, engine, Vec::new)
+}
+
 /// Builds the semantic engine for `root` - the
 /// [`SemanticEngineFactory`](g_mesh_plugin_sdk::SemanticEngineFactory) body,
 /// called on the first `semanticPass` and never before.

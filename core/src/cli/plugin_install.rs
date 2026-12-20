@@ -33,19 +33,29 @@
 //! the root as it was; a plugin already installed under that language is
 //! moved back if the final rename fails.
 //!
+//! # The language server
+//!
+//! After a successful install of a language g-mesh provisions a server for,
+//! `install` checks that server ([`language_servers::presence`]). When it is
+//! missing it installs it (`--with-server`), leaves it (`--no-server`), or
+//! asks on a terminal (default yes); with no terminal and no flag it installs
+//! nothing. It always ends with that language's
+//! [`Presence::install_line`](language_servers::Presence::install_line).
+//!
 //! Only a human runs these: nothing under `daemon` can call into `cli` (the
 //! dependency runs the other way), so discovery never installs or removes a
 //! plugin by itself.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{ArgGroup, Args};
 use sha2::{Digest, Sha256};
 
-use crate::cli::model;
+use crate::cli::{model, servers};
+use crate::language_servers::{self, Language, Probe};
 use crate::plugin_manifest;
 
 #[derive(Debug, Args)]
@@ -58,6 +68,13 @@ pub struct InstallArgs {
     /// one holding `plugin.toml`, named after its language). No network access.
     #[arg(long, value_name = "PATH")]
     pub from: Option<PathBuf>,
+    /// Also install the language server the plugin's semantic tier runs
+    /// (`g-mesh servers install <language>`) when it is missing, without asking.
+    #[arg(long, conflicts_with = "no_server")]
+    pub with_server: bool,
+    /// Do not install the language server, and do not ask.
+    #[arg(long)]
+    pub no_server: bool,
 }
 
 /// `<root>/<language>/plugin.toml`, the file discovery looks for.
@@ -75,17 +92,73 @@ const RESTART_HINT: &str =
 pub fn install(args: &InstallArgs) -> Result<()> {
     let root = install_root()?;
     let mut out = io::stdout().lock();
-    match (&args.from, &args.language) {
-        (Some(path), _) => install_from(path, &root, &mut out),
+    let language = match (&args.from, &args.language) {
+        (Some(path), _) => install_from(path, &root, &mut out)?,
         (None, Some(language)) => {
             let target = release_target().context(
                 "no plugin assets are published for this platform; install from a local archive \
                  or directory with `g-mesh plugins install --from <path>`",
             )?;
-            install_release(language, &root, &download_base(), env!("CARGO_PKG_VERSION"), target, &mut out)
+            install_release(language, &root, &download_base(), env!("CARGO_PKG_VERSION"), target, &mut out)?
         }
         (None, None) => bail!("name a language, or a local plugin with --from <path>"),
+    };
+    let choice = match (args.with_server, args.no_server) {
+        (true, _) => ServerChoice::Install,
+        (_, true) => ServerChoice::Skip,
+        _ if io::stdin().is_terminal() => ServerChoice::Ask,
+        _ => ServerChoice::Skip,
+    };
+    language_server(&language, choice, &mut io::stdin().lock(), &mut out)
+}
+
+/// What [`language_server`] does when the server is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerChoice {
+    Install,
+    Skip,
+    Ask,
+}
+
+/// Checks the language server of the plugin just installed for `language`,
+/// installs it per `choice` when it is missing (`answers` holds the reply to
+/// [`ServerChoice::Ask`]), and ends with its install line. A failed server
+/// install fails the command; the plugin stays installed.
+fn language_server(
+    language: &str,
+    choice: ServerChoice,
+    answers: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<()> {
+    let Some(server_language) = Language::from_id(language) else { return Ok(()) };
+    let root = language_servers::servers_dir()?;
+    let presence = language_servers::presence(&root, server_language, Probe::Full, Some(&servers::PINS));
+    // Go's server is the person's own toolchain, which g-mesh does not install.
+    let install = !presence.usable()
+        && server_language != Language::Go
+        && match choice {
+            ServerChoice::Install => true,
+            ServerChoice::Skip => false,
+            ServerChoice::Ask => {
+                write!(
+                    out,
+                    "The {language} semantic tier needs {}, which is missing. Install it into {} now \
+                     (g-mesh servers install {language})? [Y/n] ",
+                    presence.server,
+                    root.display()
+                )?;
+                out.flush()?;
+                let mut reply = String::new();
+                answers.read_line(&mut reply)?;
+                matches!(reply.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
+            }
+        };
+    if install {
+        return servers::install_and_report(&root, &[server_language], None, out)
+            .with_context(|| format!("the {language} plugin is installed, but its language server is not"));
     }
+    writeln!(out, "{}", presence.install_line(Some(true)))?;
+    Ok(())
 }
 
 /// Runs `g-mesh plugins remove <language>`.
@@ -139,6 +212,7 @@ fn asset_name(language: &str, version: &str, target: &str) -> String {
     format!("g-mesh-plugin-{language}-v{version}-{target}.tar.gz")
 }
 
+/// Installs `language`'s plugin from the release; returns the language.
 fn install_release(
     language: &str,
     root: &Path,
@@ -146,7 +220,7 @@ fn install_release(
     version: &str,
     target: &str,
     out: &mut impl Write,
-) -> Result<()> {
+) -> Result<String> {
     validate_language(language)?;
     let asset = asset_name(language, version, target);
     let release = format!("v{version}");
@@ -184,7 +258,8 @@ fn install_release(
     place(&staged, root, &staging, out)
 }
 
-fn install_from(path: &Path, root: &Path, out: &mut impl Write) -> Result<()> {
+/// Installs the plugin at `path`; returns its language.
+fn install_from(path: &Path, root: &Path, out: &mut impl Write) -> Result<String> {
     let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     if metadata.is_dir() {
         let language = directory_language(path)?;
@@ -427,7 +502,8 @@ fn validate_plugin_dir(dir: &Path, language: &str, source: &str) -> Result<()> {
 
 /// Moves the staged plugin to `<root>/<language>`, replacing an installed
 /// one only once the new one is in place.
-fn place(staged: &Path, root: &Path, staging: &Staging, out: &mut impl Write) -> Result<()> {
+/// Moves the validated plugin at `staged` into `root`; returns its language.
+fn place(staged: &Path, root: &Path, staging: &Staging, out: &mut impl Write) -> Result<String> {
     let language = staged.file_name().context("staged plugin has no directory name")?;
     let dest = root.join(language);
     let new_version = plugin_manifest::read_manifest(staged)?.plugin_version;
@@ -467,7 +543,7 @@ fn place(staged: &Path, root: &Path, staging: &Staging, out: &mut impl Write) ->
     }
     warn_if_shadowed(&language, root, out)?;
     writeln!(out, "{RESTART_HINT}")?;
-    Ok(())
+    Ok(language.into_owned())
 }
 
 /// Discovery takes a language from the first root that has it, so a copy in

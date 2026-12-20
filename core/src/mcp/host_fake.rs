@@ -93,6 +93,11 @@ impl McpHost for FakeHost {
         crate::languages::missing(&self.discovered).into_iter().map(|entry| entry.language).collect()
     }
 
+    /// None: a test's rendering does not depend on the machine's servers.
+    fn missing_servers(&self, _languages: &[String]) -> crate::mcp::MissingServers {
+        crate::mcp::MissingServers::default()
+    }
+
     fn path_coverage(&self, file_path: &str) -> Option<PathCoverage> {
         if self.discovered.language_for(file_path).is_some() {
             return None;

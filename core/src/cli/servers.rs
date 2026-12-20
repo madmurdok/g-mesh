@@ -39,9 +39,21 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use base64::Engine as _;
-use clap::{Args, ValueEnum};
+use clap::Args;
 
 use crate::cli::model::{self, HashAlgo};
+use crate::language_servers::{
+    exe, install_lines, installed_versions, on_path, path_node, rustup_rust_analyzer, version_line, Pins,
+    Probe, MIN_NODE_MAJOR,
+};
+pub use crate::language_servers::{servers_dir, Language};
+
+/// The pinned version of each managed server.
+pub const PINS: Pins = Pins {
+    pyright: pins::PYRIGHT_VERSION,
+    vtsls: pins::VTSLS_VERSION,
+    rust_analyzer: pins::RUST_ANALYZER_RELEASE,
+};
 
 #[rustfmt::skip]
 mod pins;
@@ -67,31 +79,6 @@ pub(super) struct PinnedFile {
     pub sha256: &'static str,
 }
 
-/// The lowest Node major that runs both pyright and vtsls.
-const MIN_NODE_MAJOR: u32 = 18;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-pub enum Language {
-    Python,
-    #[value(alias = "javascript")]
-    Typescript,
-    Rust,
-    Go,
-}
-
-impl Language {
-    const ALL: [Language; 4] = [Language::Python, Language::Typescript, Language::Rust, Language::Go];
-
-    fn name(self) -> &'static str {
-        match self {
-            Language::Python => "python",
-            Language::Typescript => "typescript",
-            Language::Rust => "rust",
-            Language::Go => "go",
-        }
-    }
-}
-
 #[derive(Debug, Args)]
 pub struct InstallArgs {
     /// Languages to install servers for; all of them when omitted.
@@ -114,15 +101,6 @@ pub struct LanguagesArgs {
     pub languages: Vec<Language>,
 }
 
-/// `<root>`: `$G_MESH_SERVERS_DIR`, else `~/.g-mesh/servers`.
-pub fn servers_dir() -> Result<PathBuf> {
-    if let Some(dir) = crate::knobs::os_non_empty(&crate::knobs::SERVERS_DIR) {
-        return Ok(PathBuf::from(dir));
-    }
-    let home = dirs::home_dir().context("could not resolve home directory")?;
-    Ok(home.join(".g-mesh").join("servers"))
-}
-
 fn selected(languages: &[Language]) -> Vec<Language> {
     if languages.is_empty() {
         return Language::ALL.to_vec();
@@ -133,7 +111,23 @@ fn selected(languages: &[Language]) -> Vec<Language> {
 pub fn install(args: &InstallArgs) -> Result<()> {
     let root = servers_dir()?;
     let languages = if args.all { Language::ALL.to_vec() } else { selected(&args.languages) };
-    install_into(&root, &languages, args.from.as_deref(), &mut io::stdout().lock())
+    install_and_report(&root, &languages, args.from.as_deref(), &mut io::stdout().lock())
+}
+
+/// Installs `languages`' servers into `root`, then prints one
+/// [`Presence::install_line`] per language, also after a failed install, so
+/// the last thing said is what each semantic tier will run.
+pub fn install_and_report(
+    root: &Path,
+    languages: &[Language],
+    from: Option<&Path>,
+    out: &mut impl Write,
+) -> Result<()> {
+    let result = install_into(root, languages, from, out);
+    for line in install_lines(root, languages, Probe::Full, Some(&PINS)) {
+        writeln!(out, "{line}")?;
+    }
+    result
 }
 
 pub fn status(args: &LanguagesArgs) -> Result<()> {
@@ -362,19 +356,6 @@ fn prune_other_versions(keep: &Path, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// The version directories of a server, sorted; dot-named ones are skipped.
-pub(crate) fn installed_versions(server_dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(server_dir) else { return Vec::new() };
-    let mut versions: Vec<String> = entries
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
-        .collect();
-    versions.sort();
-    versions
-}
-
 #[cfg(unix)]
 fn make_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -498,26 +479,10 @@ fn node_platform() -> Option<&'static str> {
     }
 }
 
-fn exe(name: &str) -> String {
-    if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    }
-}
-
 /// The managed Node binary of the pinned version, if installed.
 fn managed_node(root: &Path) -> Option<PathBuf> {
     let node = root.join("node").join(pins::NODE_VERSION).join("bin").join(exe("node"));
     node.is_file().then_some(node)
-}
-
-/// The `node` on PATH and its major version, when it runs.
-fn path_node() -> Option<(PathBuf, String, u32)> {
-    let node = on_path("node")?;
-    let version = version_line(&node)?;
-    let major = version.trim().trim_start_matches('v').split('.').next()?.parse().ok()?;
-    Some((node, version, major))
 }
 
 /// Makes sure a Node >= [`MIN_NODE_MAJOR`] exists: the one on PATH, else the
@@ -608,25 +573,6 @@ fn rustup_available() -> bool {
     on_path("rustup").is_some_and(|rustup| version_line(&rustup).is_some())
 }
 
-/// rust-analyzer of the default rustup toolchain, when that component is
-/// installed.
-fn rustup_rust_analyzer() -> Option<PathBuf> {
-    let rustup = on_path("rustup")?;
-    let output = Command::new(rustup).args(["which", "rust-analyzer"]).stdin(Stdio::null()).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    version_line(&path).map(|_| path)
-}
-
-/// The managed rust-analyzer of the pinned release, if installed.
-fn managed_rust_analyzer(root: &Path) -> Option<PathBuf> {
-    let path =
-        root.join("rust-analyzer").join(pins::RUST_ANALYZER_RELEASE).join("bin").join(exe("rust-analyzer"));
-    path.is_file().then_some(path)
-}
-
 /// With rustup: the `rust-analyzer` and `rust-src` components of the default
 /// toolchain (rustup checks its own manifest hashes). Without it: the pinned
 /// GitHub release asset into the managed directory.
@@ -687,28 +633,6 @@ fn install_rust_analyzer(root: &Path, from: Option<&Path>, out: &mut impl Write)
 }
 
 // ---------------------------------------------------------------------------
-// PATH probes
-
-/// The first `name` on PATH (on Windows also `name.exe`/`.cmd`/`.bat`).
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = crate::knobs::lookup_os("PATH")?;
-    let suffixes: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
-    std::env::split_paths(&path)
-        .flat_map(|dir| suffixes.iter().map(move |suffix| dir.join(format!("{name}{suffix}"))))
-        .find(|candidate| candidate.is_file())
-}
-
-/// The first line `<program> --version` prints, when it exits successfully.
-fn version_line(program: &Path) -> Option<String> {
-    let output = Command::new(program).arg("--version").stdin(Stdio::null()).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Some(text.lines().next().unwrap_or("").trim().to_string())
-}
-
-// ---------------------------------------------------------------------------
 // status and remove
 
 fn status_of(root: &Path, languages: &[Language], out: &mut impl Write) -> Result<()> {
@@ -726,47 +650,10 @@ fn status_of(root: &Path, languages: &[Language], out: &mut impl Write) -> Resul
         };
         writeln!(out, "  node: {line}")?;
     }
-    for &language in languages {
-        let line = match language {
-            Language::Python => npm_status(root, "pyright", pins::PYRIGHT_VERSION, "pyright", language),
-            Language::Typescript => npm_status(root, "vtsls", pins::VTSLS_VERSION, "vtsls", language),
-            Language::Rust => rust_status(root),
-            Language::Go => match on_path("go") {
-                Some(go) => format!("your Go toolchain ({})", go.display()),
-                None => "no `go` on PATH; install Go (https://go.dev/dl/)".to_string(),
-            },
-        };
-        writeln!(out, "  {}: {line}", language.name())?;
+    for line in install_lines(root, languages, Probe::Full, Some(&PINS)) {
+        writeln!(out, "  {line}")?;
     }
     Ok(())
-}
-
-fn npm_status(root: &Path, server: &str, version: &str, command: &str, language: Language) -> String {
-    let server_dir = root.join(server);
-    if server_dir.join(version).is_dir() {
-        return format!("{server} {version}, managed ({})", server_dir.join(version).display());
-    }
-    let fix = format!("`g-mesh servers install {}`", language.name());
-    if let Some(stale) = installed_versions(&server_dir).last() {
-        return format!("{server} {stale}, managed, but the pin is {version}; run {fix}");
-    }
-    match on_path(command) {
-        Some(path) => format!("{server} from PATH ({}); {fix} pins {version}", path.display()),
-        None => format!("{server} missing; run {fix}"),
-    }
-}
-
-fn rust_status(root: &Path) -> String {
-    if let Some(path) = managed_rust_analyzer(root) {
-        return format!("rust-analyzer {}, managed ({})", pins::RUST_ANALYZER_RELEASE, path.display());
-    }
-    if let Some(path) = rustup_rust_analyzer() {
-        return format!("rust-analyzer from rustup ({})", path.display());
-    }
-    match on_path("rust-analyzer").filter(|path| version_line(path).is_some()) {
-        Some(path) => format!("rust-analyzer from PATH ({})", path.display()),
-        None => "rust-analyzer missing; run `g-mesh servers install rust`".to_string(),
-    }
 }
 
 /// Deletes the managed servers of `languages`, or the whole managed directory

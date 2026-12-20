@@ -92,6 +92,7 @@ mod watcher_quiet_tests;
 mod wire_golden_tests;
 
 pub use self::host::{Activity, McpHost, PathCoverage};
+pub use self::instructions::MissingServers;
 
 // The embedding eval (`cli::embed_eval`) scores against the same ranking and
 // the same shipped floors the tools use, not copies of them.
@@ -621,11 +622,20 @@ impl GMeshMcpServer {
     /// `Phase::Failed` queries, since nothing holds the store after a failed
     /// walk. The present languages and the recorded outcomes are read under one
     /// store read. A failed read falls back to the no-I/O cold-start wording
-    /// for the part it could not read.
+    /// for the part it could not read. Each covered language whose language
+    /// server is missing on this machine is named with its fix
+    /// ([`McpHost::missing_servers`]).
     fn instructions(&self) -> String {
         let capabilities = self.host.receiver_call_capabilities();
         let missing = || self.host.missing_languages().into_iter().map(str::to_string).collect();
         let installed = || instructions::present_languages(capabilities.keys().cloned(), &capabilities);
+
+        let servers = |covered: &instructions::Covered| {
+            let (instructions::Covered::Indexed(languages) | instructions::Covered::Installed(languages)) =
+                covered;
+            let ids: Vec<String> = languages.iter().map(|present| present.language.clone()).collect();
+            self.host.missing_servers(&ids)
+        };
 
         let phase = self.indexing.phase();
         if let Phase::Unindexed | Phase::Walking = phase {
@@ -638,6 +648,7 @@ impl GMeshMcpServer {
                 phase == Phase::Walking,
                 self.indexing.cold_cause(),
                 &coverage,
+                &servers(&coverage.covered),
             );
         }
 
@@ -683,7 +694,7 @@ impl GMeshMcpServer {
                 instructions::Coverage { covered, uncovered: instructions::Uncovered::missing(missing()) }
             }
         };
-        instructions::build(&coverage)
+        instructions::build(&coverage, &servers(&coverage.covered))
     }
 
     #[tool(

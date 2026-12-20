@@ -304,6 +304,7 @@ fn a_report_renders_every_field_it_was_asked_for() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -356,6 +357,7 @@ fn an_interrupted_workspace_reindex_is_named() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -402,6 +404,7 @@ fn a_walked_index_with_no_completed_semantic_pass_is_called_out() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -454,6 +457,7 @@ fn a_recorded_semantic_pass_failure_is_shown_with_its_reason_instead_of_the_gene
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     });
 
     assert!(
@@ -666,6 +670,7 @@ fn a_daemon_mid_cold_start_walk_reports_the_walk_in_progress_not_a_cold_start_ow
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -719,6 +724,7 @@ fn phase_fixture(bulk_indexed: bool, phase: Option<&str>) -> Report {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     }
 }
 
@@ -941,6 +947,7 @@ fn a_dead_project_renders_as_such_without_pretending_to_know_pids() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -1042,6 +1049,7 @@ fn a_report_with_no_plugin_pid_files_renders_a_summary_line() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -1264,6 +1272,7 @@ fn a_project_with_no_suspension_marker_reports_none() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
     let rendered = render(&report);
     assert!(!rendered.contains("semantic ("), "{rendered}");
@@ -1302,6 +1311,7 @@ fn report_with(index: IndexStatus) -> Report {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     }
 }
 
@@ -1554,6 +1564,7 @@ fn the_json_report_has_exactly_the_documented_keys() {
             "formatVersion",
             "front",
             "index",
+            "languageServers",
             "languages",
             "lastUsed",
             "mode",

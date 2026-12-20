@@ -32,7 +32,8 @@ pub trait Activity: Send + Sync {
 ///   plugin process.
 ///
 /// Every other method takes no store lock and does no I/O except
-/// `path_coverage` (one `canonicalize`).
+/// `path_coverage` (one `canonicalize`) and `missing_servers` (file and
+/// `PATH` checks, no process started).
 pub trait McpHost: Activity + 'static {
     /// The canonicalized project root.
     fn project_root(&self) -> &Path;
@@ -44,6 +45,9 @@ pub trait McpHost: Activity + 'static {
     fn entry_points(&self) -> Vec<String>;
     /// Catalogued languages present in the project with no plugin installed.
     fn missing_languages(&self) -> Vec<&'static str>;
+    /// Which of `languages` (manifest ids) have no language server on this
+    /// machine.
+    fn missing_servers(&self, languages: &[String]) -> super::instructions::MissingServers;
     /// Why the index can hold nothing of `file_path`; `None` when nothing
     /// explains an empty answer.
     fn path_coverage(&self, file_path: &str) -> Option<PathCoverage>;

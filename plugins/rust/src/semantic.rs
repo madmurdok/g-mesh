@@ -139,6 +139,29 @@ pub fn engine(root: &Path) -> Result<Box<dyn SemanticEngine>> {
     engine_with(root, Path::new("/proc/self/exe"))
 }
 
+/// The factory the plugin hands the SDK: [`engine`], built again after a
+/// failed start once the managed directory or a rustup toolchain's `bin`
+/// changes, as `g-mesh servers install rust` does ([`lsp::reresolving`]).
+pub fn factory() -> g_mesh_plugin_sdk::SemanticEngineFactory {
+    lsp::reresolving(LANGUAGE, engine, rustup_bin_dirs)
+}
+
+/// Every rustup toolchain's `bin` directory (`$RUSTUP_HOME`, else
+/// `~/.rustup`), where `rustup component add rust-analyzer` puts the server.
+fn rustup_bin_dirs() -> Vec<PathBuf> {
+    let home =
+        std::env::var_os("RUSTUP_HOME").filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| {
+            let user = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            std::env::var_os(user)
+                .filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".rustup"))
+        });
+    let Some(Ok(entries)) = home.map(|home| std::fs::read_dir(home.join("toolchains"))) else {
+        return Vec::new();
+    };
+    entries.flatten().map(|entry| entry.path().join("bin")).collect()
+}
+
 /// [`engine`] with the Linux trampoline run by `launcher`, as
 /// [`server_config_with`]: a test process is not the plugin binary.
 /// Ignored on other OSes.
