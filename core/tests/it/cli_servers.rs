@@ -176,9 +176,14 @@ fn installing_python_downloads_the_managed_node_although_node_is_on_path() {
     let output = machine.run(&["servers", "install", "python"]);
 
     let all = output.all();
-    if all.contains("publishes no Node build") {
-        return; // a platform with no Node build is the documented exception
+    // nodejs.org publishes a build for these targets (servers/pins.rs NODE_FILES);
+    // only elsewhere does a PATH Node stand in.
+    let has_node_build = cfg!(any(target_os = "macos", target_os = "linux", target_os = "windows"))
+        && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+    if !has_node_build {
+        return;
     }
+    assert!(!all.contains("publishes no Node build"), "this platform has a pinned Node build: {all}");
     assert!(!output.status.success(), "no network, so the download fails: {all}");
     assert!(output.stdout.contains("node: installing"), "{all}");
     assert!(!all.contains("from PATH"), "the PATH Node is not what gets used: {all}");
