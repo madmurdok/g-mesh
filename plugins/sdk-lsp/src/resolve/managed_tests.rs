@@ -36,10 +36,10 @@ fn managed_node_at(root: &Path, version: &str) -> PathBuf {
 #[test]
 fn a_non_empty_override_names_the_directory_and_an_empty_one_is_unset() {
     let home = Some(PathBuf::from("/home/u"));
-    assert_eq!(
-        servers_dir_from(Some(OsString::from("/srv/servers")), home.clone()),
-        Some(PathBuf::from("/srv/servers"))
-    );
+    // Absolute on this platform: a Unix-style "/srv/servers" has no drive on Windows.
+    let absolute = std::env::temp_dir().join("srv").join("servers");
+    assert!(absolute.is_absolute());
+    assert_eq!(servers_dir_from(Some(absolute.clone().into_os_string()), home.clone()), Some(absolute));
     assert_eq!(
         servers_dir_from(Some(OsString::new()), home.clone()),
         Some(PathBuf::from("/home/u/.g-mesh/servers")),
