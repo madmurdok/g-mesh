@@ -128,9 +128,9 @@ separator, which ADR 0015 forbids core to do. So it is stored.
   needed):
 
   ```sql
-  -- A container scope some placeholder waits at that holds no node, with the
+  -- A container scope some placeholder with a scopePath waits at, with the
   -- containers it resolves to through re-exports for any requester
-  -- (resolved = '' when it resolves to none). Written by the symbol linker
+  -- (resolved = '' when it holds a node itself or resolves to none). Written by the symbol linker
   -- only; link_all rebuilds it. Read by link_diff's alias triggers.
   CREATE TABLE IF NOT EXISTS scope_aliases (
       language  TEXT NOT NULL,
@@ -219,11 +219,17 @@ per `(scope, requester)` like `provides`):
    `None`.
 2. **Each remaining segment** `s` (name and separator) from current module
    `C`, until the path ends:
-   - **child:** `C + s.sep + s.name` exists -> it is the new `C`;
+   - **child:** `C + s.sep + s.name` exists, or `C` declares a `Module`
+     node of that qualifiedName (`mod s;` whose file is not indexed) -> it
+     is the new `C`. A local `mod` shadows a glob import in Rust, so a
+     declared module is never rebased through `C`'s rows;
    - **re-export:** otherwise `binding_hops(Container C, s.name, requester,
      budget)` (the existing function: the requester-visibility check of
      `container(..)` rows, named rows shadowing globs per ADR 0020, Python's
-     later-binding rule). Each hop to `(Container K, Name n)` names the
+     later-binding rule). In a path segment a named row keyed `*` (`pub use
+     krate as x;`) shadows globs like any named row; in a name walk it does
+     not, since Rust keeps a crate alias apart from an item of the same name
+     a glob brings. Each hop to `(Container K, Name n)` names the
      module `K + s.sep + n` if that exists; if not, that `(K, n)` is followed
      the same way (a chain: `pub use a::x;` where `a::x` is itself `pub use
      b::x;`). A hop to a file scope, or under a `qualifiedName` key, is
@@ -256,15 +262,24 @@ the cap.
   `g_mesh`).
 
 **Union mode** for the triggers: `rebase_all(scope, path) -> BTreeSet<String>`
-runs the same step with no requester: every row followed whatever its
-visibility, every module kept rather than requiring one. It is what
-`scope_aliases.resolved` stores: the containers a scope can mean for *some*
-requester. Over-inclusive by design, like every `link_diff` trigger.
+runs the same step with no requester: the named-over-glob shadowing applied
+(it does not depend on the requester, and without it a named row that leads
+nowhere, added beside a glob, would leave the set unchanged while every
+requester's answer goes), then every remaining row followed whatever its
+visibility, every module kept rather than requiring one. A segment that
+resolves to nothing makes the whole set empty, never the prefix reached so
+far. It is what `scope_aliases.resolved` stores: the containers a scope can
+mean for *some* requester. Over-inclusive by design, like every `link_diff`
+trigger.
 
-`link` (`:1280`) collects, per pass, the alias scopes it called `rebase` for
-(scope present, no node), and before the savepoint commits writes their
-`rebase_all` rows (`refresh_scope_aliases`, below), replacing that scope's
-old rows. `link_all` (`:679`) deletes every `scope_aliases` row first,
+`link` (`:1280`) collects, per pass, every container scope with a
+`scopePath` it decided a placeholder at, whether it holds a node or not, and
+before the savepoint commits writes their `rebase_all` rows, replacing that
+scope's old rows (a scope that holds a node gets one `''` row). Keeping the
+scopes that hold a node is what lets trigger 8 see a local module replaced
+by a re-export: its row goes from `''` to the re-exported module, and the
+placeholders there (linked to the deleted module's items, or unresolved
+because the local module lacked the name) wake. `link_all` (`:679`) deletes every `scope_aliases` row first,
 inside the same savepoint.
 
 ### What it does not do (stated, not silent)
@@ -304,7 +319,8 @@ non-empty: a node's kind is gone by then, and an emptied module or a removed
 row both arrive as deletes), or brings a container into existence (the same
 `memberCount` test `requesters_below_new_containers` uses, factored out as
 `new_containers(conn, diff)`). For every `scope_aliases` scope (all
-languages: the table is small), `rebase_all` is recomputed; a scope whose
+languages; one row per distinct scope with a `scopePath`, and a scope that
+holds a node costs one memoized indexed lookup), `rebase_all` is recomputed; a scope whose
 set differs from its stored rows has its rows replaced, and every
 placeholder at it (`placeholder_targets` by `idx_targets_scope`, scope kind
 `container`, its language) joins `ids`. A woken placeholder is re-decided
@@ -340,9 +356,11 @@ heals it. `link_all_and_link_diff_agree_on_the_same_end_state` gains an
 alias sequence (row added, declaration added, row removed) to hold the two
 to the same edges.
 
-**Cost.** Trigger 8 re-resolves every alias scope, a handful of memoized
-indexed lookups each: 173 scopes here, on diffs that touch a `use` line or
-delete a node. Trigger 9 is one indexed probe per address. The verify slice
+**Cost.** Trigger 8 re-resolves every stored scope, a handful of memoized
+indexed lookups for each alias scope (173 here) and one for each scope that
+holds a node (every distinct Rust container scope with two or more segments
+that a placeholder waits at), on diffs that touch a `use` line or delete a
+node. Trigger 9 is one indexed probe per address. The verify slice
 times `link_diff` on a `use`-line edit in this repo against the base
 (`uptime` and `/usr/bin/time -p` recorded).
 
@@ -352,7 +370,8 @@ alias placeholder of the language (4,216 here, about a third of the Rust
 container placeholders, growing with the project) on each such diff, and
 trigger 9 would have to re-resolve all alias scopes on every diff to know
 which module is whose image. The table keeps both proportional to the
-number of distinct alias scopes, at the cost of one derived table.
+number of distinct scopes with a `scopePath` (one cheap lookup for each that
+holds a node), at the cost of one derived table.
 
 ## 5. Plugins
 
@@ -364,7 +383,8 @@ plugin's targets ("every target this plugin builds"). It sets
 plugin owns its separator, so the split is its own business (ADR 0015 binds
 core). Always-on rather than "only when the plugin cannot find the module in
 its own project model": a scope that stops existing later (a local `mod`
-replaced by a `pub use`) then needs no re-extraction of its users, and the
+replaced by a `pub use`) then needs no re-extraction of its users, and its
+stored row (section 3, `link`) lets trigger 8 relink them, and the
 cost is ~12k short TEXT values in this repo. Re-export rows built through
 the same function carry it too; core ignores it there until the hop
 follow-up. An `orphan:<path>::<fn>` scope gets a two-segment path whose

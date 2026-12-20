@@ -24,16 +24,18 @@ Core cannot split the scope key on `::` either (ADR 0015).
 - When a placeholder finds nothing in its scope and carries a `scopePath`,
   core takes the deepest prefix of the path that holds a node and resolves
   each remaining segment to exactly one module: a child module if it holds a
-  node, otherwise through the current module's re-export rows (visibility,
+  node or its parent declares it, otherwise through the current module's re-export rows (visibility,
   named-over-glob shadowing and chains as in the re-export walk; one shared
   budget of `MAX_REEXPORT_DEPTH` hops and one visited set). It then links
   from that module, where a `qualifiedName` key's head may be declared by the
   module itself.
 - A named re-export row whose key is `*` (`pub use krate as x;`) means
   "this name is that module": the resolver steps into it, the name walk
-  never follows it.
-- The linker keeps a derived table `scope_aliases` (each alias scope and the
-  containers it resolves to for any requester), so `link_diff` can wake the
+  never follows it, and it shadows globs only in a path segment, never for a
+  name walk.
+- The linker keeps a derived table `scope_aliases` (each container scope a
+  placeholder with a `scopePath` waits at, and the containers it resolves to
+  for any requester, none while it holds a node itself), so `link_diff` can wake the
   placeholders of a scope whose meaning changed and map a declaration added
   in the resolved module onto the alias scope where its users wait.
 

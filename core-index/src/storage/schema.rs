@@ -447,11 +447,12 @@ CREATE TABLE IF NOT EXISTS placeholder_also_scopes (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_also_scopes_scope ON placeholder_also_scopes(scope);
 
--- A container scope some placeholder waits at that holds no node, with the
+-- A container scope some placeholder with a `scopePath` waits at, with the
 -- containers it resolves to through re-exports for any requester
--- (`resolved = ''` when it resolves to none). Written by the symbol linker
--- only; `link_all` rebuilds it. Read by `link_diff`'s alias triggers, which
--- need each scope's answer from before the diff.
+-- (`resolved = ''` when it holds a node itself or resolves to none). Written
+-- by the symbol linker only; `link_all` rebuilds it. Read by `link_diff`'s
+-- alias triggers, which need each scope's answer from before the diff,
+-- including that a scope held a node, to see it turn into an alias.
 --
 -- Keyed by scope, not by placeholder node, so no node delete has to clean it:
 -- a row whose scope lost its last placeholder costs one extra re-resolution
