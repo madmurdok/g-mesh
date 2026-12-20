@@ -4,8 +4,12 @@
 # `scripts/test-sections.sh filter core-spawns-<plugin>`. Why a map:
 # docs/adr/0031-local-test-runs.md.
 #
-#   scripts/test-plugin-spawns.sh observe [--profile P] [--write | -E <filterset>]
+#   scripts/test-plugin-spawns.sh observe [--profile P] [--features F] [--write | -E <filterset>]
+#   scripts/test-plugin-spawns.sh check [--profile P] [--features F] [-E <filterset>]
 #
+# `check` is `observe` that never writes (full CI runs it, so a stale row
+# fails there). `--features F` is passed to the cargo build, so a run after
+# `cargo nextest run --workspace --features F --no-run` reuses that build.
 # `-E` observes only the core tests that also match <filterset> (a hand check
 # of a few modules); it never writes, and reports no unexercised entries.
 #
@@ -20,10 +24,12 @@
 # The log and the observed map stay in <target>/plugin-spawns/.
 #
 # Without --write it compares the observation with the map: a spawn the map
-# lacks is an error (exit 1), a map entry nothing exercised is a warning. With
-# --write it writes the map: one row per `core/tests/it` module (`none` when it
+# lacks is an error (exit 1, and the rows to fix are printed as a diff), a map
+# entry nothing exercised is a warning. With --write it writes the map: one row per `core/tests/it` module (`none` when it
 # spawned nothing), `lib:`/`scripts:` rows only for modules that spawned; a
-# plugin an existing row lists is kept (rows of removed `it` modules go).
+# plugin an existing row lists is kept (rows of removed `it` modules go). The
+# map's leading comment block is kept as it is; the built-in header is written
+# only when the map is created.
 #
 # Invariants:
 # - Nothing rebuilds while the wrappers are installed: a cargo build re-links
@@ -42,7 +48,8 @@ OUT="$TARGET/plugin-spawns"
 REAL_SUFFIX=.observe-real
 
 usage() {
-	echo "usage: scripts/test-plugin-spawns.sh observe [--profile P] [--write | -E <filterset>]" >&2
+	echo "usage: scripts/test-plugin-spawns.sh observe [--profile P] [--features F] [--write | -E <filterset>]" >&2
+	echo "       scripts/test-plugin-spawns.sh check [--profile P] [--features F] [-E <filterset>]" >&2
 }
 
 die() {
@@ -92,7 +99,7 @@ EOF
 }
 
 cmd_observe() {
-	local profile=default write=0 only=""
+	local profile=default write=0 check=0 only="" features=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--profile)
@@ -103,8 +110,20 @@ cmd_observe() {
 			profile="$2"
 			shift 2
 			;;
+		--features)
+			[ $# -ge 2 ] || {
+				usage
+				exit 2
+			}
+			features=(--features "$2")
+			shift 2
+			;;
 		--write)
 			write=1
+			shift
+			;;
+		--check)
+			check=1
 			shift
 			;;
 		-E)
@@ -122,6 +141,7 @@ cmd_observe() {
 		esac
 	done
 	[ "$write" -eq 0 ] || [ -z "$only" ] || die "--write and -E are exclusive: a partial run cannot write the map"
+	[ "$write" -eq 0 ] || [ "$check" -eq 0 ] || die "check never writes the map: use observe --write"
 	command -v python3 >/dev/null || die "python3 is required"
 	cargo nextest --version >/dev/null 2>&1 || die "cargo-nextest is not installed"
 
@@ -140,7 +160,7 @@ cmd_observe() {
 	[ -z "$only" ] || filter="($filter) & ($only)"
 
 	echo "== building and listing the workspace's test binaries"
-	cargo nextest list --workspace --list-type binaries-only --message-format json >"$OUT/binaries.json"
+	cargo nextest list --workspace ${features[@]+"${features[@]}"} --list-type binaries-only --message-format json >"$OUT/binaries.json"
 	cargo metadata --format-version 1 --all-features --no-deps >"$OUT/cargo-metadata.json"
 
 	trap restore_binaries EXIT
@@ -231,34 +251,54 @@ if write:
             continue
         merged.setdefault(key, set()).update(plugins)
     rows = [row(k, merged[k]) for k in sorted(merged, key=order)]
-    header = (
+    # The leading comment block of an existing map is its own text: kept, so
+    # the built-in header below cannot overwrite a later edit of it.
+    header = []
+    for line in map_lines:
+        if line.split("#", 1)[0].strip():
+            break
+        header.append(line)
+    header = header or [
         "# Core test modules and the real plugin processes they start.\n"
         "# Read by `scripts/test-sections.sh filter core-spawns-<plugin>`; written\n"
         "# and checked by `scripts/test-plugin-spawns.sh observe`.\n"
         "#\n"
         "# <binary>:<module>   <plugins it spawns, or none>\n"
         "# binary: it (core/tests/it, one row per module), scripts (core/tests/scripts),\n"
-        "# lib (lib test modules of g-mesh, g-mesh-index and g-mesh-embed; only those that spawn a plugin).\n"
+        "# lib (lib test modules of g-mesh, g-mesh-index and g-mesh-embed that spawn a plugin or read\n"
+        "# plugins/; `none` marks one that only reads plugin.toml).\n"
         "# `observe --write` adds what it sees and never drops a listed plugin.\n"
-    )
-    open(map_path, "w").writelines([header] + rows)
+    ]
+    open(map_path, "w").writelines(header + rows)
     print(f"== wrote {map_path} ({len(rows)} rows)")
     sys.exit(0)
 
 errors = 0
+stale = []
 for key in sorted(observed, key=order):
     if key not in mapped:
         if observed[key] or key.startswith("it:"):
             print(f"error: {key} has no row in {map_path} (observed: {' '.join(sorted(observed[key])) or 'none'})")
             errors += 1
+            stale.append(key)
         continue
-    for p in sorted(observed[key] - mapped[key]):
+    missing = sorted(observed[key] - mapped[key])
+    for p in missing:
         print(f"error: {key} spawns {p}, its row does not list it")
         errors += 1
+    if missing:
+        stale.append(key)
 for key in sorted(mapped, key=order) if not partial else []:
     for p in sorted(mapped[key] - observed.get(key, set())):
         print(f"warning: {key} lists {p}, no test of it spawned {p} in this run")
 if errors:
+    # The rows to fix, as `observe --write` would write them.
+    print(f"--- {map_path}")
+    print("+++ observed")
+    for key in stale:
+        if key in mapped:
+            print("-" + row(key, mapped[key]), end="")
+        print("+" + row(key, mapped.get(key, set()) | observed[key]), end="")
     sys.exit(f"test-plugin-spawns: {errors} spawn(s) missing from {map_path}")
 print(f"== {map_path} covers every observed spawn")
 PY
@@ -268,6 +308,10 @@ case "${1:-}" in
 observe)
 	shift
 	cmd_observe "$@"
+	;;
+check)
+	shift
+	cmd_observe --check "$@"
 	;;
 *)
 	usage
