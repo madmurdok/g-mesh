@@ -204,6 +204,10 @@
 #     bump, or its version being lower than at that tag
 #   - plugins/go's plugin.toml `plugin_version` disagreeing with the Go
 #     plugin's own `pluginVersion` const (GM-303)
+#   - core/src/cli/servers/pins.rs's npm pins (the pyright and vtsls tarballs
+#     `g-mesh servers install` downloads) differing from
+#     plugins/python/package-lock.json and plugins/typescript/package-lock.json,
+#     the versions the suite tested (`scripts/server-pins.sh --check`, ADR 0046)
 #   - core's own normal dependency graph reaching serde_json's
 #     `preserve_order` feature (GM-302) - see that comment above for why this
 #     is checked directly instead of trusted to stay absent
@@ -595,6 +599,14 @@ check_self_versioned_plugin_versions() {
 # flips this command's count from 0 to 1 and this function from passing to
 # dying - see GM-302's completion notes for the transcript. Reverted before
 # that commit; core's `serde_json` line is untouched by this task.
+# The npm pins `g-mesh servers install` downloads must be the versions the
+# test suite installed with `npm ci`; offline, from the two lockfiles.
+check_server_pins() {
+	bash "$REPO_ROOT/scripts/server-pins.sh" --check ||
+		die "core/src/cli/servers/pins.rs disagrees with the package-lock.json files - run scripts/server-pins.sh, commit the result on the release branch, and merge again"
+	log "server pins equal the lockfiles: scripts/server-pins.sh --check"
+}
+
 check_core_feature_isolation() {
 	local runtime_hits
 	runtime_hits="$(cargo tree -p g-mesh -e normal,features,no-proc-macro 2>/dev/null | grep -c preserve_order || true)"
@@ -955,6 +967,10 @@ main() {
 	# below rather than after it - see this script's header comment and
 	# the function's own for the full investigation.
 	check_core_feature_isolation
+
+	# Offline and fast: the servers `g-mesh servers install` fetches are the
+	# ones the suite tested.
+	check_server_pins
 
 	# The suite and the sections' partition check ran on GitHub CI (see the
 	# header comment).
