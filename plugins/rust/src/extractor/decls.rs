@@ -693,6 +693,9 @@ impl Declarer<'_, '_> {
         let target = resolve_module_path(&[Seg::Name(name)], module, self.model, self.project);
         let alias = item.child_by_field_name("alias").map(|alias| text(alias, self.source));
         self.bind_crate_alias(&target, alias, module);
+        if visibility_modifier(item).is_some() {
+            self.republish_crate(&target, alias, module, range);
+        }
         self.import_edge(target, name, range);
     }
 
@@ -702,6 +705,22 @@ impl Declarer<'_, '_> {
     fn bind_crate_alias(&mut self, target: &PathTarget, alias: Option<&str>, module: &ModuleCtx) {
         if let (PathTarget::Container(key), Some(alias)) = (target, alias) {
             self.model.import(&module.key, alias, Import::Module { key: key.clone() });
+        }
+    }
+
+    /// `pub use krate as x;` / `pub extern crate krate as x;`: a named row
+    /// whose key is `*`, which core reads as "`x` here is the module `krate`",
+    /// so `this_module::x::f()` written in another crate resolves through it.
+    /// Only for a crate this project models.
+    fn republish_crate(
+        &mut self,
+        target: &PathTarget,
+        alias: Option<&str>,
+        module: &ModuleCtx,
+        range: g_mesh_plugin_sdk::wire::Range,
+    ) {
+        if let (PathTarget::Container(key), Some(alias)) = (target, alias) {
+            self.reexport(alias, &key.clone(), "*", module, true, range);
         }
     }
 
@@ -726,6 +745,9 @@ impl Declarer<'_, '_> {
             if let LeafKind::Named { name, alias } = leaf.kind {
                 let target = resolve_module_path(&[Seg::Name(name)], module, self.model, self.project);
                 self.bind_crate_alias(&target, alias, module);
+                if republishes {
+                    self.republish_crate(&target, alias, module, range);
+                }
                 self.import_edge(target, name, range);
             }
             return;
