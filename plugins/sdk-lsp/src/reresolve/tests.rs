@@ -166,7 +166,7 @@ fn a_version_directory_that_appears_changes_the_stamp_even_when_the_mtime_does_n
 
     std::fs::create_dir(dir.path().join("1.0.0")).unwrap();
     // As on a filesystem with whole-second times: the directory looks untouched.
-    std::fs::File::open(dir.path()).unwrap().set_modified(before_time).unwrap();
+    open_for_times(dir.path()).set_modified(before_time).unwrap();
     let after = Stamp::now(watched);
 
     assert_eq!(before.times, after.times, "the times are the same, by construction");
@@ -186,4 +186,20 @@ fn dot_entries_such_as_a_staging_directory_do_not_change_the_stamp() {
     std::fs::create_dir(dir.path().join(".staging-1")).unwrap();
     // Only the time can differ; the entries ignore dot names.
     assert_eq!(before.entries, Stamp::now(watched).entries);
+}
+
+/// Opens a file or a directory so its times can be set: Windows opens a
+/// directory only with `FILE_FLAG_BACKUP_SEMANTICS`, and setting a time needs
+/// write access there.
+fn open_for_times(path: &std::path::Path) -> std::fs::File {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).unwrap()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path).unwrap()
+    }
 }

@@ -370,7 +370,23 @@ fn strip_top_level_drops_the_first_component_only() {
 
 fn age(path: &Path, by: Duration) {
     let when = SystemTime::now() - by;
-    fs::File::open(path).unwrap().set_modified(when).unwrap();
+    open_for_times(path).set_modified(when).unwrap();
+}
+
+/// Opens a file or a directory so its times can be set: Windows opens a
+/// directory only with `FILE_FLAG_BACKUP_SEMANTICS`, and setting a time needs
+/// write access there.
+fn open_for_times(path: &std::path::Path) -> std::fs::File {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).unwrap()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path).unwrap()
+    }
 }
 
 /// *Control:* drop the `sweep_stale_staging` call from `Staging::create` ->
