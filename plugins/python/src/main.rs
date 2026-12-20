@@ -17,6 +17,6 @@ fn main() -> ! {
         // structural-only wake-up from starting a type checker. Nothing here
         // runs until then - not the `PATH` lookup, not the `node_modules`
         // lookup, not the `--version` probe, and certainly not pyright.
-        Some(Box::new(g_mesh_plugin_python::semantic::engine)),
+        Some(g_mesh_plugin_python::semantic::factory()),
     )
 }

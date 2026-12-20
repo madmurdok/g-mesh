@@ -168,7 +168,7 @@ pub fn ensure_fresh<R: BufRead + Send, W: Write>(
     semantic_pass_capable: bool,
     on_timeout: &mut dyn FnMut(),
 ) -> Result<(StalenessOutcome, FileChangeOutcome)> {
-    let nothing = FileChangeOutcome::Applied { reextracted: 0 };
+    let nothing = FileChangeOutcome::Applied { reextracted: 0, semantic_complete: false };
     store.unit(Unit::QueryTimeReindex, |store| {
         match store.step(|conn| decide(conn, project_root, file_path))? {
             Decision::AlreadyFresh => Ok((StalenessOutcome::AlreadyFresh, nothing)),

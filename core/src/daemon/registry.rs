@@ -1056,6 +1056,7 @@ impl PluginRegistry {
             Ok(supervisor) => {
                 supervisor.file_changed(conn, file_path);
                 self.run_owed_reindex(conn, &supervisor);
+                self.run_owed_semantic_pass(conn, &supervisor);
             }
             Err(err) => crate::log_role!(
                 "could not start the {language} plugin for {file_path}: {err:#} - \
@@ -1080,6 +1081,24 @@ impl PluginRegistry {
                  the next daemon start"
             );
         }
+    }
+
+    /// Asks `supervisor`'s language its whole-project pass again when a file
+    /// change made it due (`PluginSupervisor::take_owed_semantic_pass`): its
+    /// engine answers now, after an earlier whole-project pass came back
+    /// incomplete. On the watcher's thread like a file change, so no
+    /// incremental pass of this language runs beside it. A query's freshness
+    /// check or replay never runs it, leaving it to the next file change.
+    fn run_owed_semantic_pass(&self, conn: &IndexStore, supervisor: &Arc<PluginSupervisor>) {
+        if !supervisor.take_owed_semantic_pass() {
+            return;
+        }
+        let language = supervisor.language();
+        crate::log_role!(
+            "{language} answered a per-file semantic pass after its whole-project pass was incomplete - \
+             asking the whole project again"
+        );
+        crate::daemon::semantic::run_language(self, conn, language).log("the running index");
     }
 
     /// Routes one workspace-file match ([`workspace_language_matches`](Self::workspace_language_matches))

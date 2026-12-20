@@ -92,6 +92,7 @@ mod watcher_quiet_tests;
 mod wire_golden_tests;
 
 pub use self::host::{Activity, McpHost, PathCoverage};
+pub use self::instructions::MissingServers;
 
 // The embedding eval (`cli::embed_eval`) scores against the same ranking and
 // the same shipped floors the tools use, not copies of them.
@@ -621,11 +622,24 @@ impl GMeshMcpServer {
     /// `Phase::Failed` queries, since nothing holds the store after a failed
     /// walk. The present languages and the recorded outcomes are read under one
     /// store read. A failed read falls back to the no-I/O cold-start wording
-    /// for the part it could not read.
+    /// for the part it could not read. Each indexed language whose language
+    /// server is missing on this machine is named with its fix
+    /// ([`McpHost::missing_servers`]); before the walk has found the
+    /// project's languages, none is.
     fn instructions(&self) -> String {
         let capabilities = self.host.receiver_call_capabilities();
         let missing = || self.host.missing_languages().into_iter().map(str::to_string).collect();
         let installed = || instructions::present_languages(capabilities.keys().cloned(), &capabilities);
+
+        // Only languages with files in the project are named: the installed
+        // plugins alone (a cold start, a failed read) name none.
+        let servers = |covered: &instructions::Covered| match covered {
+            instructions::Covered::Indexed(languages) => {
+                let ids: Vec<String> = languages.iter().map(|present| present.language.clone()).collect();
+                self.host.missing_servers(&ids)
+            }
+            instructions::Covered::Installed(_) => instructions::MissingServers::default(),
+        };
 
         let phase = self.indexing.phase();
         if let Phase::Unindexed | Phase::Walking = phase {
@@ -638,6 +652,7 @@ impl GMeshMcpServer {
                 phase == Phase::Walking,
                 self.indexing.cold_cause(),
                 &coverage,
+                &servers(&coverage.covered),
             );
         }
 
@@ -683,7 +698,7 @@ impl GMeshMcpServer {
                 instructions::Coverage { covered, uncovered: instructions::Uncovered::missing(missing()) }
             }
         };
-        instructions::build(&coverage)
+        instructions::build(&coverage, &servers(&coverage.covered))
     }
 
     #[tool(

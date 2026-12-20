@@ -16,6 +16,9 @@
 //!   state reaches the caller live, per answer, through `mcp::provenance`.
 //! - A language is rendered by its manifest `language` id; core holds no
 //!   display-name table and no per-language syntax.
+//! - A covered language whose language server is missing on this machine
+//!   ([`MissingServers`]) is named with the command that installs it; the
+//!   trim ladder never drops that paragraph either.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -79,9 +82,15 @@ fn cold_start_line_fallback(walking: bool, cause: ColdCause) -> String {
 ///
 /// The body is built against the ceiling less the no-path line, so that line
 /// always fits on top of it.
-pub fn cold_start(root: &Path, walking: bool, cause: ColdCause, coverage: &Coverage) -> String {
+pub fn cold_start(
+    root: &Path,
+    walking: bool,
+    cause: ColdCause,
+    coverage: &Coverage,
+    servers: &MissingServers,
+) -> String {
     let fallback = cold_start_line_fallback(walking, cause);
-    let built = build_within(coverage, INSTRUCTIONS_BYTE_CEILING - fallback.len() - 2);
+    let built = build_within(coverage, INSTRUCTIONS_BYTE_CEILING - fallback.len() - 2, servers);
     let with_path = format!("{}\n\n{built}", cold_start_line(root, walking, cause));
     if with_path.len() <= INSTRUCTIONS_BYTE_CEILING {
         with_path
@@ -489,9 +498,47 @@ fn receiver_paragraph(languages: &[PresentLanguage], with_list: bool) -> Option<
     Some(paragraph)
 }
 
+/// Covered languages whose language server is missing on this machine, as
+/// manifest `language` ids, split by the fix: `installable` ones by
+/// `g-mesh servers install`, `toolchain` ones (Go) by installing the
+/// language's own toolchain.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MissingServers {
+    pub installable: Vec<String>,
+    pub toolchain: Vec<String>,
+}
+
+/// The paragraph naming [`MissingServers`], or `None` when none is missing.
+fn servers_paragraph(servers: &MissingServers) -> Option<String> {
+    let mut missing: Vec<String> = servers.installable.iter().chain(&servers.toolchain).cloned().collect();
+    if missing.is_empty() {
+        return None;
+    }
+    missing.sort();
+    let mut fixes = Vec::new();
+    if !servers.installable.is_empty() {
+        fixes.push(format!("`g-mesh servers install {}`", servers.installable.join(" ")));
+    }
+    if !servers.toolchain.is_empty() {
+        fixes.push(format!("installing the {} toolchain", format_language_list(&servers.toolchain)));
+    }
+    Some(format!(
+        "No language server on this machine for {}: answers there come from the structural tier only, \
+         so receiver calls (`x.foo()`) have no edges. Tell the person now; the fix is {}.",
+        format_language_list(&missing),
+        fixes.join("; for the rest, ")
+    ))
+}
+
 /// One rung of the trim ladder (ADR 0022, section 4): `step` 1 is the full
 /// text, each later step drops one more thing.
+#[cfg(test)]
 fn render(coverage: &Coverage, step: u8) -> String {
+    render_with_servers(coverage, step, None)
+}
+
+/// [`render`] with the [`servers_paragraph`] after the coverage paragraph.
+fn render_with_servers(coverage: &Coverage, step: u8, servers: Option<&str>) -> String {
     let languages = match &coverage.covered {
         Covered::Indexed(languages) | Covered::Installed(languages) => languages,
     };
@@ -500,7 +547,9 @@ fn render(coverage: &Coverage, step: u8) -> String {
         Some(_) => format!("{P2} {P2_GAP}"),
         None => P2.to_string(),
     };
-    let mut paragraphs = vec![P1.to_string(), coverage_paragraph(coverage, step < 2, step < 4), p2];
+    let mut paragraphs = vec![P1.to_string(), coverage_paragraph(coverage, step < 2, step < 4)];
+    paragraphs.extend(servers.map(str::to_string));
+    paragraphs.push(p2);
     paragraphs.extend(receiver);
     paragraphs.push(P5.to_string());
     paragraphs.join("\n\n")
@@ -510,8 +559,8 @@ fn render(coverage: &Coverage, step: u8) -> String {
 /// coverage paragraph, P2 (with [`P2_GAP`] only before a receiver
 /// paragraph), the receiver paragraph (left out when there is no gap to name,
 /// [`receiver_paragraph`]), P5.
-pub fn build(coverage: &Coverage) -> String {
-    build_within(coverage, INSTRUCTIONS_BYTE_CEILING)
+pub fn build(coverage: &Coverage, servers: &MissingServers) -> String {
+    build_within(coverage, INSTRUCTIONS_BYTE_CEILING, servers)
 }
 
 /// [`build`], taking the first ladder step that fits `budget`:
@@ -522,13 +571,16 @@ pub fn build(coverage: &Coverage) -> String {
 ///
 /// Absent and failed names and install commands are never dropped, so a
 /// rendering that still does not fit at step 4 is returned as is.
-fn build_within(coverage: &Coverage, budget: usize) -> String {
-    let mut rendered = render(coverage, 1);
+///
+/// The [`MissingServers`] paragraph is in every step.
+fn build_within(coverage: &Coverage, budget: usize, servers: &MissingServers) -> String {
+    let servers = servers_paragraph(servers);
+    let mut rendered = render_with_servers(coverage, 1, servers.as_deref());
     for step in 2..=4 {
         if rendered.len() <= budget {
             break;
         }
-        rendered = render(coverage, step);
+        rendered = render_with_servers(coverage, step, servers.as_deref());
     }
     rendered
 }

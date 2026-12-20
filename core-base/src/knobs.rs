@@ -59,6 +59,11 @@ pub const EMBED_MODEL: Knob = knob(
 );
 pub const RERANK_MODEL_DIR: Knob =
     knob("G_MESH_RERANK_MODEL_DIR", Kind::User, "cross-encoder directory; empty is unset");
+pub const SERVERS_DIR: Knob = knob(
+    "G_MESH_SERVERS_DIR",
+    Kind::User,
+    "managed language-server directory `servers install` fills (default `~/.g-mesh/servers`); empty is unset",
+);
 pub const RERANK: Knob = knob("G_MESH_RERANK", Kind::User, "`off` switches the search rerank off");
 pub const RERANK_MODEL: Knob =
     knob("G_MESH_RERANK_MODEL", Kind::User, "`l6` or `qat`; the rerank model, over `[rerank] model`");
@@ -190,6 +195,7 @@ pub const ALL: &[Knob] = &[
     MODEL_DIR,
     EMBED_MODEL,
     RERANK_MODEL_DIR,
+    SERVERS_DIR,
     RERANK,
     RERANK_MODEL,
     EMBEDDING_CACHE,

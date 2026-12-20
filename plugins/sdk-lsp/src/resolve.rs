@@ -4,7 +4,11 @@
 //! A plugin builds an ordered list of [`Candidate`]s - by hand, or with
 //! [`npm_candidates_on_path`] for a server published on npm - and
 //! [`resolve`] runs each one's `--version` probe under a budget, taking the
-//! first that answers. A candidate is accepted for answering, never for
+//! first that answers. A server `g-mesh servers install` put in the managed
+//! directory ([`servers_dir`]) is a candidate too: [`managed_binaries`] for a
+//! native one, [`npm_managed_candidates`] for an npm one, which runs as Node
+//! plus the script (`command` plus `prefix_args`). That directory is outside
+//! every project. A candidate is accepted for answering, never for
 //! existing: a shim that always exists and always starts (a rustup proxy for
 //! an uninstalled component) is otherwise a server that dies at handshake
 //! once per pass, which the bridge cannot tell from a missing one.
@@ -138,6 +142,153 @@ pub fn npm_candidates_on_path(command: &Path, npm: &NpmServer, extensions: &[&st
             origin,
         })
         .collect()
+}
+
+/// The environment variable that moves the managed servers directory, the
+/// one `g-mesh servers install` fills.
+pub const SERVERS_DIR_VAR: &str = "G_MESH_SERVERS_DIR";
+
+/// The [`Candidate::origin`] of a server found in the managed directory.
+pub const MANAGED_ORIGIN: &str = "the managed servers directory";
+
+/// The managed servers directory: `$G_MESH_SERVERS_DIR` when set and
+/// non-empty, else `.g-mesh/servers` in the user's home directory (it does
+/// not follow `G_MESH_HOME`). `None` when neither can be told.
+///
+/// Must agree with core's `language_servers::servers_dir`, which installs
+/// there; plugins do not depend on core, so the rule is repeated here, with
+/// the home directory from the same `dirs::home_dir` (on Unix it falls back
+/// to the passwd entry when `$HOME` is unset).
+pub fn servers_dir() -> Option<PathBuf> {
+    servers_dir_from(std::env::var_os(SERVERS_DIR_VAR), dirs::home_dir())
+}
+
+/// [`servers_dir`] from the override and the home directory, as given.
+pub fn servers_dir_from(overridden: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(dir) = overridden.filter(|dir| !dir.is_empty()) {
+        let dir = PathBuf::from(dir);
+        // Relative, it would resolve against this process's directory, which
+        // may be the indexed project; core refuses to install there too.
+        return dir.is_absolute().then_some(dir);
+    }
+    Some(home?.join(".g-mesh").join("servers"))
+}
+
+/// The installed version directories of `server` under the managed `root`,
+/// newest first by [`compare_versions`] (core's order too). Dot-named
+/// entries (an install's staging directory) are never versions. Empty when
+/// nothing is installed.
+pub fn managed_versions(root: &Path, server: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root.join(server)) else { return Vec::new() };
+    let mut versions: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    versions.sort_by(|a, b| {
+        let name = |path: &Path| {
+            path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        };
+        compare_versions(&name(b), &name(a))
+    });
+    versions
+}
+
+/// Orders version directory names oldest first: runs of digits compare as
+/// numbers (`22.9.0` before `22.24.0`), everything else as text.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(name: &str) -> Vec<Result<u64, &str>> {
+        name.split(['.', '-']).map(|part| part.parse::<u64>().map_err(|_| part)).collect()
+    }
+    let (a, b) = (parts(a), parts(b));
+    for (x, y) in a.iter().zip(&b) {
+        let order = match (x, y) {
+            (Ok(x), Ok(y)) => x.cmp(y),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(x), Err(y)) => x.cmp(y),
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// The managed native binaries `<root>/<server>/<version>/bin/<bin>` (with the
+/// host's executable suffix) that exist, newest version first.
+pub fn managed_binaries(root: &Path, server: &str, bin: &str) -> Vec<PathBuf> {
+    let file = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
+    managed_versions(root, server)
+        .into_iter()
+        .map(|version| version.join("bin").join(&file))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// An npm-published server as `g-mesh servers install` lays it out:
+/// `<root>/<server>/<version>/<script>`, run by Node.
+#[derive(Debug, Clone, Copy)]
+pub struct ManagedNpm<'a> {
+    /// The server's directory under the managed root.
+    pub server: &'a str,
+    /// The language-server entry point, relative to a version directory.
+    pub script: &'a str,
+    /// The entry point that answers `--version`, relative to a version
+    /// directory; the same as `script` when the server answers it.
+    pub probe_script: &'a str,
+}
+
+/// The candidates for a managed npm server under `root`, newest version
+/// first: `node <script>`, probed as `node <probe_script>`. A version whose
+/// script is missing is skipped. `node` is asked for the Node to run only
+/// when some script exists; production passes [`managed_node`].
+pub fn npm_managed_candidates(
+    root: &Path,
+    npm: &ManagedNpm,
+    node: impl FnOnce(&Path) -> PathBuf,
+) -> Vec<Candidate> {
+    let scripts: Vec<(PathBuf, PathBuf)> = managed_versions(root, npm.server)
+        .into_iter()
+        .map(|version| (version.join(npm.script), version.join(npm.probe_script)))
+        .filter(|(script, _)| script.is_file())
+        .collect();
+    if scripts.is_empty() {
+        return Vec::new();
+    }
+    let node = node(root);
+    scripts
+        .into_iter()
+        .map(|(script, probe_script)| Candidate {
+            command: node.clone(),
+            prefix_args: vec![script.to_string_lossy().into_owned()],
+            probe: (node.clone(), vec![probe_script.to_string_lossy().into_owned()]),
+            origin: MANAGED_ORIGIN,
+        })
+        .collect()
+}
+
+/// The Node a managed npm server runs under: the managed
+/// `<root>/node/<version>/bin/node` when installed, else `node` from `PATH`
+/// (whose probe fails with a reason when there is none). The managed one
+/// comes first
+/// because `g-mesh servers install` installs it beside every npm server, and
+/// the daemon's `PATH` may hold no Node, or another one, than the shell that
+/// ran the install.
+pub fn managed_node(root: &Path) -> PathBuf {
+    if let Some(node) = managed_binaries(root, "node", "node").into_iter().next() {
+        return node;
+    }
+    PathBuf::from("node")
+}
+
+/// Whether a manifest `command` is the server's own default name, the only
+/// spelling the managed directory stands in for: bare, and `bin` once any
+/// extension is dropped. A different name or a path means someone chose
+/// another server.
+pub fn names_default_bin(command: &Path, bin: &str) -> bool {
+    is_bare(command) && command.file_stem().is_some_and(|stem| stem == bin)
 }
 
 /// Runs `<command> <args…> --version` and returns what it printed, killing it
@@ -527,3 +678,6 @@ mod tests {
         assert!(message.ends_with("). Install a widget."), "{message}");
     }
 }
+
+#[cfg(test)]
+mod managed_tests;

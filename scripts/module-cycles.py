@@ -356,6 +356,7 @@ CRATE_MAP = {
     "daemon": "g-mesh",
     "shim": "g-mesh",
     "cli": "g-mesh",
+    "language_servers": "g-mesh",
     "ingest": "g-mesh",
     "watcher": "g-mesh",
 }

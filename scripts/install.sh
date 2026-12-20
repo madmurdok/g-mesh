@@ -159,6 +159,9 @@ INSTALL_DIR="${G_MESH_INSTALL_DIR:-${HOME:-}/.g-mesh/bin}"
 VERSION="${G_MESH_VERSION:-}"
 TARGET="${G_MESH_TARGET:-}"
 FORCE=0
+# Language servers: 1 install, 0 skip, empty ask on a terminal (see
+# install_servers).
+SERVERS=''
 case "${G_MESH_NO_MODIFY_PATH:-}" in
 '' | 0) MODIFY_PATH=1 ;;
 *) MODIFY_PATH=0 ;;
@@ -184,7 +187,7 @@ have() {
 usage() {
 	cat <<'EOF'
 usage: install.sh [--version X.Y.Z] [--install-dir DIR] [--target TRIPLE] [--force]
-                  [--no-modify-path]
+                  [--no-modify-path] [--with-servers | --no-servers]
 
   --version X.Y.Z    install this release instead of the latest published one
   --install-dir DIR  install root (default: ~/.g-mesh/bin); the binary and its
@@ -196,6 +199,10 @@ usage: install.sh [--version X.Y.Z] [--install-dir DIR] [--target TRIPLE] [--for
   --no-modify-path   do not add the install directory to PATH in your shell's
                      rc file (same as G_MESH_NO_MODIFY_PATH=1); print the line
                      to add by hand instead
+  --with-servers     also install the language servers the semantic tiers run
+                     (g-mesh servers install), without asking
+  --no-servers       do not install them and do not ask; on a terminal the
+                     default is to ask, with no terminal nothing is installed
   -h, --help         this message
 
 Installs macOS (Intel/Apple Silicon) and x86_64 Linux (glibc 2.34+) builds.
@@ -638,6 +645,41 @@ check_staged_plugins() {
 		die "the downloaded g-mesh carries no plugins/<language>/plugin.toml - nothing was installed"
 }
 
+# The language servers the semantic tiers run (pyright, vtsls, rust-analyzer;
+# ADR 0046), put into the managed directory by `g-mesh servers install`, which
+# checks every file against a digest pinned in the binary. Asked once, through
+# /dev/tty because stdin is this script when piped into sh, and only when
+# stdout is a terminal too; with no terminal nothing is asked or installed.
+# Ends with one line per language saying what its semantic tier will run. A
+# failed server install is reported, never a failed g-mesh install. A binary
+# with no `servers` command is left alone.
+install_servers() {
+	_is_bin="$INSTALL_DIR/g-mesh"
+	_is_dir="${G_MESH_SERVERS_DIR:-${HOME:-}/.g-mesh/servers}"
+	# A release older than `g-mesh servers` (an explicit --version): nothing to do.
+	"$_is_bin" servers --help >/dev/null 2>&1 || return 0
+	if [ -z "$SERVERS" ]; then
+		SERVERS=0
+		if [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+			printf '%s' "Install the language servers the semantic tiers run (pyright, vtsls, rust-analyzer; up to ~200 MB) into $_is_dir? [Y/n] " >/dev/tty
+			_is_answer=n
+			read -r _is_answer </dev/tty || _is_answer=n
+			case "$_is_answer" in
+			'' | y | Y | yes | Yes | YES) SERVERS=1 ;;
+			esac
+		fi
+	fi
+	echo
+	if [ "$SERVERS" = 1 ]; then
+		log "installing language servers into $_is_dir"
+		"$_is_bin" servers install ||
+			log "warning: some language servers did not install (above); g-mesh itself is installed - retry with: g-mesh servers install"
+	else
+		log "language servers (not installed now; g-mesh servers install adds them)"
+		"$_is_bin" servers status || true
+	fi
+}
+
 main() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -661,6 +703,8 @@ main() {
 		--target=*) TARGET="${1#--target=}" ;;
 		--force) FORCE=1 ;;
 		--no-modify-path) MODIFY_PATH=0 ;;
+		--with-servers) SERVERS=1 ;;
+		--no-servers) SERVERS=0 ;;
 		-h | --help)
 			usage
 			return 0
@@ -835,6 +879,7 @@ this binary."
 		print_path_advice
 		;;
 	esac
+	install_servers
 	echo
 	echo "Register it with Claude Code:"
 	echo

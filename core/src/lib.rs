@@ -13,6 +13,7 @@ pub use g_mesh_index::{
 pub mod cli;
 pub mod daemon;
 pub mod ingest;
+pub mod language_servers;
 pub mod mcp;
 pub mod shim;
 pub mod watcher;

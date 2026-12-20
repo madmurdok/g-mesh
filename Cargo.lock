@@ -886,6 +886,7 @@ name = "g-mesh-plugin-sdk-lsp"
 version = "4.40.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "g-mesh-manifest",
  "g-mesh-plugin-sdk",
  "g-mesh-wire",
