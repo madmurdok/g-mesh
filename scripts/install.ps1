@@ -428,7 +428,7 @@ function Add-UserPathEntry {
 # semantic tier will run. A failed server install is reported, never a failed
 # g-mesh install. A binary with no `servers` command is left alone. The same
 # rule as install.sh's install_servers.
-function Install-LanguageServers {
+function Install-LanguageServer {
     param(
         [Parameter(Mandatory = $true)][string]$Exe,
         [switch]$WithServers,
@@ -705,7 +705,7 @@ function Install-GMesh {
                 Write-Host "(Or, for this session only: `$env:Path += ';$InstallDir')"
             }
         }
-        Install-LanguageServers -Exe (Join-Path $InstallDir 'g-mesh.exe') -WithServers:$WithServers -NoServers:$NoServers
+        Install-LanguageServer -Exe (Join-Path $InstallDir 'g-mesh.exe') -WithServers:$WithServers -NoServers:$NoServers
         Write-Host ""
         Write-Host "Register it with Claude Code:"
         Write-Host ""
