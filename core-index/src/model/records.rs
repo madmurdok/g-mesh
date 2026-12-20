@@ -45,6 +45,9 @@ pub struct PlaceholderTargetRecord {
     /// Further file paths the placeholder waits at besides `scope`, stored
     /// as `placeholder_also_scopes` rows; empty for most placeholders.
     pub also_scopes: Vec<String>,
+    /// The segments of a `container` scope; `None` for a file scope or a
+    /// plugin that sends no paths.
+    pub scope_path: Option<QualifiedPath>,
 }
 
 pub struct NodeRecord {

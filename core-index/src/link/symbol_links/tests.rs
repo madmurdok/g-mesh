@@ -186,6 +186,7 @@ fn target(
         from_container: from.map(str::to_string),
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     }
 }
 
@@ -4724,4 +4725,639 @@ fn a_semantic_name_keyed_call_onto_a_variable_stays_unlinked() {
 
     assert_eq!(link_all(&mut conn).unwrap(), LinkSummary { linked_edges: 0 });
     assert!(!edge_target(&conn, &edge).1);
+}
+
+// --- GM-774: a container scope reached through a re-export -----------------
+//
+// A Rust placeholder addressed at `app::storage::schema` where `app` has no
+// such module, only `pub use idx::{storage};`: its `scopePath`
+// (`app`, `::storage`, `::schema`) lets the linker resolve the scope through
+// the re-export to `idx::storage::schema` and look the name up there. The
+// rows below are the ones the Rust plugin sends for that shape, written by
+// hand. Every caller is `user::go`, a crate that has no say over `app`'s
+// private rows.
+
+fn gm774_path(scope: &str) -> QualifiedPath {
+    let segments = scope.split("::");
+    segments
+        .fold(None, |path: Option<QualifiedPath>, name| {
+            Some(match path {
+                None => QualifiedPath::root(name),
+                Some(path) => path.child("::", name),
+            })
+        })
+        .unwrap()
+}
+
+/// A public function `name` in the container `container` (any module depth).
+fn gm774_fn(container: &str, name: &str) -> NodeRecord {
+    let file = format!("{}.rs", container.replace("::", "/"));
+    let parent = container.rsplit_once("::").map(|(parent, _)| parent);
+    member(
+        At { file: &file, language: "rust", container, parent },
+        "Function",
+        &format!("{container}::{name}"),
+        Vis::Public,
+    )
+}
+
+/// A module declaration `module` (`idx::storage`), a member of its parent.
+fn gm774_mod(module: &str) -> NodeRecord {
+    let (parent, _) = module.rsplit_once("::").unwrap_or((module, module));
+    let file = format!("{}.rs", parent.replace("::", "/"));
+    member(
+        At { file: &file, language: "rust", container: parent, parent: None },
+        "Module",
+        module,
+        Vis::Public,
+    )
+}
+
+/// `pub use <scope>::{<key>} [as <published>];` written in `container`.
+fn gm774_use(container: &str, published: &str, scope: &str, key: &str) -> NodeRecord {
+    let file = format!("{}.rs", container.replace("::", "/"));
+    container_reexport(At { file: &file, language: "rust", container, parent: None }, published, scope, key)
+}
+
+fn gm774_user() -> At<'static> {
+    At { file: "user/lib.rs", language: "rust", container: "user", parent: None }
+}
+
+/// `user::go` calls `name` addressed at `scope`, with `scope`'s segments as
+/// its `scopePath` when `with_path`. Returns the diff and the edge id.
+fn gm774_call(scope: &str, name: &str, with_path: bool) -> (Diff, String) {
+    let caller = member(gm774_user(), "Function", "user::go", Vis::Public);
+    let mut placeholder = container_placeholder(gm774_user(), scope, KEY_NAME, name);
+    if with_path {
+        placeholder.target.as_mut().unwrap().scope_path = Some(gm774_path(scope));
+    }
+    let edge = usage_edge(&caller.id, "CALLS", &placeholder);
+    let id = edge.id.clone();
+    (Diff { upsert_nodes: vec![caller, placeholder], upsert_edges: vec![edge], ..Default::default() }, id)
+}
+
+fn gm774_diff(nodes: Vec<NodeRecord>) -> Diff {
+    Diff { upsert_nodes: nodes, ..Default::default() }
+}
+
+fn gm774_delete(ids: &[&str]) -> Diff {
+    Diff { delete_node_ids: ids.iter().map(|id| id.to_string()).collect(), ..Default::default() }
+}
+
+/// `diffs` applied in order, then one `link_all`.
+fn gm774_full(diffs: &[Diff]) -> Connection {
+    let mut conn = setup();
+    for diff in diffs {
+        apply_diff(&mut conn, diff).unwrap();
+    }
+    link_all(&mut conn).unwrap();
+    conn
+}
+
+/// `diffs` applied in order, each followed by `link_diff`.
+fn gm774_incremental(diffs: &[Diff]) -> Connection {
+    let mut conn = setup();
+    for diff in diffs {
+        apply_diff(&mut conn, diff).unwrap();
+        link_diff(&mut conn, diff).unwrap();
+    }
+    conn
+}
+
+/// The edge's landing after each prefix of `diffs` (not yet written: no
+/// landing, unresolved), linked in bulk and incrementally at
+/// every prefix of `diffs`: the two must agree, or the bulk answer is not
+/// one an edit can reach.
+fn gm774_landing_at_every_prefix(diffs: &[Diff], edge: &str) -> Vec<(String, bool)> {
+    (1..=diffs.len())
+        .map(|n| {
+            let full = gm774_full(&diffs[..n]);
+            let incremental = gm774_incremental(&diffs[..n]);
+            assert_eq!(usage_edges(&incremental), usage_edges(&full), "after {n} diff(s)");
+            match full
+                .query_row("SELECT toId, resolved FROM edges WHERE id = ?1", params![edge], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()
+                .unwrap()
+            {
+                Some(landing) => landing,
+                None => ("<no such edge yet>".to_string(), false),
+            }
+        })
+        .collect()
+}
+
+/// `idx::storage::schema` globs `idx::storage::state`, which declares
+/// `record`: the shape of `pub use super::state::*;` in `g_mesh_index`.
+fn gm774_idx() -> Vec<NodeRecord> {
+    vec![
+        gm774_mod("idx::storage"),
+        gm774_mod("idx::storage::schema"),
+        gm774_mod("idx::storage::state"),
+        gm774_use("idx::storage::schema", "*", "idx::storage::state", "*"),
+        gm774_fn("idx::storage::state", "record"),
+    ]
+}
+
+const GM774_IDX_RECORD: &str = "Function:idx/storage/state.rs:idx::storage::state::record";
+
+/// A call through `pub use idx::{storage};` into a glob-fed module lands on
+/// the declaration - the first reproduction of the task: before, the scope
+/// `app::storage::schema` held nothing and the call stayed a placeholder.
+///
+/// Control: make `Resolver::resolve` skip step 2 (the `rebase` branch) - the
+/// call stays unresolved.
+#[test]
+fn gm774_a_call_through_a_reexported_module_and_a_glob_links_to_the_declaration() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let mut nodes = gm774_idx();
+    nodes.push(gm774_use("app", "storage", "idx", "storage"));
+    nodes.push(gm774_mod("app::daemon"));
+    let diffs = [gm774_diff(nodes), call];
+
+    assert_eq!(
+        gm774_landing_at_every_prefix(&diffs, &edge).last(),
+        Some(&(GM774_IDX_RECORD.to_string(), true))
+    );
+}
+
+/// The second reproduction: a crate re-exported under another name,
+/// `pub use wirec as wire;`, which the plugin sends as a named row keyed `*`.
+///
+/// Control: make `Resolver::segment_modules` ignore `hop.names_module` rows -
+/// unresolved.
+#[test]
+fn gm774_a_call_through_a_crate_alias_links_to_the_aliased_crates_declaration() {
+    let (call, edge) = gm774_call("core1::wire", "make_edge", true);
+    let diffs = [
+        gm774_diff(vec![
+            gm774_fn("wirec", "make_edge"),
+            gm774_use("core1", "wire", "wirec", "*"),
+            gm774_mod("core1::daemon"),
+        ]),
+        call,
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert_eq!(landing.last(), Some(&("Function:wirec.rs:wirec::make_edge".to_string(), true)));
+}
+
+/// A plugin that sends no `scopePath` is untouched: the same rows leave the
+/// call unresolved, exactly as before.
+///
+/// Control: have `placeholder_from_row` fill `scope_path` from `scope` when
+/// absent - the call links.
+#[test]
+fn gm774_a_placeholder_without_a_scope_path_stays_unresolved() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", false);
+    let mut nodes = gm774_idx();
+    nodes.push(gm774_use("app", "storage", "idx", "storage"));
+    let diffs = [gm774_diff(nodes), call];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing.last().unwrap().1, "{landing:?}");
+}
+
+/// A scope that holds nodes is looked up as it always was, `scopePath` or
+/// not: a local module's own declaration wins over the re-export beside it.
+///
+/// Control: make `Resolver::resolve` take step 2 before the plain walk - the
+/// call lands on idx's `record`.
+#[test]
+fn gm774_a_scope_with_its_own_declaration_is_not_rebased() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let mut nodes = gm774_idx();
+    nodes.push(gm774_use("app", "storage", "idx", "storage"));
+    nodes.push(gm774_fn("app::storage::schema", "record"));
+    let diffs = [gm774_diff(nodes), call];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert_eq!(
+        landing.last(),
+        Some(&("Function:app/storage/schema.rs:app::storage::schema::record".to_string(), true))
+    );
+}
+
+/// `n` re-export hops from `app`'s `x` to a module `c<n>::x` holding
+/// `record`: `app` publishes `x` from `c1`, `c1` publishes `x` from `c2`, and
+/// so on. The call asks for `app::x`.
+fn gm774_chain(n: usize) -> (Vec<Diff>, String) {
+    let (call, edge) = gm774_call("app::x", "record", true);
+    let mut nodes = vec![gm774_use("app", "x", "c1", "x"), gm774_mod("app::daemon")];
+    for i in 1..n {
+        nodes.push(gm774_use(&format!("c{i}"), "x", &format!("c{}", i + 1), "x"));
+    }
+    nodes.push(gm774_mod(&format!("c{n}::x")));
+    nodes.push(gm774_fn(&format!("c{n}::x"), "record"));
+    (vec![gm774_diff(nodes), call], edge)
+}
+
+/// The re-export depth cap, one budget for a whole scope path: a module
+/// eight hops away is reached, one nine hops away is not.
+///
+/// Control: raise the budget (`MAX_REEXPORT_DEPTH` as the `rebase` budget
+/// plus one, or an unbounded loop in `segment_modules`) - the nine-hop call
+/// links; lower it by one - the eight-hop call stays unresolved.
+#[test]
+fn gm774_a_module_eight_re_exports_away_is_reached_and_nine_is_not() {
+    let (diffs, edge) = gm774_chain(8);
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(landing.last().unwrap().1, "eight hops: {landing:?}");
+
+    let (diffs, edge) = gm774_chain(9);
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing.last().unwrap().1, "nine hops: {landing:?}");
+}
+
+/// A re-export cycle ends without a module and without a hang, and a cycle
+/// beside a real exit does not stop the exit from being found. The outcome
+/// alone cannot tell the visited set from the hop budget (both end the cycle
+/// with no module); the next test reads the budget the cycle leaves.
+fn gm774_cycle() -> Vec<NodeRecord> {
+    vec![
+        gm774_use("app", "x", "b", "x"),
+        gm774_use("b", "x", "app", "x"),
+        gm774_mod("app::daemon"),
+        gm774_mod("b::daemon"),
+    ]
+}
+
+#[test]
+fn gm774_a_re_export_cycle_ends_and_does_not_hide_the_exit() {
+    let (call, edge) = gm774_call("app::x", "record", true);
+    let cycle = gm774_cycle();
+    let landing =
+        gm774_landing_at_every_prefix(&[gm774_diff(cycle), gm774_call("app::x", "record", true).0], &edge);
+    assert!(!landing.last().unwrap().1, "{landing:?}");
+
+    let mut with_exit = gm774_cycle();
+    with_exit.push(gm774_use("b", "x", "m", "x"));
+    with_exit.push(gm774_mod("m::x"));
+    with_exit.push(gm774_fn("m::x", "record"));
+    let landing = gm774_landing_at_every_prefix(&[gm774_diff(with_exit), call], &edge);
+    assert_eq!(landing.last(), Some(&("Function:m/x.rs:m::x::record".to_string(), true)));
+}
+
+/// A cycle in one segment's walk ends by the visited set and leaves the rest
+/// of the path's hop budget, which a hop-cap-only walk would spend to zero.
+///
+/// Control: drop the `visited.insert` check in `segment_modules` - the cycle
+/// spends the whole budget and the assertion on it fails.
+#[test]
+fn gm774_a_re_export_cycle_ends_by_the_visited_set_and_keeps_the_budget() {
+    let conn = gm774_full(&[gm774_diff(gm774_cycle())]);
+    let rules = bundled_rules();
+    let mut resolver = Resolver::new(&conn, &rules).unwrap();
+    let (mut budget, mut visited) = (MAX_REEXPORT_DEPTH, HashSet::new());
+
+    let modules =
+        resolver.segment_modules("rust", "app", "::", "x", None, &mut budget, &mut visited).unwrap();
+
+    assert!(modules.is_empty(), "{modules:?}");
+    assert_eq!(budget, MAX_REEXPORT_DEPTH - 3, "app::x, b::x, then app::x again, already visited");
+}
+
+/// Two modules at the shallowest level that names any are ambiguous and the
+/// call stays unresolved; a module at a shallower level wins over one a
+/// level deeper.
+///
+/// Control: take the first module instead of requiring exactly one in
+/// `rebase_uncached` - the ambiguous call links; ignore the shallowest-level
+/// stop in `segment_modules` (`!modules.is_empty()` break) - the second call
+/// becomes ambiguous.
+#[test]
+fn gm774_a_scope_naming_two_modules_is_ambiguous_and_the_shallowest_wins() {
+    let (call, edge) = gm774_call("app::x", "record", true);
+    let both = vec![
+        gm774_use("app", "x", "k1", "x"),
+        gm774_use("app", "x", "k2", "x"),
+        gm774_mod("k1::x"),
+        gm774_mod("k2::x"),
+        gm774_fn("k1::x", "record"),
+        gm774_fn("k2::x", "record"),
+    ];
+    let landing =
+        gm774_landing_at_every_prefix(&[gm774_diff(both), gm774_call("app::x", "record", true).0], &edge);
+    assert!(!landing.last().unwrap().1, "{landing:?}");
+
+    let shallow_and_deep = vec![
+        gm774_use("app", "x", "k1", "x"),
+        gm774_use("app", "x", "c1", "x"),
+        gm774_use("c1", "x", "c2", "x"),
+        gm774_mod("k1::x"),
+        gm774_mod("c2::x"),
+        gm774_fn("k1::x", "record"),
+        gm774_fn("c2::x", "record"),
+    ];
+    let landing = gm774_landing_at_every_prefix(&[gm774_diff(shallow_and_deep), call], &edge);
+    assert_eq!(landing.last(), Some(&("Function:k1/x.rs:k1::x::record".to_string(), true)));
+}
+
+// --- the same, incrementally ---
+
+/// A real local module replaced by `pub use idx::{storage};` in one diff: the
+/// placeholder waiting at the module's scope follows the re-export, as
+/// `link_all` does (review finding 1).
+///
+/// Control: in `Resolver::resolve`, record the scope in `path_scopes` only
+/// when it holds no node (the old behaviour) - the incremental edge stays on
+/// the deleted module's declaration's placeholder, and the equality fails.
+#[test]
+fn gm774_a_local_module_replaced_by_a_reexport_relinks_incrementally() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let local = || gm774_fn("app::storage::schema", "record");
+    let diffs = [
+        gm774_diff({
+            let mut nodes = gm774_idx();
+            nodes.push(local());
+            nodes
+        }),
+        call,
+        Diff {
+            delete_node_ids: vec![local().id],
+            upsert_nodes: vec![gm774_use("app", "storage", "idx", "storage")],
+            ..Default::default()
+        },
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert_eq!(landing[1], ("Function:app/storage/schema.rs:app::storage::schema::record".to_string(), true));
+    assert_eq!(landing[2], (GM774_IDX_RECORD.to_string(), true));
+}
+
+/// The same split over three diffs, for a call that was unresolved before
+/// (the local module lacked the name): the module's last member goes, then
+/// the re-export arrives.
+///
+/// Control: as the previous test.
+#[test]
+fn gm774_a_name_missing_from_a_local_module_links_once_it_is_replaced_by_a_reexport() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let other = || gm774_fn("app::storage::schema", "other");
+    let diffs = [
+        gm774_diff({
+            let mut nodes = gm774_idx();
+            nodes.push(other());
+            nodes
+        }),
+        call,
+        gm774_delete(&[&other().id]),
+        gm774_diff(vec![gm774_use("app", "storage", "idx", "storage")]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing[1].1 && !landing[2].1, "{landing:?}");
+    assert_eq!(landing[3], (GM774_IDX_RECORD.to_string(), true));
+}
+
+/// `pub use idx::*;` links the call; a named `pub use extcrate::storage;`
+/// added beside it shadows the glob (ADR 0020) even though it leads nowhere,
+/// so the call unlinks, as in `link_all` (review finding 2).
+///
+/// Control: in `Resolver::segment_modules`'s union mode use `self.hops`
+/// instead of `shadowed_hops` - the incremental edge stays linked.
+#[test]
+fn gm774_a_named_row_added_beside_a_glob_unlinks_the_call_incrementally() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let diffs = [
+        gm774_diff({
+            let mut nodes = gm774_idx();
+            nodes.push(gm774_use("app", "*", "idx", "*"));
+            nodes
+        }),
+        call,
+        gm774_diff(vec![gm774_use("app", "storage", "extcrate", "storage")]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert_eq!(landing[1], (GM774_IDX_RECORD.to_string(), true));
+    assert!(!landing[2].1, "{landing:?}");
+}
+
+/// A module declared in `app` (`mod storage;`) whose file is not indexed is
+/// still `app`'s module: the glob `pub use idx::*;` does not supply it, and
+/// the call stays unresolved - in bulk and incrementally (review finding 4).
+///
+/// Control: in `Resolver::rebase_uncached` and `rebase_all` use `exists` in
+/// place of `module_present` - the call links to idx's `record`.
+#[test]
+fn gm774_a_declared_module_without_an_indexed_file_is_not_replaced_by_a_glob() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let diffs = [
+        gm774_diff({
+            let mut nodes = gm774_idx();
+            nodes.push(gm774_mod("app::storage"));
+            nodes
+        }),
+        call,
+        gm774_diff(vec![gm774_use("app", "*", "idx", "*")]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing.last().unwrap().1, "{landing:?}");
+
+    // The declaration arriving after the glob has linked the call unlinks it.
+    let late = [
+        gm774_diff({
+            let mut nodes = gm774_idx();
+            nodes.push(gm774_use("app", "*", "idx", "*"));
+            nodes
+        }),
+        gm774_call("app::storage::schema", "record", true).0,
+        gm774_diff(vec![gm774_mod("app::storage")]),
+    ];
+    let landing = gm774_landing_at_every_prefix(&late, &edge);
+    assert_eq!(landing[1], (GM774_IDX_RECORD.to_string(), true));
+    assert!(!landing[2].1, "{landing:?}");
+}
+
+/// Removing the re-export unlinks the call, adding it back relinks it, and
+/// a declaration that only arrives later in the resolved module links the
+/// call waiting at the alias scope.
+///
+/// Control: drop trigger 8 (`alias_scopes_changed` in `link_diff`) - the
+/// removal leaves the edge linked; drop trigger 9 (`alias_images`) - the late
+/// declaration leaves it unresolved.
+#[test]
+fn gm774_removing_and_adding_a_reexport_or_a_declaration_moves_the_link() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let row = || gm774_use("app", "storage", "idx", "storage");
+    let mut without_record = gm774_idx();
+    let record = without_record.pop().unwrap();
+    without_record.push(gm774_fn("idx::storage::state", "other"));
+    let diffs = [
+        gm774_diff({
+            let mut nodes = without_record;
+            nodes.push(row());
+            nodes
+        }),
+        call,
+        gm774_diff(vec![record]),
+        gm774_delete(&[&row().id]),
+        gm774_diff(vec![row()]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing[1].1, "unresolved while the name is missing: {landing:?}");
+    assert_eq!(landing[2], (GM774_IDX_RECORD.to_string(), true));
+    assert!(!landing[3].1, "unlinked with the row gone: {landing:?}");
+    assert_eq!(landing[4], (GM774_IDX_RECORD.to_string(), true));
+}
+
+/// Trigger 9, exact half: a call `app::storage::schema::T::m()` through
+/// `pub use idx::storage;` is a `qualifiedName` placeholder at the alias
+/// scope keyed `storage::schema::T::m` - the crate-relative key the Rust
+/// plugin builds, spelled like the member's own `qualifiedName` in
+/// `idx::storage::schema`. With no declaration of `T` in that module (only
+/// the member is there), `heads_of_members` seeds no head, so neither a name
+/// image nor `waiting_on_a_head` reaches the placeholder: only the image of
+/// the member's exact seed does, and `link_all` links it by the exact key
+/// after the rebase.
+///
+/// Control: in `link_diff`, drop `addresses.extend(exact_images)` - the
+/// incremental edge stays unresolved after the member arrives.
+#[test]
+fn gm774_a_member_whose_head_is_not_declared_beside_it_links_through_its_exact_image() {
+    let key = gm774_path("storage::schema::T::m");
+    let mut placeholder =
+        container_placeholder(gm774_user(), "app::storage::schema", KEY_QUALIFIED_NAME, &key.display());
+    {
+        let target = placeholder.target.as_mut().unwrap();
+        target.key_path = Some(key.clone());
+        target.scope_path = Some(gm774_path("app::storage::schema"));
+    }
+    let caller = member(gm774_user(), "Function", "user::go", Vis::Public);
+    let call = usage_edge(&caller.id, "CALLS", &placeholder);
+    let edge = call.id.clone();
+    let mut method = member(
+        At {
+            file: "idx/storage/schema.rs",
+            language: "rust",
+            container: "idx::storage::schema",
+            parent: Some("idx::storage"),
+        },
+        "Function",
+        &key.display(),
+        Vis::Public,
+    );
+    method.native_kind = Some("method".to_string());
+    method.qualified_path = Some(key);
+    let method_id = method.id.clone();
+    let diffs = [
+        gm774_diff(vec![
+            gm774_mod("idx::storage"),
+            gm774_mod("idx::storage::schema"),
+            gm774_fn("idx::storage::schema", "other"),
+            gm774_use("app", "storage", "idx", "storage"),
+        ]),
+        Diff { upsert_nodes: vec![caller, placeholder], upsert_edges: vec![call], ..Default::default() },
+        gm774_diff(vec![method]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing[1].1, "unresolved before the member exists: {landing:?}");
+    assert_eq!(landing[2], (method_id, true));
+}
+
+/// D1(a): the crate-alias row `pub use wirec as wire;` added or removed
+/// moves the link of a call through `core1::wire`.
+///
+/// Control: as the crate-alias test above (`names_module` ignored) for the
+/// link; the removal half needs trigger 8.
+#[test]
+fn gm774_a_crate_alias_row_added_or_removed_moves_the_link() {
+    let (call, edge) = gm774_call("core1::wire", "make_edge", true);
+    let row = || gm774_use("core1", "wire", "wirec", "*");
+    let diffs = [
+        gm774_diff(vec![gm774_fn("wirec", "make_edge"), gm774_mod("core1::daemon")]),
+        call,
+        gm774_diff(vec![row()]),
+        gm774_delete(&[&row().id]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing[1].1 && landing[2].1 && !landing[3].1, "{landing:?}");
+}
+
+// --- the table the incremental triggers read ---
+
+fn gm774_alias_rows(conn: &Connection, scope: &str) -> Vec<String> {
+    conn.prepare("SELECT resolved FROM scope_aliases WHERE scope = ?1 ORDER BY resolved")
+        .unwrap()
+        .query_map(params![scope], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// `scope_aliases` records every container scope a placeholder with a
+/// `scopePath` waits at: a scope that holds a node gets one empty row (so a
+/// later re-export replacing it is seen), a scope through a re-export gets
+/// the module it means, and a scope whose later segment leads nowhere gets an
+/// empty row, not the prefix reached (review findings 1 and 3).
+///
+/// Control: record the scope only when it holds no node - the local scope has
+/// no row; `break` instead of an empty return in `Resolver::rebase_all` -
+/// `app::storage::missing` stores `idx::storage`.
+#[test]
+fn gm774_scope_aliases_hold_a_row_for_every_scope_with_a_path() {
+    let mut nodes = gm774_idx();
+    nodes.push(gm774_use("app", "storage", "idx", "storage"));
+    nodes.push(gm774_fn("app::local", "here"));
+    let mut diffs = vec![gm774_diff(nodes)];
+    for scope in ["app::storage::schema", "app::local", "app::storage::missing"] {
+        diffs.push(gm774_call(scope, "record", true).0);
+    }
+    let conn = gm774_full(&diffs);
+
+    assert_eq!(gm774_alias_rows(&conn, "app::storage::schema"), ["idx::storage::schema"]);
+    assert_eq!(gm774_alias_rows(&conn, "app::local"), [""]);
+    assert_eq!(gm774_alias_rows(&conn, "app::storage::missing"), [""]);
+}
+
+// --- a crate alias and the globs beside it ---
+
+/// `pub use other::*; pub use wirec as wire;`: the alias names a module, not
+/// an item, so in a name walk it does not shadow the glob's function `wire`
+/// (review finding 5).
+///
+/// Control: drop the `module_segment` condition from `shadowed_hops`' check
+/// on `names_module` rows (shadow always) - the call stays unresolved.
+#[test]
+fn gm774_a_crate_alias_does_not_shadow_a_glob_in_a_name_walk() {
+    let (call, edge) = gm774_call("app", "wire", false);
+    let diffs = [
+        gm774_diff(vec![
+            gm774_use("app", "*", "other", "*"),
+            gm774_use("app", "wire", "wirec", "*"),
+            gm774_fn("other", "wire"),
+            gm774_fn("wirec", "make_edge"),
+        ]),
+        call,
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert_eq!(landing.last(), Some(&("Function:other.rs:other::wire".to_string(), true)));
+}
+
+/// The other side: in a path segment the same alias does shadow the glob, so
+/// `app::storage::schema` goes through `pub use alt as storage;` and not
+/// through `pub use idx::*;`.
+///
+/// Control: shadow nothing for `names_module` rows (`module_segment` ignored
+/// the other way) - the alias and the glob both name a module and the call
+/// is ambiguous.
+#[test]
+fn gm774_a_crate_alias_shadows_a_glob_in_a_path_segment() {
+    let (call, edge) = gm774_call("app::storage::schema", "record", true);
+    let mut nodes = gm774_idx();
+    nodes.push(gm774_use("app", "*", "idx", "*"));
+    nodes.push(gm774_use("app", "storage", "alt", "*"));
+    nodes.push(gm774_mod("alt::schema"));
+    nodes.push(gm774_fn("alt::schema", "record"));
+    let diffs = [gm774_diff(nodes), call];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert_eq!(landing.last(), Some(&("Function:alt/schema.rs:alt::schema::record".to_string(), true)));
 }

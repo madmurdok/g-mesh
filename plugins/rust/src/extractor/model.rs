@@ -65,6 +65,13 @@ pub(crate) enum Import {
         /// The name it has there, which an alias does not change.
         name: String,
     },
+    /// `use krate as x;`, `use krate::{self as x};` or `extern crate krate
+    /// as x;` - `x` names the module with this container key, so `x::f()`
+    /// continues from it. A module is not a value: a bare `x` binds nothing.
+    Module {
+        /// The container key of the module the alias names.
+        key: String,
+    },
     /// A `use` rooted at a crate this project does not model. Recorded rather
     /// than forgotten: knowing that `Serialize` comes from `serde` is what
     /// stops a later `Serialize::…` from being addressed at this project's
@@ -229,7 +236,14 @@ impl ModuleNames for FileModel {
     fn imported(&self, module: &str, name: &str) -> Option<(String, String)> {
         match self.lookup_import(module, name)? {
             Import::Item { container, name } => Some((container.clone(), name.clone())),
-            Import::External => None,
+            Import::Module { .. } | Import::External => None,
+        }
+    }
+
+    fn imported_module(&self, module: &str, name: &str) -> Option<String> {
+        match self.lookup_import(module, name)? {
+            Import::Module { key } => Some(key.clone()),
+            Import::Item { .. } | Import::External => None,
         }
     }
 }

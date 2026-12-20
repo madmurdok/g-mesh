@@ -219,6 +219,9 @@ pub(crate) trait ModuleNames {
     /// What `module`'s `use` items bound `name` to: the container the name
     /// really lives in, and the name it has there.
     fn imported(&self, module: &str, name: &str) -> Option<(String, String)>;
+    /// The container key of the module `module`'s `use` or `extern crate`
+    /// items bound `name` to as an alias (`use krate as name;`).
+    fn imported_module(&self, module: &str, name: &str) -> Option<String>;
 }
 
 /// Resolves a path prefix to the container it names - "Decision 4" of this
@@ -268,6 +271,8 @@ pub(crate) fn resolve_module_path(
                 (*name).to_string()
             } else if names.declares_module(&module.key, name) {
                 format!("{}::{}", module.key, name)
+            } else if let Some(key) = names.imported_module(&module.key, name) {
+                key
             } else if let Some((container, original)) = names.imported(&module.key, name) {
                 let key = format!("{container}::{original}");
                 if looks_like_type(&original) && !project.has_container(&key) {
@@ -440,6 +445,9 @@ mod tests {
         }
         fn imported(&self, module: &str, name: &str) -> Option<(String, String)> {
             self.imports.get(&(module.to_string(), name.to_string())).cloned()
+        }
+        fn imported_module(&self, _module: &str, _name: &str) -> Option<String> {
+            None
         }
     }
 

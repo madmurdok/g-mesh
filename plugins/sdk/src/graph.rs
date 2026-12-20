@@ -770,6 +770,7 @@ mod tests {
                 from_container: None,
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             },
             range(1, 1),
         );
@@ -782,6 +783,7 @@ mod tests {
                 from_container: None,
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             },
             range(2, 2),
         );
@@ -794,6 +796,7 @@ mod tests {
                 from_container: None,
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             },
             range(3, 3),
         );
@@ -807,6 +810,7 @@ mod tests {
                 from_container: None,
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             },
             range(4, 4),
         );
@@ -835,6 +839,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         };
         let file = || TargetScope::File("src/x.ts".into());
         let container = || TargetScope::Container("crate::m".into());
@@ -884,6 +889,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         };
         for kind in
             [PlaceholderKind::PendingSymbol, PlaceholderKind::Reexport, PlaceholderKind::ResolvedModule]
@@ -920,6 +926,7 @@ mod tests {
                     from_container: None,
                     key_path: None,
                     also_scopes: Vec::new(),
+                    scope_path: None,
                 },
                 range(1, 1),
             );

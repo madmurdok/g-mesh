@@ -148,7 +148,7 @@ use crate::plugin_manifest::PluginManifest;
 use crate::project_walk::{extension_of, under_excluded_dir};
 use crate::protocol::conformance::{
     also_scopes_violation, placeholder_target_violation, plugin_emitted_container_violation,
-    qualified_path_violation, untyped_calls_violation, PLACEHOLDER_NATIVE_KINDS,
+    qualified_path_violation, scope_path_violation, untyped_calls_violation, PLACEHOLDER_NATIVE_KINDS,
 };
 use crate::protocol::ndjson::BulkItem;
 use crate::protocol::types::{EdgeKind, FileChangeDiff, NodeKind, ResolutionDelta, WireEdge, WireNode};
@@ -378,6 +378,7 @@ fn shape(run: &RunData, answered: &[(String, &FileChangeDiff)]) -> CheckResult {
                         .chain(qualified_path_violation(node))
                         .chain(untyped_calls_violation(node))
                         .chain(also_scopes_violation(node))
+                        .chain(scope_path_violation(node))
                     {
                         findings.push(format!("bulk run 1, NDJSON line {}: {message}", line.line_no));
                     }
@@ -419,6 +420,7 @@ fn shape(run: &RunData, answered: &[(String, &FileChangeDiff)]) -> CheckResult {
                 .chain(qualified_path_violation(node))
                 .chain(untyped_calls_violation(node))
                 .chain(also_scopes_violation(node))
+                .chain(scope_path_violation(node))
             {
                 findings.push(format!("{step}: {message}"));
             }

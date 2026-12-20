@@ -24,6 +24,7 @@ it:config_reindex_python                                 python
 it:config_reindex_rust                                   rust
 it:config_reindex_typescript                             typescript
 it:created_file_links_waiting_import                     typescript
+it:cross_crate_reexport_callers                          rust
 it:daemon_build_staleness                                typescript rust python go
 it:daemon_core                                           typescript rust python go
 it:daemon_lifeline                                       typescript rust python go

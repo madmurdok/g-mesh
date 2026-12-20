@@ -44,7 +44,7 @@
 
 use g_mesh_plugin_sdk::ids::node_id;
 use g_mesh_plugin_sdk::wire::{
-    EdgeKind, NodeKind, PlaceholderTarget, Range, TargetKey, TargetScope, Visibility,
+    EdgeKind, NodeKind, PlaceholderTarget, QualifiedPath, Range, TargetKey, TargetScope, Visibility,
 };
 use g_mesh_plugin_sdk::{
     render_target, CharColumns, FileGraph, FileGraphBuilder, GraphEmitter, NodeSpec, OpenSite,
@@ -251,7 +251,27 @@ pub(crate) fn container_target(container: &str, key: TargetKey, from_container: 
         from_container: Some(from_container.to_string()),
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: scope_path(container),
     }
+}
+
+/// A container key's `::` segments, so core can resolve a module path this
+/// plugin could not place (one re-exported from another crate) through an
+/// ancestor's re-export rows. `None` for a single-segment key and for a key
+/// with an empty segment. Sound because a child module's key is always its
+/// parent's key, `::` and its name (`ModuleCtx::child`), which is the promise
+/// a `scopePath` makes to core.
+fn scope_path(container: &str) -> Option<QualifiedPath> {
+    let mut segments = container.split("::");
+    let first = segments.next().filter(|name| !name.is_empty())?;
+    let mut path = QualifiedPath::root(first);
+    for name in segments {
+        if name.is_empty() {
+            return None;
+        }
+        path = path.child("::", name);
+    }
+    (path.len() >= 2).then_some(path)
 }
 
 #[cfg(test)]
