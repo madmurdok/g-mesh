@@ -691,7 +691,18 @@ impl Declarer<'_, '_> {
         let Some(name) = item_name(item, self.source) else { return };
         let range = self.emitter.positions().node_range(item);
         let target = resolve_module_path(&[Seg::Name(name)], module, self.model, self.project);
+        let alias = item.child_by_field_name("alias").map(|alias| text(alias, self.source));
+        self.bind_crate_alias(&target, alias, module);
         self.import_edge(target, name, range);
+    }
+
+    /// `use krate as x;` / `extern crate krate as x;`: binds `x` to the
+    /// crate's container, so `x::f()` resolves through it. An alias of a
+    /// crate this project does not model stays unbound.
+    fn bind_crate_alias(&mut self, target: &PathTarget, alias: Option<&str>, module: &ModuleCtx) {
+        if let (PathTarget::Container(key), Some(alias)) = (target, alias) {
+            self.model.import(&module.key, alias, Import::Module { key: key.clone() });
+        }
     }
 
     fn use_declaration(&mut self, item: Node, module: &ModuleCtx) {
@@ -712,8 +723,9 @@ impl Declarer<'_, '_> {
         // A leaf with no prefix is a bare `use some_crate;` - the path is the
         // name itself, and there is nothing inside it to place.
         if leaf.prefix.is_empty() {
-            if let LeafKind::Named { name, .. } = leaf.kind {
+            if let LeafKind::Named { name, alias } = leaf.kind {
                 let target = resolve_module_path(&[Seg::Name(name)], module, self.model, self.project);
+                self.bind_crate_alias(&target, alias, module);
                 self.import_edge(target, name, range);
             }
             return;
