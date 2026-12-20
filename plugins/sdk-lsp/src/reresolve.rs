@@ -188,3 +188,6 @@ impl SemanticEngine for Awaiting {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

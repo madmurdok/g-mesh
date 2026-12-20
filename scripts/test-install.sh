@@ -76,6 +76,12 @@ for target in x86_64-unknown-linux-gnu x86_64-apple-darwin; do
 case "\$1" in
 --version) echo "g-mesh $VERSION" ;;
 plugins) echo "typescript  $VERSION  bundled  semantic_pass=no  dir=\$(cd "\$(dirname "\$0")" && pwd -P)/plugins/typescript" ;;
+servers)
+	# G_MESH_FAKE_NO_SERVERS: a release older than g-mesh servers.
+	[ -n "\${G_MESH_FAKE_NO_SERVERS:-}" ] && exit 2
+	echo "\$*" >>"\${G_MESH_FAKE_LOG:-/dev/null}"
+	[ "\$2" = install ] && [ -n "\${G_MESH_FAKE_SERVERS_FAIL:-}" ] && exit 1
+	exit 0 ;;
 esac
 EOF
 	chmod +x "$src/g-mesh"
@@ -734,6 +740,65 @@ EOF
 	kill -9 "$parent" 2>/dev/null || true
 	wait "$parent" 2>/dev/null || true
 fi
+
+# --- language servers (ADR 0046) -------------------------------------------
+#
+# install.sh's last step runs `g-mesh servers install` (--with-servers), shows
+# `servers status` (--no-servers, or no terminal), and never fails the install
+# over it. The fake binary logs each `servers` call.
+
+# servers_case NAME [VAR=VALUE...] -- [install.sh args...]: sets SERVERS_STATUS,
+# SERVERS_HOME and SERVERS_LOG.
+servers_case() {
+	local name="$1" log="$work/servers-$1.log" home status=0
+	shift
+	home="$(new_home "servers-$name")"
+	: >"$log"
+	run_install "$home" /bin/sh x86_64-unknown-linux-gnu G_MESH_FAKE_LOG="$log" "$@" || status=$?
+	SERVERS_STATUS="$status"
+	SERVERS_HOME="$home"
+	SERVERS_LOG="$log"
+}
+
+# expect_calls NAME [CALL...]: the `servers` calls made besides the --help probe.
+expect_calls() {
+	local name="$1"
+	shift
+	local want got
+	want="$(printf '%s\n' "$@")"
+	got="$(grep -v -x 'servers --help' "$SERVERS_LOG" || true)"
+	[[ "$got" == "$want" ]] ||
+		fail "$name: the fake g-mesh was called with:
+$got
+expected:
+$want"
+}
+
+servers_case with -- --with-servers
+[[ "$SERVERS_STATUS" == 0 ]] || fail "servers/with: install failed"
+expect_calls "servers/with" "servers install"
+
+servers_case failing G_MESH_FAKE_SERVERS_FAIL=1 -- --with-servers
+[[ "$SERVERS_STATUS" == 0 ]] || fail "servers/failing: a failed server install must not fail the g-mesh install"
+grep -q 'warning: some language servers did not install' "$SERVERS_HOME.out" ||
+	fail "servers/failing: no warning was printed"
+expect_calls "servers/failing" "servers install"
+
+servers_case without -- --no-servers
+[[ "$SERVERS_STATUS" == 0 ]] || fail "servers/without: install failed"
+expect_calls "servers/without" "servers status"
+
+# No flag and no terminal (stdout is a file here): nothing is asked, nothing installed.
+servers_case noterminal --
+[[ "$SERVERS_STATUS" == 0 ]] || fail "servers/noterminal: install failed"
+expect_calls "servers/noterminal" "servers status"
+
+# A binary with no `servers` command (an older release) is left alone.
+servers_case older G_MESH_FAKE_NO_SERVERS=1 -- --with-servers
+[[ "$SERVERS_STATUS" == 0 ]] || fail "servers/older: install failed"
+expect_calls "servers/older"
+! grep -q 'language servers' "$SERVERS_HOME.out" ||
+	fail "servers/older: the servers step ran against a binary without it"
 
 # --- the real HOME ---------------------------------------------------------
 

@@ -2033,3 +2033,226 @@ fn the_cold_start_instructions_take_no_store_read() {
     assert!(read.is_err(), "a ready server reads the store, so holding it must trip the re-entry check");
     assert!(server.instructions().contains("Indexed here: typescript."));
 }
+
+// ---------------------------------------------------------------------------
+// Missing language servers (ADR 0046 section 4): the paragraph, and when the
+// server asks for it.
+// ---------------------------------------------------------------------------
+
+fn missing(installable: &[&str], toolchain: &[&str]) -> MissingServers {
+    MissingServers {
+        installable: installable.iter().map(|id| id.to_string()).collect(),
+        toolchain: toolchain.iter().map(|id| id.to_string()).collect(),
+    }
+}
+
+/// The paragraph `servers_paragraph` prints for one missing language.
+const NO_SERVER_OPENING: &str = "No language server on this machine for";
+
+/// *Control:* drop the `paragraphs.extend(servers…)` line in
+/// `render_with_servers` -> no step contains the paragraph and every
+/// assertion below that looks for it fails.
+#[test]
+fn a_missing_server_is_named_with_the_command_that_installs_it() {
+    let all = ["go", "python", "rust", "typescript"];
+    let found = real_plugins(&all);
+    let coverage = warm_real(&found, &all, all.iter().map(|language| (*language, indexed())).collect());
+
+    let rendered = super::build(&coverage, &missing(&["python", "rust"], &[]));
+
+    assert!(
+        rendered.contains(
+            "No language server on this machine for python and rust: answers there come from the \
+             structural tier only, so receiver calls (`x.foo()`) have no edges. Tell the person now; \
+             the fix is `g-mesh servers install python rust`."
+        ),
+        "{rendered}"
+    );
+    assert!(rendered.len() <= INSTRUCTIONS_BYTE_CEILING, "{} bytes", rendered.len());
+}
+
+#[test]
+fn nothing_missing_adds_nothing_and_leaves_the_baseline_text_alone() {
+    let all = ["go", "python", "rust", "typescript"];
+    let found = real_plugins(&all);
+    let coverage = warm_real(&found, &all, all.iter().map(|language| (*language, indexed())).collect());
+
+    let rendered = super::build(&coverage, &MissingServers::default());
+
+    assert!(!rendered.contains(NO_SERVER_OPENING), "{rendered}");
+    assert_eq!(rendered, render(&coverage, 1), "an absent paragraph leaves the ladder's own text");
+}
+
+#[test]
+fn a_go_toolchain_is_a_different_fix_from_an_installable_server() {
+    let all = ["go", "python"];
+    let found = real_plugins(&all);
+    let coverage = warm_real(&found, &all, all.iter().map(|language| (*language, indexed())).collect());
+
+    let both = super::build(&coverage, &missing(&["python"], &["go"]));
+    assert!(both.contains("for go and python:"), "{both}");
+    assert!(
+        both.contains(
+            "the fix is `g-mesh servers install python`; for the rest, installing the go toolchain."
+        ),
+        "{both}"
+    );
+
+    let only_go = super::build(&coverage, &missing(&[], &["go"]));
+    assert!(only_go.contains("the fix is installing the go toolchain."), "{only_go}");
+    assert!(!only_go.contains("g-mesh servers install"), "{only_go}");
+}
+
+/// The paragraph sits after the coverage paragraph and survives every rung of
+/// the trim ladder, down to the budget that forces step 4.
+#[test]
+fn the_paragraph_survives_every_trim_step() {
+    let all = ["go", "python", "rust", "typescript"];
+    let found = real_plugins(&all);
+    let coverage = warm_real(&found, &all, all.iter().map(|language| (*language, indexed())).collect());
+    let servers = missing(&["python"], &[]);
+    let paragraph = servers_paragraph(&servers).unwrap();
+
+    for step in 1..=4 {
+        let rendered = render_with_servers(&coverage, step, Some(&paragraph));
+        assert!(rendered.contains(&paragraph), "step {step}: {rendered}");
+        let at = rendered.find(&paragraph).unwrap();
+        assert!(at > rendered.find(P1).unwrap() + P1.len(), "step {step}: after the opening paragraph");
+        assert!(
+            at < rendered.find(P2).unwrap(),
+            "step {step}: before the paragraph about structural answers"
+        );
+    }
+    let tight = build_within(&coverage, 1, &servers);
+    assert!(tight.contains(&paragraph), "never dropped, even when nothing fits: {tight}");
+}
+
+#[test]
+fn the_cold_start_text_names_missing_servers_too() {
+    let root = Path::new("/p");
+    let found = real_plugins(&["python"]);
+    let coverage = cold(real_present(&found, &["python"]));
+
+    let rendered = super::cold_start(root, false, ColdCause::Fresh, &coverage, &missing(&["python"], &[]));
+
+    assert!(rendered.contains("for python:"), "{rendered}");
+    assert!(rendered.len() <= INSTRUCTIONS_BYTE_CEILING);
+}
+
+/// A server over `store` whose host is `host`, at `phase`.
+fn server_with_host(
+    dir: &tempfile::TempDir,
+    found: DiscoveredPlugins,
+    store: Arc<IndexStore>,
+    phase: Phase,
+    declared: MissingServers,
+) -> (GMeshMcpServer, Arc<FakeHost>) {
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let indexing = IndexingStatus::structural();
+    indexing.set_phase(phase);
+    let host = Arc::new(FakeHost::over(&root, found));
+    host.set_missing_servers(declared);
+    let server = GMeshMcpServer::new(
+        store,
+        Arc::clone(&host) as Arc<dyn McpHost>,
+        indexing,
+        Arc::new(EmbeddingPipeline::disabled()),
+    );
+    (server, host)
+}
+
+/// Only languages that have files in the project are judged and named: rust
+/// is installed and has no server, but this project has no Rust file.
+///
+/// *Control:* ask `missing_servers` for the installed plugins' ids
+/// instead of the indexed ones in `GMeshMcpServer::instructions` -> "rust"
+/// is named and the asked list changes.
+#[test]
+fn the_server_names_only_missing_servers_of_languages_with_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(IndexStore::new(store_with_files(&["typescript", "python"])));
+    record_outcomes(&store, vec![("typescript", indexed()), ("python", indexed())]);
+    let (server, host) = server_with_host(
+        &dir,
+        real_plugins(&["go", "python", "rust", "typescript"]),
+        store,
+        Phase::Ready,
+        missing(&["python", "rust"], &[]),
+    );
+
+    let rendered = server.instructions();
+
+    assert!(rendered.contains(&format!("{NO_SERVER_OPENING} python: ")), "{rendered}");
+    assert!(rendered.contains("`g-mesh servers install python`."), "{rendered}");
+    assert!(
+        !rendered.contains("install python rust") && !rendered.contains("for python and rust"),
+        "{rendered}"
+    );
+    let asked = host.servers_asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let mut ids = asked[0].clone();
+    ids.sort();
+    assert_eq!(ids, ["python", "typescript"], "exactly the indexed languages");
+}
+
+#[test]
+fn the_paragraph_is_absent_when_every_server_of_the_projects_languages_is_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(IndexStore::new(store_with_files(&["python"])));
+    record_outcomes(&store, vec![("python", indexed())]);
+    let (server, host) =
+        server_with_host(&dir, real_plugins(&["python"]), store, Phase::Ready, MissingServers::default());
+
+    let rendered = server.instructions();
+
+    assert!(!rendered.contains(NO_SERVER_OPENING), "{rendered}");
+    assert_eq!(host.servers_asked().len(), 1, "it was asked, and the answer was none missing");
+}
+
+/// The very first session of a project: the walk has not found the project's
+/// languages yet, so naming "every installed language" would tell a Go-only
+/// project to install pyright. Silent then, and the host is not even asked.
+///
+/// *Control:* build the `servers` closure's `Installed` arm from the
+/// installed ids instead of the default -> the paragraph and the ask appear
+/// and this fails.
+#[test]
+fn nothing_is_said_or_asked_before_the_first_walk_finds_the_projects_languages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(IndexStore::new(store_with_files(&[])));
+    for phase in [Phase::Unindexed, Phase::Walking] {
+        let (server, host) = server_with_host(
+            &dir,
+            real_plugins(&["go", "python", "rust", "typescript"]),
+            Arc::clone(&store),
+            phase.clone(),
+            missing(&["python", "rust", "typescript"], &["go"]),
+        );
+
+        let rendered = server.instructions();
+
+        assert!(!rendered.contains(NO_SERVER_OPENING), "{phase:?}: {rendered}");
+        assert!(
+            host.servers_asked().is_empty(),
+            "{phase:?}: the host was asked about {:?}",
+            host.servers_asked()
+        );
+    }
+}
+
+/// A failed read of the present languages falls back to the installed
+/// plugins, which says nothing about the project: no paragraph then either.
+#[test]
+fn nothing_is_said_when_the_projects_languages_could_not_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(IndexStore::new(store_with_files(&["python"])));
+    store.with(|conn| conn.execute("DROP TABLE nodes", [])).unwrap();
+    let (server, host) =
+        server_with_host(&dir, real_plugins(&["python"]), store, Phase::Ready, missing(&["python"], &[]));
+
+    let rendered = server.instructions();
+
+    assert!(!rendered.contains(NO_SERVER_OPENING), "{rendered}");
+    assert!(host.servers_asked().is_empty());
+}

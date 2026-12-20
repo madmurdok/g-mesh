@@ -971,3 +971,6 @@ mod tests {
         assert!(message.contains(&expected), "expected to find `{expected}` in: {message}");
     }
 }
+
+#[cfg(test)]
+mod managed_tests;

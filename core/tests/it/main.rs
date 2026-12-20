@@ -22,6 +22,7 @@ mod cli_log_role;
 mod cli_model_fetch;
 mod cli_model_rerank_variant;
 mod cli_reindex;
+mod cli_servers;
 mod cli_status;
 mod cli_stop;
 mod common;

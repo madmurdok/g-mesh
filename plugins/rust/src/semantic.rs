@@ -2723,3 +2723,6 @@ mod tests {
         assert!(!dir.exists(), "{} survived the engine's drop", dir.display());
     }
 }
+
+#[cfg(test)]
+mod managed_tests;

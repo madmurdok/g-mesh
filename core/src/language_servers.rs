@@ -511,3 +511,6 @@ pub fn missing_quick(languages: impl IntoIterator<Item = String>) -> (Vec<String
     toolchain.sort();
     (installable, toolchain)
 }
+
+#[cfg(test)]
+mod tests;

@@ -58,6 +58,9 @@ pub const PINS: Pins = Pins {
 mod pins;
 mod zip;
 
+#[cfg(test)]
+mod tests;
+
 /// One npm tarball of a server's `node_modules` tree.
 pub(super) struct NpmPackage {
     /// Where it unpacks, relative to the version directory: the

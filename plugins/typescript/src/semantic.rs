@@ -307,3 +307,6 @@ mod tests {
         assert_eq!(profile.language_ids, &LANGUAGE_IDS, "{profile:?}");
     }
 }
+
+#[cfg(test)]
+mod managed_tests;

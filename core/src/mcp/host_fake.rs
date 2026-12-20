@@ -22,6 +22,11 @@ pub(crate) struct FakeHost {
     requests: AtomicUsize,
     /// What `watcher_quiet` answers; `None` until a test sets it.
     watcher_quiet: Mutex<Option<Duration>>,
+    /// The languages [`FakeHost::set_missing_servers`] declared without a
+    /// server on this "machine"; none until a test sets it.
+    missing_servers: Mutex<crate::mcp::MissingServers>,
+    /// The language ids each `missing_servers` call was asked about.
+    servers_asked: Mutex<Vec<Vec<String>>>,
 }
 
 impl FakeHost {
@@ -38,6 +43,8 @@ impl FakeHost {
             pending: AtomicUsize::new(0),
             requests: AtomicUsize::new(0),
             watcher_quiet: Mutex::new(None),
+            missing_servers: Mutex::new(crate::mcp::MissingServers::default()),
+            servers_asked: Mutex::new(Vec::new()),
         }
     }
 
@@ -50,6 +57,17 @@ impl FakeHost {
     /// long without a watcher event.
     pub(crate) fn set_watcher_quiet(&self, quiet: Option<Duration>) {
         *self.watcher_quiet.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = quiet;
+    }
+
+    /// Declares which languages have no language server on this "machine";
+    /// `missing_servers` answers only for the ids it is asked about.
+    pub(crate) fn set_missing_servers(&self, missing: crate::mcp::MissingServers) {
+        *self.missing_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = missing;
+    }
+
+    /// The language ids of each `missing_servers` call, in order.
+    pub(crate) fn servers_asked(&self) -> Vec<Vec<String>> {
+        self.servers_asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// How many times `Activity::request` has run.
@@ -93,9 +111,17 @@ impl McpHost for FakeHost {
         crate::languages::missing(&self.discovered).into_iter().map(|entry| entry.language).collect()
     }
 
-    /// None: a test's rendering does not depend on the machine's servers.
-    fn missing_servers(&self, _languages: &[String]) -> crate::mcp::MissingServers {
-        crate::mcp::MissingServers::default()
+    /// What [`FakeHost::set_missing_servers`] declared, for the asked
+    /// languages only; none by default, so a test's rendering does not
+    /// depend on the machine's servers.
+    fn missing_servers(&self, languages: &[String]) -> crate::mcp::MissingServers {
+        self.servers_asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(languages.to_vec());
+        let declared = self.missing_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let keep = |ids: Vec<String>| ids.into_iter().filter(|id| languages.contains(id)).collect::<Vec<_>>();
+        crate::mcp::MissingServers {
+            installable: keep(declared.installable),
+            toolchain: keep(declared.toolchain),
+        }
     }
 
     fn path_coverage(&self, file_path: &str) -> Option<PathCoverage> {

@@ -678,3 +678,6 @@ mod tests {
         assert!(message.ends_with("). Install a widget."), "{message}");
     }
 }
+
+#[cfg(test)]
+mod managed_tests;

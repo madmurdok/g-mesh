@@ -97,3 +97,6 @@ fn entry_bytes(bytes: &[u8], file_name: &str) -> Result<Vec<u8>> {
     }
     bail!("no entry named {file_name}")
 }
+
+#[cfg(test)]
+mod tests;

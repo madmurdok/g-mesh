@@ -1092,6 +1092,86 @@ mod tests {
         assert!(failures[0].1.contains("the plugin gave no reason"), "{failures:?}");
     }
 
+    /// A plugin whose engine could not start answers the whole-project pass
+    /// incomplete with no file list. Once its engine runs (a language server
+    /// was installed), the next per-file pass answers complete, and the
+    /// watcher's file change asks the whole project again, once.
+    ///
+    /// *Control:* drop the `run_owed_semantic_pass` call from
+    /// `PluginRegistry::file_changed` -> the log stays `[]`, per-file and
+    /// the language stays owed.
+    #[test]
+    fn an_owed_whole_project_pass_runs_again_after_the_next_complete_per_file_pass() {
+        let (project, plugins, alpha_dir, _beta_dir, conn, registry) =
+            two_language_registry("alpha", true, false, "beta", false, false);
+        test_plugin::install_incomplete_once(plugins.path(), "alpha", &[".alpha-src"], None);
+        std::fs::create_dir_all(project.path().join("src")).unwrap();
+        std::fs::write(project.path().join("src/a.alpha-src"), "one").unwrap();
+
+        let first = run_with_registry(&registry, &conn);
+        assert_eq!(first.failed.len(), 1, "{:?}", first.failed);
+        assert_eq!(test_plugin::semantic_passes(&alpha_dir), vec!["[]".to_string()]);
+        assert!(semantic_pass_at(&conn.lock().unwrap(), "alpha").is_none(), "the language is owed");
+
+        registry.file_changed(&conn, "src/a.alpha-src".to_string());
+
+        assert_eq!(
+            test_plugin::semantic_passes(&alpha_dir),
+            vec!["[]".to_string(), "[\"src/a.alpha-src\"]".to_string(), "[]".to_string()],
+            "the file's own pass, then the whole project once"
+        );
+        assert!(
+            semantic_pass_at(&conn.lock().unwrap(), "alpha").is_some(),
+            "the repeated whole-project pass completed and is recorded"
+        );
+    }
+
+    /// A query's freshness check runs its file's pass but never the owed
+    /// whole-project one: that waits for the watcher's next file change,
+    /// which holds no store guard a query could be waiting on.
+    ///
+    /// *Control:* call `run_owed_semantic_pass` from `PluginRegistry::
+    /// ensure_fresh` -> a third log entry `[]` appears here.
+    #[test]
+    fn a_query_time_freshness_check_does_not_run_the_owed_whole_project_pass() {
+        let (project, plugins, alpha_dir, _beta_dir, conn, registry) =
+            two_language_registry("alpha", true, false, "beta", false, false);
+        test_plugin::install_incomplete_once(plugins.path(), "alpha", &[".alpha-src"], None);
+        std::fs::create_dir_all(project.path().join("src")).unwrap();
+        std::fs::write(project.path().join("src/a.alpha-src"), "one").unwrap();
+        let first = run_with_registry(&registry, &conn);
+        assert_eq!(first.failed.len(), 1, "{:?}", first.failed);
+
+        registry.ensure_fresh(&conn, "src/a.alpha-src").expect("the freshness check answers");
+
+        let log = test_plugin::semantic_passes(&alpha_dir);
+        assert_eq!(log.first().map(String::as_str), Some("[]"));
+        assert!(log.len() >= 2, "the freshness check did run the file's own pass: {log:?}");
+        assert!(!log[1..].iter().any(|entry| entry == "[]"), "no whole-project pass from a query: {log:?}");
+    }
+
+    /// Nothing is owed by a language whose whole-project pass completed:
+    /// a per-file pass afterwards asks only for its file.
+    ///
+    /// *Control:* arm on every complete per-file pass (not only after an
+    /// incomplete whole-project one) -> a third entry `[]` appears.
+    #[test]
+    fn a_per_file_pass_asks_for_nothing_more_when_no_whole_project_pass_was_incomplete() {
+        let (project, _plugins, alpha_dir, _beta_dir, conn, registry) =
+            two_language_registry("alpha", true, false, "beta", false, false);
+        std::fs::create_dir_all(project.path().join("src")).unwrap();
+        std::fs::write(project.path().join("src/a.alpha-src"), "one").unwrap();
+        let first = run_with_registry(&registry, &conn);
+        assert_eq!(first.completed, vec!["alpha".to_string()], "{:?}", first.failed);
+
+        registry.file_changed(&conn, "src/a.alpha-src".to_string());
+
+        assert_eq!(
+            test_plugin::semantic_passes(&alpha_dir),
+            vec!["[]".to_string(), "[\"src/a.alpha-src\"]".to_string()]
+        );
+    }
+
     /// A plugin that is asleep when its pass comes up is not woken, so the
     /// pass does not run - and status says so instead of "never completed".
     #[test]

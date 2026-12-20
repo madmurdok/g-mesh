@@ -3082,6 +3082,7 @@ fn a_residual_and_a_whole_project_pass_are_sent_their_timeout_as_their_budget() 
 }
 
 mod affected;
+mod owed_pass;
 
 /// GM-646: a wire node's `generated` flag reaches the stored row, and a
 /// re-send flips it back (the upsert overwrites the column both ways).
