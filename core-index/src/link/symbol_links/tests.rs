@@ -5205,6 +5205,61 @@ fn gm774_removing_and_adding_a_reexport_or_a_declaration_moves_the_link() {
     assert_eq!(landing[4], (GM774_IDX_RECORD.to_string(), true));
 }
 
+/// Trigger 9, exact half: a call `app::storage::schema::T::m()` through
+/// `pub use idx::storage;` is a `qualifiedName` placeholder at the alias
+/// scope keyed `storage::schema::T::m` - the crate-relative key the Rust
+/// plugin builds, spelled like the member's own `qualifiedName` in
+/// `idx::storage::schema`. With no declaration of `T` in that module (only
+/// the member is there), `heads_of_members` seeds no head, so neither a name
+/// image nor `waiting_on_a_head` reaches the placeholder: only the image of
+/// the member's exact seed does, and `link_all` links it by the exact key
+/// after the rebase.
+///
+/// Control: in `link_diff`, drop `addresses.extend(exact_images)` - the
+/// incremental edge stays unresolved after the member arrives.
+#[test]
+fn gm774_a_member_whose_head_is_not_declared_beside_it_links_through_its_exact_image() {
+    let key = gm774_path("storage::schema::T::m");
+    let mut placeholder =
+        container_placeholder(gm774_user(), "app::storage::schema", KEY_QUALIFIED_NAME, &key.display());
+    {
+        let target = placeholder.target.as_mut().unwrap();
+        target.key_path = Some(key.clone());
+        target.scope_path = Some(gm774_path("app::storage::schema"));
+    }
+    let caller = member(gm774_user(), "Function", "user::go", Vis::Public);
+    let call = usage_edge(&caller.id, "CALLS", &placeholder);
+    let edge = call.id.clone();
+    let mut method = member(
+        At {
+            file: "idx/storage/schema.rs",
+            language: "rust",
+            container: "idx::storage::schema",
+            parent: Some("idx::storage"),
+        },
+        "Function",
+        &key.display(),
+        Vis::Public,
+    );
+    method.native_kind = Some("method".to_string());
+    method.qualified_path = Some(key);
+    let method_id = method.id.clone();
+    let diffs = [
+        gm774_diff(vec![
+            gm774_mod("idx::storage"),
+            gm774_mod("idx::storage::schema"),
+            gm774_fn("idx::storage::schema", "other"),
+            gm774_use("app", "storage", "idx", "storage"),
+        ]),
+        Diff { upsert_nodes: vec![caller, placeholder], upsert_edges: vec![call], ..Default::default() },
+        gm774_diff(vec![method]),
+    ];
+
+    let landing = gm774_landing_at_every_prefix(&diffs, &edge);
+    assert!(!landing[1].1, "unresolved before the member exists: {landing:?}");
+    assert_eq!(landing[2], (method_id, true));
+}
+
 /// D1(a): the crate-alias row `pub use wirec as wire;` added or removed
 /// moves the link of a call through `core1::wire`.
 ///
