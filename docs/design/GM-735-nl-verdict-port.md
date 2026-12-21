@@ -414,3 +414,10 @@ models, a custom weight) keeps today's verdict. (A, Recommended) accept:
 nothing changes for those users, and the default users get the gain; (B)
 also fit a model for `cre`/`qat`: more coverage, but neither is the default
 or published, and each needs its own fit and check.
+
+## Owner decisions (2026-12-21)
+
+- Q1: "Вторая половина v2 (Recommended)" - option A: everything fixed on FIT, the measure slice reads v2 held-out once at beta 20.
+- Q2: "Порог на каждый язык (Recommended)" - option A: one threshold per language, each matched to F4's kept count in that language on FIT.
+- Q3: "Остановиться и спросить (Recommended)" - a language that fails criterion 3 goes to the owner; no automatic fallback.
+- Q4: "Оставить им F4 (Recommended)" - only (jina, l6, pinned beta 20, K 30) uses the learned verdict; every other stack keeps F4.
