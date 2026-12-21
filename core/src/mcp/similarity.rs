@@ -106,6 +106,14 @@
 //! floor's protection. Decision and measurements:
 //! `docs/adr/0010-search-code-low-similarity-on-prose.md`.
 //!
+//! # Prose queries on the fitted stack
+//!
+//! On the stack the learned prose verdict was fitted for, a reranked prose
+//! first page is told *low* by that model instead of the floor
+//! ([`prose_low_similarity`], `super::nl_verdict`); every other prose page,
+//! and every name page, keeps the floor. Decision:
+//! `docs/adr/0048-learned-prose-verdict.md`.
+//!
 //! # Per language, because doc-comment density is not a constant
 //!
 //! Embeddings sit in one space; the text fed into them does not. The four
@@ -214,6 +222,8 @@ use serde::Serialize;
 use super::query_shapes::QueryShapes;
 use super::search_code::SearchResult;
 use crate::embedding::variant::{EmbedVariant, Floors, CRE_FLOORS};
+
+use super::nl_verdict::{self, NlWindow};
 
 /// Why this page is not a match.
 ///
@@ -422,6 +432,28 @@ pub(super) fn low_similarity(
 ) -> Option<&'static str> {
     (below_floor(variant, shapes, query, cursor, results) && is_prose_query(query))
         .then_some(LOW_SIMILARITY_EXPLANATION)
+}
+
+/// [`low_similarity`] for a prose first page whose reranked window the
+/// learned verdict can score (`nl`, set only on the fitted stack): the
+/// model's verdict replaces the floor's. Without `nl`, or when the model
+/// cannot score it, this is [`low_similarity`] exactly. `None` on a name
+/// query and on a continuation page.
+pub(super) fn prose_low_similarity(
+    variant: EmbedVariant,
+    shapes: &QueryShapes,
+    query: &str,
+    cursor: Option<&str>,
+    results: &[SearchResult],
+    nl: Option<&NlWindow>,
+) -> Option<&'static str> {
+    if cursor.is_some() || !is_prose_query(query) {
+        return None;
+    }
+    match nl.and_then(nl_verdict::refuses) {
+        Some(refuses) => refuses.then_some(LOW_SIMILARITY_EXPLANATION),
+        None => low_similarity(variant, shapes, query, cursor, results),
+    }
 }
 
 /// [`verdict`] for a page ranked while the embedding pass is still owed.
