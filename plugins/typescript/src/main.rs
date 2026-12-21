@@ -12,6 +12,6 @@ fn main() -> ! {
         // The vtsls tier. A *factory*, not an engine: the SDK calls
         // it on the first `semanticPass` and never before, so a structural
         // wake-up neither looks for vtsls nor starts it.
-        Some(Box::new(g_mesh_plugin_typescript::semantic::engine)),
+        Some(g_mesh_plugin_typescript::semantic::factory()),
     )
 }

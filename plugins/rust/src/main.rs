@@ -23,6 +23,6 @@ fn main() -> ! {
         // structural-only wake-up from loading a compiler. Nothing here runs
         // until then - not the `PATH` lookup, not the `--version` probe, and
         // certainly not rust-analyzer.
-        Some(Box::new(g_mesh_plugin_rust::semantic::engine)),
+        Some(g_mesh_plugin_rust::semantic::factory()),
     )
 }

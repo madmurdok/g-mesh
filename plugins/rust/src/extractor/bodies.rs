@@ -1288,6 +1288,8 @@ impl Bodies<'_, '_> {
                 crate::census::record(crate::census::Reason::BareExternalImport, name, &module.key);
                 Bound::Nothing
             }
+            // A crate alias (`use krate as x;`) names a module, not a value.
+            Some(Import::Module { .. }) => Bound::Nothing,
             // A type nothing here declares or imports is almost always from
             // another crate; a *call* to such a name came through a glob
             // import or the prelude, and only the semantic tier knows which.
@@ -1538,6 +1540,9 @@ impl Bodies<'_, '_> {
                     crate::census::record(crate::census::Reason::DottedExternal, member, &module.key);
                     return Bound::Nothing;
                 }
+                // A crate alias the project holds no container for: a module
+                // the index does not have, so nothing to address.
+                Some(Import::Module { .. }) => return Bound::Nothing,
                 // Declared here, or reached through a glob import: the own
                 // module is the only address worth trying, and a wrong guess
                 // simply finds nothing.

@@ -69,6 +69,9 @@ impl McpHost for Recording {
     fn missing_languages(&self) -> Vec<&'static str> {
         self.inner.missing_languages()
     }
+    fn missing_servers(&self, languages: &[String]) -> crate::mcp::MissingServers {
+        self.inner.missing_servers(languages)
+    }
     fn path_coverage(&self, file_path: &str) -> Option<PathCoverage> {
         self.inner.path_coverage(file_path)
     }

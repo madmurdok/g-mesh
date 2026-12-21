@@ -304,6 +304,7 @@ fn a_report_renders_every_field_it_was_asked_for() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -356,6 +357,7 @@ fn an_interrupted_workspace_reindex_is_named() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -402,6 +404,7 @@ fn a_walked_index_with_no_completed_semantic_pass_is_called_out() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -454,6 +457,7 @@ fn a_recorded_semantic_pass_failure_is_shown_with_its_reason_instead_of_the_gene
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     });
 
     assert!(
@@ -666,6 +670,7 @@ fn a_daemon_mid_cold_start_walk_reports_the_walk_in_progress_not_a_cold_start_ow
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -719,6 +724,7 @@ fn phase_fixture(bulk_indexed: bool, phase: Option<&str>) -> Report {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     }
 }
 
@@ -941,6 +947,7 @@ fn a_dead_project_renders_as_such_without_pretending_to_know_pids() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -1042,6 +1049,7 @@ fn a_report_with_no_plugin_pid_files_renders_a_summary_line() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
 
     let rendered = render(&report);
@@ -1264,6 +1272,7 @@ fn a_project_with_no_suspension_marker_reports_none() {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     };
     let rendered = render(&report);
     assert!(!rendered.contains("semantic ("), "{rendered}");
@@ -1302,6 +1311,7 @@ fn report_with(index: IndexStatus) -> Report {
             unpublished: None,
             state: RerankModelState::Present,
         },
+        servers: None,
     }
 }
 
@@ -1554,6 +1564,7 @@ fn the_json_report_has_exactly_the_documented_keys() {
             "formatVersion",
             "front",
             "index",
+            "languageServers",
             "languages",
             "lastUsed",
             "mode",
@@ -2312,4 +2323,103 @@ fn the_rerank_line_names_an_unfitted_stand_in() {
         "{on_disk}"
     );
     assert!(!on_disk.contains("not published"), "{on_disk}");
+}
+
+// ---------------------------------------------------------------------------
+// Language servers (ADR 0046)
+
+fn servers_report_fixture() -> ServersReport {
+    use crate::language_servers::{Found, Language, Presence};
+    let presence = |language, server, found, version: Option<&str>| Presence {
+        language,
+        server,
+        found,
+        version: version.map(str::to_string),
+    };
+    ServersReport {
+        dir: PathBuf::from("/home/u/.g-mesh/servers"),
+        servers: vec![
+            presence(
+                Language::Python,
+                "pyright",
+                Found::Managed {
+                    version: "1.0.0".into(),
+                    current: Some(false),
+                    path: PathBuf::from("/home/u/.g-mesh/servers/pyright/1.0.0/x.js"),
+                },
+                None,
+            ),
+            presence(Language::Typescript, "vtsls", Found::Missing { no_node: false }, None),
+            presence(
+                Language::Rust,
+                "rust-analyzer",
+                Found::Rustup { path: PathBuf::from("/r/bin/rust-analyzer") },
+                Some("rust-analyzer 1.2.3"),
+            ),
+            presence(Language::Go, "go", Found::Toolchain { path: PathBuf::from("/usr/bin/go") }, None),
+        ],
+    }
+}
+
+/// *Control:* delete the `if let Some(servers)` block in `render` -> the text
+/// has no `language servers:` line and this fails.
+#[test]
+fn the_text_status_lists_each_language_server_and_how_to_fix_a_missing_one() {
+    let mut report = phase_fixture(true, None);
+    report.servers = Some(servers_report_fixture());
+
+    let text = render(&report);
+
+    assert!(text.contains("  language servers: /home/u/.g-mesh/servers\n"), "{text}");
+    assert!(text.contains("    python: pyright 1.0.0 (g-mesh managed, /home/u/.g-mesh/servers/pyright/1.0.0/x.js; the pin is newer: run g-mesh servers install python)\n"), "{text}");
+    assert!(text.contains("    typescript: MISSING - run g-mesh servers install typescript\n"), "{text}");
+    assert!(text.contains("    rust: rust-analyzer 1.2.3 (rustup, /r/bin/rust-analyzer)\n"), "{text}");
+    assert!(text.contains("    go: go (your Go toolchain, /usr/bin/go)\n"), "{text}");
+}
+
+#[test]
+fn a_report_with_no_servers_directory_prints_no_servers_block() {
+    let report = phase_fixture(true, None);
+    assert!(report.servers.is_none());
+    assert!(!render(&report).contains("language servers"));
+}
+
+#[test]
+fn the_json_status_carries_languageservers_with_one_row_per_language() {
+    let mut report = phase_fixture(true, None);
+    report.servers = Some(servers_report_fixture());
+
+    let encoded = json::to_json(&report);
+
+    let servers = &encoded["languageServers"];
+    assert_eq!(servers["dir"], "/home/u/.g-mesh/servers");
+    let rows = servers["servers"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row["language"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["python", "typescript", "rust", "go"]
+    );
+    let keys: Vec<_> = rows[0].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["current", "fix", "found", "language", "path", "server", "version"]);
+
+    // Stale managed: found, not current, with the fix.
+    assert_eq!(rows[0]["found"], "managed");
+    assert_eq!(rows[0]["version"], "1.0.0");
+    assert_eq!(rows[0]["current"], false);
+    assert_eq!(rows[0]["fix"], "run g-mesh servers install python");
+    // Missing: no path, with the fix.
+    assert_eq!(rows[1]["found"], "missing");
+    assert!(rows[1]["path"].is_null());
+    assert_eq!(rows[1]["fix"], "run g-mesh servers install typescript");
+    // Present elsewhere: no fix.
+    assert_eq!(rows[2]["found"], "rustup");
+    assert_eq!(rows[2]["version"], "rust-analyzer 1.2.3");
+    assert!(rows[2]["fix"].is_null());
+    assert_eq!(rows[3]["found"], "toolchain");
+    assert!(rows[3]["fix"].is_null());
+}
+
+#[test]
+fn the_json_status_says_null_when_there_is_no_servers_directory() {
+    let encoded = json::to_json(&phase_fixture(true, None));
+    assert!(encoded["languageServers"].is_null());
 }

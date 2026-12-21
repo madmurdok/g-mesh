@@ -1357,6 +1357,7 @@ mod tests {
                 from_container: None,
                 key_path: None,
                 also_scopes: vec!["src/fallback.alpha-src".to_string()],
+                scope_path: None,
             }),
             ..wire_node("alpha-p2", "src/b.alpha-src")
         };
@@ -2109,6 +2110,7 @@ mod tests {
                 from_container: None,
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             }),
             ..wire_node(id, "src/a.alpha-src")
         }

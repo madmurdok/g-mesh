@@ -10,9 +10,10 @@ use serde_json::{json, Value};
 
 use super::{
     live_progress, BuildState, CoreState, LanguageRow, LanguageSection, Mode, PluginState, Report,
-    RerankStatus,
+    RerankStatus, ServersReport,
 };
 use crate::embedding::rerank::RerankModelState;
+use crate::language_servers::Found;
 use crate::storage::language_outcome::LanguageOutcome;
 
 /// The `formatVersion` this build writes.
@@ -52,6 +53,39 @@ pub fn to_json(report: &Report) -> Value {
         })),
         "languages": languages(report),
         "rerankModel": rerank_model(&report.rerank_model),
+        "languageServers": report.servers.as_ref().map(language_servers),
+    })
+}
+
+/// `found` is `managed`, `rustup`, `path`, `toolchain` or `missing`; `path`
+/// is null only when missing; `current` (managed only) says whether it is the
+/// pinned version; `fix` is set when missing or not current.
+fn language_servers(servers: &ServersReport) -> Value {
+    json!({
+        "dir": servers.dir.display().to_string(),
+        "servers": servers.servers.iter().map(|presence| {
+            let (found, path, current) = match &presence.found {
+                Found::Managed { path, current, .. } => ("managed", Some(path), *current),
+                Found::Rustup { path } => ("rustup", Some(path), None),
+                Found::Path { path } => ("path", Some(path), None),
+                Found::Toolchain { path } => ("toolchain", Some(path), None),
+                Found::Missing { .. } => ("missing", None, None),
+            };
+            let version = match &presence.found {
+                Found::Managed { version, .. } => Some(version.clone()),
+                _ => presence.version.clone(),
+            };
+            let fix = (!presence.usable() || current == Some(false)).then(|| presence.fix());
+            json!({
+                "language": presence.language.name(),
+                "server": presence.server,
+                "found": found,
+                "path": path.map(|path| path.display().to_string()),
+                "version": version,
+                "current": current,
+                "fix": fix,
+            })
+        }).collect::<Vec<_>>(),
     })
 }
 

@@ -13,10 +13,11 @@ it:cli_clean                                             typescript
 it:cli_clean_sweeping                                    typescript
 it:cli_deps                                              typescript rust python go
 it:cli_init                                              typescript rust python go
-it:cli_log_role                                          typescript
+it:cli_log_role                                          typescript rust python go
 it:cli_model_fetch                                       rust
 it:cli_model_rerank_variant                              rust
 it:cli_reindex                                           typescript rust python go
+it:cli_servers                                           typescript
 it:cli_status                                            typescript rust python go
 it:cli_stop                                              typescript rust python go
 it:config_reindex_go                                     go
@@ -24,6 +25,7 @@ it:config_reindex_python                                 python
 it:config_reindex_rust                                   rust
 it:config_reindex_typescript                             typescript
 it:created_file_links_waiting_import                     typescript
+it:cross_crate_reexport_callers                          rust
 it:daemon_build_staleness                                typescript rust python go
 it:daemon_core                                           typescript rust python go
 it:daemon_lifeline                                       typescript rust python go
@@ -106,17 +108,17 @@ it:walk_follows_symlinks                                 typescript rust python 
 it:wedged_daemon                                         typescript
 it:worktree_daemon_lifecycle                             typescript rust python go
 it:worktree_seed                                         typescript
-lib:daemon::registry::tests                              typescript rust python go
-lib:plugin_manifest::tests                               none
-lib:daemon::failed_language_tests                        none
-lib:daemon::plugin::tests                                typescript
-lib:daemon::member_name_collision_tests                  typescript rust python go
-lib:daemon::unlinked_usages_tests                        rust
-lib:mcp::instructions::tests                             none
-lib:link::symbol_links::tests                            none
-lib:languages::tests                                     none
-lib:cli::status::tests                                   none
 lib:cli::agent_instructions                              none
-lib:storage::index_store                                 none
 lib:cli::plugins                                         none
+lib:cli::status::tests                                   none
+lib:daemon::failed_language_tests                        none
+lib:daemon::member_name_collision_tests                  typescript rust python go
+lib:daemon::plugin::tests                                typescript
+lib:daemon::registry::tests                              typescript rust python go
+lib:daemon::unlinked_usages_tests                        rust
 lib:daemon::workspace_reindex                            none
+lib:languages::tests                                     none
+lib:link::symbol_links::tests                            none
+lib:mcp::instructions::tests                             none
+lib:plugin_manifest::tests                               none
+lib:storage::index_store                                 none

@@ -78,17 +78,25 @@ one question per **open site** - which for Python means one question per
 receiver call, `obj.method()`, and nothing else. An answer becomes a `CALLS`
 edge with `source: semantic` and `engine: pyright`; no answer becomes no edge.
 
-It is found on `PATH` only, and *probed* before it is used: the probe runs
-`pyright --version` - the CLI twin from the same npm package - because
-`pyright-langserver --version` has no such flag and exits 1. Install it with
-`npm install -g pyright`.
+Install it with `g-mesh servers install python`: g-mesh unpacks the pinned
+pyright into `~/.g-mesh/servers/pyright/<version>/` (`G_MESH_SERVERS_DIR`
+moves it) and, only when no Node 18 or newer is on `PATH`, a pinned Node
+beside it. `npm install -g pyright` works too.
+
+The plugin looks in that order: a path the manifest's `command` names (the
+only candidate then), the managed copy, run as `node
+.../langserver.index.js`, then `pyright-langserver` on `PATH`
+(see [ADR 0046](../../docs/adr/0046-language-servers-provisioned-on-command.md)). Each is *probed* before it is used: the
+probe runs `pyright --version` - the CLI twin from the same npm package -
+because `pyright-langserver --version` has no such flag and exits 1.
 
 The indexed project's own `node_modules/.bin` is never looked in, and `npx` is
 not used: a project does not get to ship the server that runs on it, and
 `npx` run in the project executes the project's own `node_modules/pyright`
 (it also contacts the registry the project's `.npmrc` names, on every start).
 See [ADR 0032](../../docs/adr/0032-semantic-tiers-execute-no-project-code.md).
-With no `pyright-langserver` on `PATH` the log line names the remedy.
+With no pyright found the log line names the remedy, `g-mesh servers install
+python`.
 
 **No pyright at all is not an error**: the plugin logs one line, answers every
 pass with an empty *incomplete* diff, and the structural index is untouched.

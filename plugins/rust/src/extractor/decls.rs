@@ -691,7 +691,37 @@ impl Declarer<'_, '_> {
         let Some(name) = item_name(item, self.source) else { return };
         let range = self.emitter.positions().node_range(item);
         let target = resolve_module_path(&[Seg::Name(name)], module, self.model, self.project);
+        let alias = item.child_by_field_name("alias").map(|alias| text(alias, self.source));
+        self.bind_crate_alias(&target, alias, module);
+        if visibility_modifier(item).is_some() {
+            self.republish_crate(&target, alias, module, range);
+        }
         self.import_edge(target, name, range);
+    }
+
+    /// `use krate as x;` / `extern crate krate as x;`: binds `x` to the
+    /// crate's container, so `x::f()` resolves through it. An alias of a
+    /// crate this project does not model stays unbound.
+    fn bind_crate_alias(&mut self, target: &PathTarget, alias: Option<&str>, module: &ModuleCtx) {
+        if let (PathTarget::Container(key), Some(alias)) = (target, alias) {
+            self.model.import(&module.key, alias, Import::Module { key: key.clone() });
+        }
+    }
+
+    /// `pub use krate as x;` / `pub extern crate krate as x;`: a named row
+    /// whose key is `*`, which core reads as "`x` here is the module `krate`",
+    /// so `this_module::x::f()` written in another crate resolves through it.
+    /// Only for a crate this project models.
+    fn republish_crate(
+        &mut self,
+        target: &PathTarget,
+        alias: Option<&str>,
+        module: &ModuleCtx,
+        range: g_mesh_plugin_sdk::wire::Range,
+    ) {
+        if let (PathTarget::Container(key), Some(alias)) = (target, alias) {
+            self.reexport(alias, &key.clone(), "*", module, true, range);
+        }
     }
 
     fn use_declaration(&mut self, item: Node, module: &ModuleCtx) {
@@ -712,8 +742,12 @@ impl Declarer<'_, '_> {
         // A leaf with no prefix is a bare `use some_crate;` - the path is the
         // name itself, and there is nothing inside it to place.
         if leaf.prefix.is_empty() {
-            if let LeafKind::Named { name, .. } = leaf.kind {
+            if let LeafKind::Named { name, alias } = leaf.kind {
                 let target = resolve_module_path(&[Seg::Name(name)], module, self.model, self.project);
+                self.bind_crate_alias(&target, alias, module);
+                if republishes {
+                    self.republish_crate(&target, alias, module, range);
+                }
                 self.import_edge(target, name, range);
             }
             return;

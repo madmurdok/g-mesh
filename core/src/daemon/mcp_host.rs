@@ -63,6 +63,11 @@ impl McpHost for DaemonHost {
         self.registry.missing_languages()
     }
 
+    fn missing_servers(&self, languages: &[String]) -> crate::mcp::MissingServers {
+        let (installable, toolchain) = crate::language_servers::missing_quick(languages.iter().cloned());
+        crate::mcp::MissingServers { installable, toolchain }
+    }
+
     fn path_coverage(&self, file_path: &str) -> Option<PathCoverage> {
         self.registry.path_coverage(file_path)
     }

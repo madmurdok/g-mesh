@@ -293,6 +293,7 @@ fn to_node_record_derives_visibility_container_and_target_from_the_wire_v2_shape
         from_container: Some("github.com/x/app/client".to_string()),
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     });
 
     let record = to_node_record(node, &mut PathWarnings::default());
@@ -328,6 +329,7 @@ fn to_node_record_keeps_also_scopes_only_on_a_file_scoped_target() {
             from_container: None,
             key_path: None,
             also_scopes: vec!["src/env.ts".to_string()],
+            scope_path: None,
         });
 
         let record = to_node_record(node, &mut PathWarnings::default());
@@ -1271,6 +1273,35 @@ fn a_bad_alias_is_dropped_alone() {
     assert_eq!(warnings.emitted.len(), 1);
 }
 
+/// A `scopePath` that does not join back to its container scope, or sits on a
+/// file scope, is dropped with a warning; the target is kept. Control: copy
+/// `target.scope_path` without `check_scope_path`.
+#[test]
+fn a_bad_scope_path_is_dropped_and_the_target_kept() {
+    let mut warnings = PathWarnings::default();
+    let target = |scope, scope_path| PlaceholderTarget {
+        scope,
+        key: TargetKey::Name("record".to_string()),
+        from_container: None,
+        key_path: None,
+        also_scopes: Vec::new(),
+        scope_path: Some(scope_path),
+    };
+    let container = || TargetScope::Container("a::b".to_string());
+    let with = |id, target| WireNode { target: Some(target), ..canned_node(id) };
+    let good = with("p1", target(container(), path_of("a", &[("::", "b")])));
+    let bad = with("p2", target(container(), path_of("a", &[("::", "c")])));
+    let on_file = with("p3", target(TargetScope::File("src/b.rs".to_string()), path_of("a", &[("::", "b")])));
+
+    let good = to_node_record(good, &mut warnings).target.unwrap();
+    let bad = to_node_record(bad, &mut warnings).target.unwrap();
+    let on_file = to_node_record(on_file, &mut warnings).target.unwrap();
+    assert_eq!(good.scope_path, Some(path_of("a", &[("::", "b")])));
+    assert_eq!((bad.scope.as_str(), bad.scope_path), ("a::b", None));
+    assert_eq!((on_file.scope.as_str(), on_file.scope_path), ("src/b.rs", None));
+    assert_eq!(warnings.emitted.len(), 1, "one warning per file");
+}
+
 /// A `keyPath` that does not join back to its key is dropped; the target is
 /// kept. Control: copy `target.key_path` without `check_key_path`.
 #[test]
@@ -1282,6 +1313,7 @@ fn a_bad_key_path_is_dropped_and_the_target_kept() {
         from_container: None,
         key_path: Some(key_path),
         also_scopes: Vec::new(),
+        scope_path: None,
     };
     let good =
         WireNode { target: Some(target(path_of("a", &[("::", "T"), (".", "f")]))), ..canned_node("p1") };
@@ -1620,6 +1652,7 @@ fn rich_caller() -> WireNode {
             from_container: Some("mod".to_string()),
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }),
         untyped_calls: vec!["frob".to_string(), "len".to_string()],
         ..pathed_node("caller", "Alias")
@@ -1862,6 +1895,7 @@ fn pending(id: &str, file_path: &str, language: &str, scope: TargetScope, name: 
             from_container: Some("mycrate".to_string()),
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }),
         ..node_in(id, file_path)
     }
@@ -1883,6 +1917,7 @@ fn lib_rs_reparse() -> FileChangeDiff {
             from_container: Some("mycrate".to_string()),
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }),
         ..node_in("glob", "src/lib.rs")
     };
@@ -3082,6 +3117,7 @@ fn a_residual_and_a_whole_project_pass_are_sent_their_timeout_as_their_budget() 
 }
 
 mod affected;
+mod owed_pass;
 
 /// GM-646: a wire node's `generated` flag reaches the stored row, and a
 /// re-send flips it back (the upsert overwrites the column both ways).

@@ -198,7 +198,9 @@ pub fn apply_scoped_semantic_pass<R: BufRead + Send, W: Write>(
 pub enum FileChangeOutcome {
     /// Done: the file's diff is committed, and so are the re-extracts of the
     /// `reextracted` other files its `affected` answer selected.
-    Applied { reextracted: usize },
+    /// `semantic_complete`: a per-file semantic pass followed and the plugin
+    /// answered it complete.
+    Applied { reextracted: usize, semantic_complete: bool },
     /// The file's diff is committed, but its `affected` answer asks for the
     /// whole-language reindex, for this reason: the plugin could not say what
     /// changed, the selection was above GM-509's threshold, or a re-extract
@@ -320,11 +322,9 @@ pub(crate) fn apply_file_change_in<R: BufRead + Send, W: Write>(
             Err(reason) => return Ok(FileChangeOutcome::ReindexLanguage { reason }),
         }
     };
-    let outcome = FileChangeOutcome::Applied { reextracted: reextracted.len() };
-
     if !semantic_pass_capable {
         settle_reextracts(store, language, &reextracted);
-        return Ok(outcome);
+        return Ok(FileChangeOutcome::Applied { reextracted: reextracted.len(), semantic_complete: false });
     }
 
     // The files earlier per-file passes did not finish ride along:
@@ -370,14 +370,18 @@ pub(crate) fn apply_file_change_in<R: BufRead + Send, W: Write>(
         on_timeout,
     );
     crate::log_timing!("semantic_done id={} ok={}", timing_id(&semantic_id), semantic.is_ok());
-    if let Err(err) = semantic {
-        crate::log_line!(
-            "g-mesh: the semantic pass over {file_path} failed after its reparse ({err:#}) - \
-             its edges keep whatever the structural pass resolved"
-        );
-    }
+    let semantic_complete = match semantic {
+        Ok((_, complete)) => complete,
+        Err(err) => {
+            crate::log_line!(
+                "g-mesh: the semantic pass over {file_path} failed after its reparse ({err:#}) - \
+                 its edges keep whatever the structural pass resolved"
+            );
+            false
+        }
+    };
     settle_reextracts(store, language, &reextracted);
-    Ok(outcome)
+    Ok(FileChangeOutcome::Applied { reextracted: reextracted.len(), semantic_complete })
 }
 
 /// Selects the indexed files of `language` that an edit of `file_path`
@@ -547,6 +551,7 @@ pub fn apply_semantic_pass<R: BufRead + Send, W: Write>(
             timeout,
             on_timeout,
         )
+        .map(|(outcome, _)| outcome)
     })
 }
 
@@ -585,6 +590,7 @@ pub fn apply_residual_semantic_pass<R: BufRead + Send, W: Write>(
             timeout,
             on_timeout,
         )
+        .map(|(outcome, _)| outcome)
     })
 }
 
@@ -632,7 +638,7 @@ enum Scope {
 }
 
 /// [`apply_semantic_pass`] and [`apply_residual_semantic_pass`] inside an
-/// open unit.
+/// open unit, with whether the plugin answered the pass complete.
 #[allow(clippy::too_many_arguments)]
 fn apply_semantic_pass_in<R: BufRead + Send, W: Write>(
     reader: &mut R,
@@ -645,7 +651,7 @@ fn apply_semantic_pass_in<R: BufRead + Send, W: Write>(
     embedding: &EmbeddingPipeline,
     timeout: Duration,
     on_timeout: &mut dyn FnMut(),
-) -> Result<SemanticPassOutcome> {
+) -> Result<(SemanticPassOutcome, bool)> {
     let whole_project = matches!(scope, Scope::WholeProject);
     // The scope this pass is sent: the requested files, then every owed file
     // not among them. A whole-project pass is sent no list at all.
@@ -728,7 +734,7 @@ fn apply_semantic_pass_in<R: BufRead + Send, W: Write>(
     if outcome.incomplete && whole_project {
         let reason = outcome.incomplete_reason.as_deref().unwrap_or("the plugin gave no reason");
         let Some(unfinished) = outcome.unfinished_files else {
-            bail!("the plugin reported an incomplete whole-project semantic pass: {reason}");
+            return Err(IncompleteWholeProjectPass(reason.to_string()).into());
         };
         let left = store
             .step(|conn| schema::record_language_semantic_residual(conn, language, &unfinished, reason))?;
@@ -736,7 +742,7 @@ fn apply_semantic_pass_in<R: BufRead + Send, W: Write>(
             "g-mesh: {language}'s whole-project semantic pass was incomplete ({reason}) - {left} file(s) left, \
              the next start asks only those"
         );
-        return Ok(SemanticPassOutcome::left(left));
+        return Ok((SemanticPassOutcome::left(left), false));
     }
     if residual {
         // No list: a complete answer finished every file sent, an incomplete
@@ -756,7 +762,7 @@ fn apply_semantic_pass_in<R: BufRead + Send, W: Write>(
             settled.len(),
             sent.len()
         );
-        return Ok(SemanticPassOutcome::left(left));
+        return Ok((SemanticPassOutcome::left(left), !outcome.incomplete));
     }
     if !whole_project {
         if outcome.incomplete {
@@ -816,8 +822,24 @@ fn apply_semantic_pass_in<R: BufRead + Send, W: Write>(
             );
         }
     }
-    Ok(SemanticPassOutcome::Complete)
+    Ok((SemanticPassOutcome::Complete, !outcome.incomplete))
 }
+
+/// A whole-project pass the plugin answered incomplete without naming its
+/// unfinished files: none of it is recorded, and the language stays owed. A
+/// plugin whose engine could not start answers every pass this way, so the
+/// daemon asks the pass again once a per-file pass of that language comes
+/// back complete (`PluginSupervisor::note`).
+#[derive(Debug)]
+pub struct IncompleteWholeProjectPass(pub String);
+
+impl std::fmt::Display for IncompleteWholeProjectPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the plugin reported an incomplete whole-project semantic pass: {}", self.0)
+    }
+}
+
+impl std::error::Error for IncompleteWholeProjectPass {}
 
 /// What one round trip reported about itself, beyond the diff it already
 /// committed - [`FileChangeResponse::incomplete`] and the plugin's reason for

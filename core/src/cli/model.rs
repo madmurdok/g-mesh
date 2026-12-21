@@ -27,9 +27,10 @@
 //! - Everything below except [`run`] is private, so even a deliberate
 //!   `crate::cli::model::...` from daemon code has nothing to call but the
 //!   whole user-facing command, printing progress to a terminal that isn't
-//!   there. The two exceptions, [`fetch_to_file`] and [`fetch_text`], are
-//!   `pub(super)`: visible to `cli`'s own `plugins install` and to nothing
-//!   outside `cli`.
+//!   there. The exceptions, [`fetch_to_file`], [`fetch_to_file_hashed`],
+//!   [`fetch_text`] and [`hash_file`], are `pub(super)`: visible to `cli`'s
+//!   own `plugins install` and `servers install` and to nothing outside
+//!   `cli`.
 //! - The dependency direction agrees: `cli` already depends on `daemon` and
 //!   `shim` (its `dispatch` hands commands to both), so `daemon` importing
 //!   `cli` would be a cycle in the module graph, not a small edit.
@@ -62,7 +63,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::cli::ModelCommand;
 use crate::config::EmbeddingConfig;
@@ -1014,7 +1015,7 @@ fn download_to_partial(
     source: &Source,
 ) -> Result<()> {
     let url = source.url(file);
-    let (written, digest) = stream_hashed(agent, &url, partial, Some(file.size))?;
+    let (written, digest) = stream_hashed(agent, &url, partial, Some(file.size), HashAlgo::Sha256)?;
 
     // Size first: a truncated transfer is the common failure and saying so
     // plainly beats reporting a digest mismatch the user cannot act on.
@@ -1047,15 +1048,52 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
-/// Streams `url` into `dest`, hashing as it goes, and returns the bytes
-/// written and their SHA-256 as lowercase hex. `expected_size` only drives the
-/// progress line; `None` takes it from the response's `Content-Length`, and an
-/// unknown size draws none.
+/// The digest a download is hashed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HashAlgo {
+    Sha256,
+    /// What npm's `integrity` fields pin.
+    Sha512,
+}
+
+enum Hasher {
+    Sha256(Sha256),
+    Sha512(Sha512),
+}
+
+impl Hasher {
+    fn new(algo: HashAlgo) -> Self {
+        match algo {
+            HashAlgo::Sha256 => Self::Sha256(Sha256::new()),
+            HashAlgo::Sha512 => Self::Sha512(Sha512::new()),
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha256(h) => h.update(bytes),
+            Self::Sha512(h) => h.update(bytes),
+        }
+    }
+
+    fn finish_hex(self) -> String {
+        match self {
+            Self::Sha256(h) => hex(&h.finalize()),
+            Self::Sha512(h) => hex(&h.finalize()),
+        }
+    }
+}
+
+/// Streams `url` into `dest`, hashing as it goes with `algo`, and returns the
+/// bytes written and their digest as lowercase hex. `expected_size` only
+/// drives the progress line; `None` takes it from the response's
+/// `Content-Length`, and an unknown size draws none.
 fn stream_hashed(
     agent: &ureq::Agent,
     url: &str,
     dest: &Path,
     expected_size: Option<u64>,
+    algo: HashAlgo,
 ) -> Result<(u64, String)> {
     let response = agent.get(url).call().with_context(|| format!("failed to download {url}"))?;
     let expected_size = expected_size
@@ -1064,7 +1102,7 @@ fn stream_hashed(
 
     let mut source = response.into_reader();
     let mut sink = File::create(dest).with_context(|| format!("failed to create {}", dest.display()))?;
-    let mut hasher = Sha256::new();
+    let mut hasher = Hasher::new(algo);
     // 256 KiB: large enough that syscall overhead is noise against a 154 MiB
     // transfer, small enough to stay off the stack and out of the way.
     let mut buffer = vec![0u8; 256 * 1024];
@@ -1084,16 +1122,37 @@ fn stream_hashed(
     sink.flush().with_context(|| format!("failed to flush {}", dest.display()))?;
     progress.finish(written);
 
-    Ok((written, hex(&hasher.finalize())))
+    Ok((written, hasher.finish_hex()))
 }
 
 /// Downloads `url` into `dest` and returns the SHA-256 of what arrived, as
 /// lowercase hex. Comparing it is the caller's job; on any error `dest` is
 /// deleted rather than left half-written.
 pub(super) fn fetch_to_file(url: &str, dest: &Path) -> Result<String> {
-    stream_hashed(&http_agent(), url, dest, None).map(|(_, digest)| digest).inspect_err(|_| {
+    fetch_to_file_hashed(url, dest, HashAlgo::Sha256)
+}
+
+/// [`fetch_to_file`] with the digest chosen by the caller.
+pub(super) fn fetch_to_file_hashed(url: &str, dest: &Path, algo: HashAlgo) -> Result<String> {
+    stream_hashed(&http_agent(), url, dest, None, algo).map(|(_, digest)| digest).inspect_err(|_| {
         let _ = fs::remove_file(dest);
     })
+}
+
+/// The digest of the file at `path` with `algo`, as lowercase hex: the same
+/// value [`fetch_to_file_hashed`] returns for the same bytes.
+pub(super) fn hash_file(path: &Path, algo: HashAlgo) -> Result<String> {
+    let mut source = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut hasher = Hasher::new(algo);
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let read = source.read(&mut buffer).with_context(|| format!("cannot read {}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finish_hex())
 }
 
 /// Downloads a small text resource (a `.sha256` file) into memory. Capped so a

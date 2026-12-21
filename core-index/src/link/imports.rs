@@ -437,6 +437,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }
     }
 
@@ -451,6 +452,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         }
     }
 
@@ -1097,6 +1099,7 @@ mod tests {
         schema::apply(&conn).unwrap();
         let target = PlaceholderTargetRecord {
             also_scopes: vec!["src/env.ts".to_string()],
+            scope_path: None,
             ..file_target("generated/a.ts")
         };
         let placeholder =

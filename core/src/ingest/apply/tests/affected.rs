@@ -159,7 +159,7 @@ fn an_unknown_affected_answer_owes_the_whole_language_reindex() {
 fn a_selection_at_the_threshold_is_re_extracted_once_and_starts_no_second_round() {
     let (outcome, log, conn) = edit_f0(Some(scopes(&[0, 1, 2, 3])), Some(scopes(&[5])), true);
 
-    assert_eq!(outcome, FileChangeOutcome::Applied { reextracted: 3 });
+    assert_eq!(outcome, FileChangeOutcome::Applied { reextracted: 3, semantic_complete: true });
     assert_eq!(
         log,
         vec![
@@ -180,6 +180,6 @@ fn a_selection_at_the_threshold_is_re_extracted_once_and_starts_no_second_round(
 fn an_edit_without_affected_costs_one_round_trip() {
     let (outcome, log, _conn) = edit_f0(None, None, false);
 
-    assert_eq!(outcome, FileChangeOutcome::Applied { reextracted: 0 });
+    assert_eq!(outcome, FileChangeOutcome::Applied { reextracted: 0, semantic_complete: false });
     assert_eq!(log, vec!["fileChanged src/f0.rs"]);
 }

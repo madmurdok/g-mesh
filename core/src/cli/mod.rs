@@ -42,6 +42,7 @@ pub mod plugin_check;
 pub mod plugin_install;
 pub mod plugins;
 pub mod reindex;
+pub mod servers;
 pub mod status;
 pub mod stop;
 
@@ -203,6 +204,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ModelCommand,
     },
+    /// Install, inspect or remove the language servers the semantic tiers
+    /// run (pyright, vtsls, rust-analyzer, and Node.js when none >= 18 is on
+    /// PATH), pinned and digest-checked, in `~/.g-mesh/servers`.
+    Servers {
+        #[command(subcommand)]
+        command: ServersCommand,
+    },
     /// Delete cached project indexes under `~/.g-mesh/projects/`.
     Clean(CleanArgs),
     /// Stop the current project's daemon core and its plugin process.
@@ -262,6 +270,21 @@ pub enum PluginsCommand {
         /// The plugin's language, as `plugins list` names it.
         language: String,
     },
+}
+
+/// `servers install` is, with `model fetch` and `plugins install`, a command
+/// that opens a network connection because the user typed it; see
+/// [`crate::cli::servers`].
+#[derive(Debug, Subcommand)]
+pub enum ServersCommand {
+    /// Download the pinned servers for the named languages (all when none is
+    /// named) into the managed directory, or take them from `--from <dir>`.
+    Install(servers::InstallArgs),
+    /// Report, per language, which server the semantic tier would find.
+    Status(servers::LanguagesArgs),
+    /// Delete managed servers (the whole managed directory when no language
+    /// is named).
+    Remove(servers::LanguagesArgs),
 }
 
 /// The embedding model's own commands, grouped under `model` rather than
@@ -380,6 +403,11 @@ fn dispatch(command: Command) -> Result<()> {
             PluginsCommand::Remove { language } => plugin_install::remove(&language),
         },
         Command::Model { command } => model::run(&command),
+        Command::Servers { command } => match command {
+            ServersCommand::Install(args) => servers::install(&args),
+            ServersCommand::Status(args) => servers::status(&args),
+            ServersCommand::Remove(args) => servers::remove(&args),
+        },
         Command::Clean(args) => clean::run(&args),
         Command::Stop => stop::run(),
         Command::McpShim => shim::run(),

@@ -191,6 +191,15 @@ pub struct PlaceholderTarget {
     /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_scopes: Vec<String>,
+    /// The segments of a [`TargetScope::Container`] scope, joining back to it
+    /// exactly (see [`QualifiedPath`]). Lets core resolve a scope that is no
+    /// container in the index through an ancestor's re-export (a module
+    /// re-exported from another crate). Absent for a file scope and for a
+    /// plugin that sends no paths; core then looks the scope up whole.
+    /// A plugin that sends it promises that a child module's container key is
+    /// its parent's key, the segment's separator, and the module's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_path: Option<QualifiedPath>,
 }
 
 /// One segment of a [`QualifiedPath`]: the separator text that joins it to
@@ -319,6 +328,7 @@ pub enum PathError {
     AliasEqualsPath,
     KeyPathOnNameKey,
     AliasWithoutPath,
+    ScopePathOnFileScope,
 }
 
 impl std::fmt::Display for PathError {
@@ -339,6 +349,7 @@ impl std::fmt::Display for PathError {
             PathError::AliasEqualsPath => write!(f, "an alias path equals the node's qualifiedPath"),
             PathError::KeyPathOnNameKey => write!(f, "a keyPath accompanies a name key"),
             PathError::AliasWithoutPath => write!(f, "an alias path was sent without a qualifiedPath"),
+            PathError::ScopePathOnFileScope => write!(f, "a scopePath accompanies a file scope"),
         }
     }
 }
@@ -499,6 +510,16 @@ impl PlaceholderTarget {
         match &self.key {
             TargetKey::QualifiedName(key) => path.check_joins_to(key),
             TargetKey::Name(_) => Err(PathError::KeyPathOnNameKey),
+        }
+    }
+
+    /// `scope_path` joins back to a `container` scope, and is absent for a
+    /// `file` scope. `Ok` when there is no path.
+    pub fn check_scope_path(&self) -> Result<(), PathError> {
+        let Some(path) = &self.scope_path else { return Ok(()) };
+        match &self.scope {
+            TargetScope::Container(key) => path.check_joins_to(key),
+            TargetScope::File(_) => Err(PathError::ScopePathOnFileScope),
         }
     }
 }
@@ -1332,6 +1353,7 @@ mod tests {
                 from_container: Some("github.com/x/app/client".to_string()),
                 key_path: None,
                 also_scopes: Vec::new(),
+                scope_path: None,
             }),
             alias_paths: Vec::new(),
             untyped_calls: Vec::new(),
@@ -1870,6 +1892,27 @@ mod tests {
         assert_eq!(target.check_key_path(), Ok(()));
     }
 
+    /// `scopePath` sits in the target and round-trips; `check_scope_path`
+    /// accepts a path joining its container scope and none, and names a path
+    /// on a file scope or one that does not join. Controls: make
+    /// `check_scope_path` always `Ok` (the two errors); drop the `scope_path`
+    /// field's serde attributes (the round trip).
+    #[test]
+    fn a_scope_path_round_trips_and_is_checked_against_its_container_scope() {
+        let json = r#"{"scope":{"container":"a::b"},"key":{"name":"f"},"scopePath":[{"name":"a"},{"sep":"::","name":"b"}]}"#;
+        let target: PlaceholderTarget = serde_json::from_str(json).unwrap();
+        assert_eq!(target.scope_path, Some(path("a", &[("::", "b")])));
+        assert_eq!(serde_json::to_string(&target).unwrap(), json);
+        assert_eq!(target.check_scope_path(), Ok(()));
+
+        let without = PlaceholderTarget { scope_path: None, ..target.clone() };
+        assert_eq!(without.check_scope_path(), Ok(()));
+        let off = PlaceholderTarget { scope_path: Some(path("a", &[("::", "c")])), ..target.clone() };
+        assert!(matches!(off.check_scope_path(), Err(PathError::DoesNotJoin { .. })));
+        let on_file = PlaceholderTarget { scope: TargetScope::File("b.rs".to_string()), ..target };
+        assert_eq!(on_file.check_scope_path(), Err(PathError::ScopePathOnFileScope));
+    }
+
     #[test]
     fn a_path_joins_its_own_separators_and_reports_each_broken_rule() {
         let p = path("a", &[("::", "T"), (".", "f")]);
@@ -2205,6 +2248,7 @@ mod tests {
 
         let set = PlaceholderTarget {
             also_scopes: vec!["src/env.ts".to_string(), "lib/env".to_string()],
+            scope_path: None,
             ..target
         };
         let json = serde_json::to_string(&set).unwrap();

@@ -59,6 +59,8 @@ impl ConformanceReport {
 ///    names no empty string ([`untyped_calls_violation`]).
 ///  - a target's `alsoScopes`, when sent, sits on a `resolved_module`
 ///    placeholder with a `File` scope ([`also_scopes_violation`]).
+///  - a target's `scopePath`, when sent, joins back to its `Container` scope
+///    ([`scope_path_violation`]).
 pub fn check_bulk_output(ndjson: &[u8]) -> ConformanceReport {
     let reader = NdjsonReader::new(BufReader::new(Cursor::new(ndjson.to_vec())));
     let mut violations = Vec::new();
@@ -80,6 +82,7 @@ fn node_shape_violations(context: &str, node: &WireNode) -> Vec<Violation> {
         .chain(qualified_path_violation(node))
         .chain(untyped_calls_violation(node))
         .chain(also_scopes_violation(node))
+        .chain(scope_path_violation(node))
         .map(|message| Violation { context: context.to_string(), message })
         .collect()
 }
@@ -115,6 +118,17 @@ pub fn also_scopes_violation(node: &WireNode) -> Option<String> {
             node.id, node.native_kind
         )
     })
+}
+
+/// The `scopePath` rule: a target's scope segments join back to its
+/// `Container` scope, and a `File` scope carries none. Absent is conformant.
+/// Core drops a path that breaks this at ingest and keeps the node.
+pub fn scope_path_violation(node: &WireNode) -> Option<String> {
+    let error = node.target.as_ref()?.check_scope_path().err()?;
+    Some(format!(
+        "node {:?} (qualifiedName {:?}) has an invalid scopePath: {error}",
+        node.id, node.qualified_name
+    ))
 }
 
 /// The `untypedCalls` rule (GM-486): only a `File` or `Function` node - the
@@ -328,6 +342,32 @@ mod tests {
             let report = check_bulk_output(bad.as_bytes());
             assert_eq!(report.violations.len(), 1, "{bad}: {:?}", report.violations);
             assert!(report.violations[0].message.contains("alsoScopes"), "{:?}", report.violations);
+            assert!(report.violations[0].message.contains("n1"), "{:?}", report.violations);
+        }
+    }
+
+    /// A `scopePath` joining its `Container` scope is conformant; one that
+    /// does not join, or that sits on a `File` scope, is a violation naming
+    /// the node. Controls: return `None` from `scope_path_violation`, or drop
+    /// its chain from `node_shape_violations` (no violation).
+    #[test]
+    fn a_scope_path_must_join_its_container_scope() {
+        let node = |scope: &str, path: &str| {
+            ALSO_SCOPED_IMPORT.replace(
+                "{\"file\":\"generated/a\"},\"key\":{\"name\":\"*\"},\"alsoScopes\":[\"src/env.ts\"]",
+                &format!("{scope},\"key\":{{\"name\":\"*\"}},\"scopePath\":{path}"),
+            )
+        };
+        let joined = "[{\"name\":\"a\"},{\"sep\":\"::\",\"name\":\"b\"}]";
+        let wrong = "[{\"name\":\"a\"},{\"sep\":\"::\",\"name\":\"c\"}]";
+        let container = "{\"container\":\"a::b\"}";
+        let ok = node(container, joined);
+        assert!(check_bulk_output(ok.as_bytes()).is_conformant(), "{ok}");
+
+        for bad in [node(container, wrong), node("{\"file\":\"generated/a\"}", joined)] {
+            let report = check_bulk_output(bad.as_bytes());
+            assert_eq!(report.violations.len(), 1, "{bad}: {:?}", report.violations);
+            assert!(report.violations[0].message.contains("scopePath"), "{:?}", report.violations);
             assert!(report.violations[0].message.contains("n1"), "{:?}", report.violations);
         }
     }

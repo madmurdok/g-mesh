@@ -50,6 +50,14 @@
 .PARAMETER NoModifyPath
     Do not add the install directory to the user PATH; print the command to
     do it by hand instead. Same as $env:G_MESH_NO_MODIFY_PATH = '1'.
+
+.PARAMETER WithServers
+    Also install the language servers the semantic tiers run
+    (g-mesh servers install), without asking.
+
+.PARAMETER NoServers
+    Do not install them and do not ask. In an interactive console the default
+    is to ask; with redirected input or output nothing is installed.
 #>
 [CmdletBinding()]
 param(
@@ -57,7 +65,9 @@ param(
     [string]$InstallDir = $(if ($env:G_MESH_INSTALL_DIR) { $env:G_MESH_INSTALL_DIR } else { '' }),
     [string]$Target = $(if ($env:G_MESH_TARGET) { $env:G_MESH_TARGET } else { '' }),
     [switch]$Force,
-    [switch]$NoModifyPath
+    [switch]$NoModifyPath,
+    [switch]$WithServers,
+    [switch]$NoServers
 )
 
 Set-StrictMode -Version Latest
@@ -410,6 +420,63 @@ function Add-UserPathEntry {
     return $true
 }
 
+# The language servers the semantic tiers run (pyright, vtsls, rust-analyzer;
+# ADR 0046), put into the managed directory by `g-mesh servers install`, which
+# checks every file against a digest pinned in the binary. Asked once in an
+# interactive console (default yes); with redirected input or output nothing
+# is asked or installed. Ends with one line per language saying what its
+# semantic tier will run. A failed server install is reported, never a failed
+# g-mesh install. A binary with no `servers` command is left alone. The same
+# rule as install.sh's install_servers.
+function Install-LanguageServer {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [switch]$WithServers,
+        [switch]$NoServers
+    )
+    $dir = if ($env:G_MESH_SERVERS_DIR) { $env:G_MESH_SERVERS_DIR } else { Join-Path $env:USERPROFILE '.g-mesh\servers' }
+    # A release older than `g-mesh servers` (an explicit -Version): nothing to do.
+    # Windows PowerShell turns redirected native stderr into an error under
+    # $ErrorActionPreference = 'Stop', hence the try.
+    try {
+        & $Exe servers --help *> $null
+        $hasServers = $LASTEXITCODE -eq 0
+    }
+    catch {
+        $hasServers = $false
+    }
+    if (-not $hasServers) {
+        return
+    }
+    $install = $false
+    if ($WithServers) {
+        $install = $true
+    }
+    elseif (-not $NoServers -and [Environment]::UserInteractive -and
+        -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+        # `pwsh -NonInteractive` refuses Read-Host even in a console: a "no".
+        try {
+            $answer = Read-Host "Install the language servers the semantic tiers run (pyright, vtsls, rust-analyzer; up to ~200 MB) into $dir? [Y/n]"
+        }
+        catch {
+            $answer = 'n'
+        }
+        $install = @('', 'y', 'yes') -contains "$answer".Trim().ToLowerInvariant()
+    }
+    Write-Host ""
+    if ($install) {
+        Write-Step "installing language servers into $dir"
+        & $Exe servers install
+        if ($LASTEXITCODE -ne 0) {
+            Write-Step "warning: some language servers did not install (above); g-mesh itself is installed - retry with: g-mesh servers install"
+        }
+    }
+    else {
+        Write-Step "language servers (not installed now; g-mesh servers install adds them)"
+        & $Exe servers status
+    }
+}
+
 function Install-GMesh {
     [CmdletBinding()]
     param(
@@ -417,7 +484,9 @@ function Install-GMesh {
         [string]$InstallDir = '',
         [string]$Target = '',
         [switch]$Force,
-        [switch]$NoModifyPath
+        [switch]$NoModifyPath,
+        [switch]$WithServers,
+        [switch]$NoServers
     )
 
     if (-not $InstallDir) {
@@ -636,6 +705,7 @@ function Install-GMesh {
                 Write-Host "(Or, for this session only: `$env:Path += ';$InstallDir')"
             }
         }
+        Install-LanguageServer -Exe (Join-Path $InstallDir 'g-mesh.exe') -WithServers:$WithServers -NoServers:$NoServers
         Write-Host ""
         Write-Host "Register it with Claude Code:"
         Write-Host ""
@@ -668,4 +738,4 @@ function Install-GMesh {
 # X` (a checkout, not a pipe) reaches here through the same path, since
 # $Version/$InstallDir/$Target/$Force were already bound from the script's
 # own param() block above and Install-GMesh's defaults just forward them.
-Install-GMesh -Version $Version -InstallDir $InstallDir -Target $Target -Force:$Force -NoModifyPath:$NoModifyPath
+Install-GMesh -Version $Version -InstallDir $InstallDir -Target $Target -Force:$Force -NoModifyPath:$NoModifyPath -WithServers:$WithServers -NoServers:$NoServers

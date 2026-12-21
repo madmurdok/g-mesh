@@ -62,7 +62,8 @@ const NODE_COLUMNS: &str = "id, kind, name, qualifiedName, filePath, startLine, 
      signature, visibility, visibilityContainer, docComment, language, nativeKind, hasSyntaxErrors, generated, container, \
      qualifiedPath";
 const DECLARATION_COLUMNS: &str = "nodeId, ordinal, startLine, startCol, endLine, endCol, signature, hasBody";
-const TARGET_COLUMNS: &str = "nodeId, scopeKind, scope, keyKind, key, fromContainer, fromFile, keyPath";
+const TARGET_COLUMNS: &str =
+    "nodeId, scopeKind, scope, keyKind, key, fromContainer, fromFile, keyPath, scopePath";
 const ALSO_SCOPE_COLUMNS: &str = "nodeId, scope";
 const SUFFIX_COLUMNS: &str = "suffix, nodeId";
 const UNTYPED_COLUMNS: &str = "name, nodeId";
@@ -446,8 +447,8 @@ pub struct SwapBookkeeping<'a> {
 /// staging, the vectors of deleted nodes and of nodes whose text changed
 /// removed and `vectors` stored, `language_state` of the language written
 /// (walked now, semantic pass owed), both meta roll-ups reconciled, the
-/// language's `pending_reindex` row removed, its resolution facts replaced by
-/// staging's, for a language with a semantic pass, its semantic-pending
+/// language's `pending_reindex` row removed, its resolution facts and scope
+/// aliases replaced by staging's, for a language with a semantic pass, its semantic-pending
 /// rows written and, for a retry ([`SwapBookkeeping::retried`]), its outcome
 /// recorded `indexed` and its retry count dropped. A failure rolls all of it
 /// back. Returns the ids of the placeholders the plan kept.
@@ -632,6 +633,17 @@ fn swap_attached(
         params![language],
     )
     .with_context(|| format!("failed to swap in {language}'s resolution facts"))?;
+    // Staging was linked whole, so its alias scopes are the language's
+    // complete set; a Rust scope resolves only through Rust rows, so the
+    // other languages' rows stay.
+    tx.execute("DELETE FROM scope_aliases WHERE language = ?1", params![language])
+        .with_context(|| format!("failed to drop {language}'s scope aliases"))?;
+    tx.execute(
+        "INSERT INTO scope_aliases (language, scope, scopePath, resolved)
+         SELECT language, scope, scopePath, resolved FROM staging.scope_aliases WHERE language = ?1",
+        params![language],
+    )
+    .with_context(|| format!("failed to swap in {language}'s scope aliases"))?;
     tx.execute("DELETE FROM resolution_watch_paths WHERE language = ?1", params![language])
         .with_context(|| format!("failed to drop {language}'s watch paths"))?;
     tx.execute(
@@ -1111,6 +1123,7 @@ mod tests {
                 qpath("a", &[("::", "T.f")])
             }),
             also_scopes: Vec::new(),
+            scope_path: None,
         });
         node
     }
@@ -1126,6 +1139,72 @@ mod tests {
         assert_eq!(
             column(&live, "SELECT keyPath FROM placeholder_targets WHERE nodeId = 'p1'"),
             vec!["a\u{1f}::\u{1f}T\u{1f}.\u{1f}f"]
+        );
+    }
+
+    /// `p1`, a placeholder for `record` waiting at the container `app::storage`.
+    fn scoped_placeholder(scope_path: Option<g_mesh_base::protocol::types::QualifiedPath>) -> NodeRecord {
+        let mut node = NodeRecord::new("p1", "Module", "record", "a.rs#record", "src/b.rs", "rust");
+        node.native_kind = Some(PENDING_SYMBOL_NATIVE_KIND.to_string());
+        node.target = Some(crate::model::PlaceholderTargetRecord {
+            scope_kind: "container".to_string(),
+            scope: "app::storage".to_string(),
+            key_kind: "name".to_string(),
+            key: "record".to_string(),
+            from_container: None,
+            key_path: None,
+            also_scopes: Vec::new(),
+            scope_path,
+        });
+        node
+    }
+
+    /// A placeholder whose only change is its `scopePath` is re-swapped, and
+    /// live ends with staging's. Control: drop `scopePath` from
+    /// `TARGET_COLUMNS` (upsert count 0, live keeps no path).
+    #[test]
+    fn a_swap_carries_a_scope_path_only_change() {
+        let (_dir, live, counts) =
+            swap_one(scoped_placeholder(None), scoped_placeholder(Some(qpath("app", &[("::", "storage")]))));
+
+        assert_eq!(counts.upsert_nodes, 1, "the scopePath change alone marks the placeholder upserted");
+        assert_eq!(
+            column(&live, "SELECT scopePath FROM placeholder_targets WHERE nodeId = 'p1'"),
+            vec!["app\u{1f}::\u{1f}storage"]
+        );
+    }
+
+    /// The swap replaces the swapped language's `scope_aliases` rows with
+    /// staging's and leaves another language's rows. Controls: drop the
+    /// DELETE (the stale `rust` row stays); drop the INSERT (live has no
+    /// `rust` row); make the DELETE ignore the language (the `python` row
+    /// goes).
+    #[test]
+    fn a_swap_replaces_the_languages_scope_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_path = dir.path().join("index.db");
+        let staging_path = dir.path().join("staging-rust.db");
+        let mut live = open_staging(&live_path).unwrap();
+        live.execute(
+            "INSERT INTO meta (id, schema_version, indexer_version, lastUsed) VALUES (1, 'x', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        let alias =
+            "INSERT INTO scope_aliases (language, scope, scopePath, resolved) VALUES (?1, ?2, 'p', ?3)";
+        live.execute(alias, params!["rust", "old::scope", "old::target"]).unwrap();
+        live.execute(alias, params!["python", "py::scope", "py::target"]).unwrap();
+        let mut staging = open_staging(&staging_path).unwrap();
+        apply_diff(&mut staging, &Diff::default()).unwrap();
+        staging.execute(alias, params!["rust", "new::scope", "new::target"]).unwrap();
+        plan(&mut staging, live_path.to_str().unwrap(), "rust", &SignatureText { version: "model" }, true)
+            .unwrap();
+        drop(staging);
+        swap(&mut live, &staging_path, None, &bookkeeping(&HashSet::new())).unwrap();
+
+        assert_eq!(
+            column(&live, "SELECT language || ' ' || scope || ' ' || resolved FROM scope_aliases ORDER BY 1"),
+            vec!["python py::scope py::target", "rust new::scope new::target"]
         );
     }
 
@@ -1158,6 +1237,7 @@ mod tests {
             from_container: None,
             key_path: None,
             also_scopes: also.iter().map(|scope| scope.to_string()).collect(),
+            scope_path: None,
         });
         node
     }

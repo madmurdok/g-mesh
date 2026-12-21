@@ -4,12 +4,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::{build, error_cause, present_languages, Coverage, PresentLanguage, ERROR_BYTES};
+use super::{error_cause, present_languages, Coverage, MissingServers, PresentLanguage, ERROR_BYTES};
 use crate::languages;
 use crate::plugin_manifest::{discover, Capabilities, DiscoveredPlugins};
 use crate::storage::language_outcome::LanguageOutcome;
 
-pub(crate) use super::build as build_instructions;
+/// [`super::build`] with no language server missing.
+pub(crate) fn build_instructions(coverage: &Coverage) -> String {
+    super::build(coverage, &MissingServers::default())
+}
 
 /// The byte cap on a failed language's cause.
 pub(crate) const MAX_CAUSE_BYTES: usize = ERROR_BYTES;
@@ -91,7 +94,7 @@ pub(crate) fn failed_item<'a>(rendered: &'a str, language: &str) -> &'a str {
 /// `error` and the other three indexed.
 pub(crate) fn rendered_with_rust_failed(error: &str) -> String {
     let found = real_plugins(&["go", "python", "rust", "typescript"]);
-    build(&warm_real(
+    build_instructions(&warm_real(
         &found,
         &["go", "python", "typescript"],
         vec![("go", indexed()), ("python", indexed()), ("rust", failed(error)), ("typescript", indexed())],

@@ -53,6 +53,7 @@ fn target(file: &str, name: &str) -> PlaceholderTarget {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     }
 }
 

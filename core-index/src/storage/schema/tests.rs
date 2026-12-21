@@ -50,6 +50,7 @@ fn creates_all_tables_and_indexes() {
             "reextract_owed_files",
             "resolution_facts",
             "resolution_watch_paths",
+            "scope_aliases",
             "seed_origin",
             "semantic_gap_files",
             "semantic_owed_files",
@@ -81,6 +82,7 @@ fn creates_all_tables_and_indexes() {
         "idx_qualified_suffixes_nodeId",
         "idx_untyped_calls_nodeId",
         "idx_resolution_watch_paths_language",
+        "idx_scope_aliases_resolved",
     ] {
         assert!(indexes.contains(&expected.to_string()), "missing index {expected}");
     }
@@ -310,8 +312,9 @@ fn wipes_and_reindexes_on_version_mismatch() {
         conn.query_row("SELECT schema_version FROM meta WHERE id = 1", [], |row| row.get(0)).unwrap();
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
     // Pinned as a literal on purpose, alongside the constant: a schema change
-    // has to update this line by hand. "17" adds `placeholder_also_scopes`.
-    assert_eq!(version, "17");
+    // has to update this line by hand. "18" adds `placeholder_targets.scopePath`
+    // and `scope_aliases`.
+    assert_eq!(version, "18");
 
     let node_count: i64 = conn.query_row("SELECT COUNT(*) FROM nodes", [], |row| row.get(0)).unwrap();
     assert_eq!(node_count, 0, "old data must not survive a version mismatch wipe");
@@ -410,6 +413,39 @@ fn a_version_mismatch_wipe_makes_the_semantic_pass_owed_again_too() {
         !semantic_pass_completed(&conn).unwrap(),
         "data wiped by a version mismatch has to have its semantic pass redone too"
     );
+}
+
+/// The indexer generation is pinned as a literal beside the constant, like
+/// the schema version: the linker now produces different edges for the same
+/// tree (a scope reached through a re-export), so an index built before it
+/// must be rebuilt. A change to the linker's output bumps this line by hand.
+///
+/// Control: set `CURRENT_INDEXER_VERSION` back to "4".
+#[test]
+fn the_indexer_generation_is_pinned_as_a_literal() {
+    assert_eq!(CURRENT_INDEXER_VERSION, "5");
+}
+
+/// `scope_aliases` is derived from the graph, so a wipe takes its rows with
+/// it: a stale row would wake placeholders for a scope of a tree that no
+/// longer exists. The table itself is back, empty, after the wipe.
+///
+/// Control: drop `scope_aliases` from `wipe`'s DROP list - the row survives.
+#[test]
+fn a_version_mismatch_wipe_clears_the_alias_scopes() {
+    let conn = setup();
+    ensure_current(&conn, GENERATION).unwrap();
+    conn.execute(
+        "INSERT INTO scope_aliases (language, scope, scopePath, resolved) VALUES ('rust', 'a::b', 'x', 'c::b')",
+        [],
+    )
+    .unwrap();
+
+    conn.execute("UPDATE meta SET schema_version = '0' WHERE id = 1", []).unwrap();
+    assert!(ensure_current(&conn, GENERATION).unwrap());
+
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM scope_aliases", [], |row| row.get(0)).unwrap();
+    assert_eq!(rows, 0);
 }
 
 /// The exact pre-GM-264 DDL (`git show 88394e5~1:core/src/storage/schema.rs`),

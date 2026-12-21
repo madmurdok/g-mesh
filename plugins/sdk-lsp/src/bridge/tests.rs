@@ -146,6 +146,7 @@ fn a_placeholder_or_a_file_node_is_never_an_answers_target() {
             from_container: None,
             key_path: None,
             also_scopes: Vec::new(),
+            scope_path: None,
         },
         range,
     );
@@ -468,6 +469,7 @@ fn untyped_index() -> (SdkIndex, String) {
         from_container: Some("m".to_string()),
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     });
     index.insert(
         b,
@@ -1328,6 +1330,7 @@ fn file_name(file: &str, name: &str) -> PlaceholderTarget {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     }
 }
 
@@ -1418,6 +1421,7 @@ fn a_hop_is_asked_only_while_the_linker_cannot_settle_its_placeholder() {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     };
     let container = PlaceholderTarget {
         scope: TargetScope::Container("m".to_string()),
@@ -1425,6 +1429,7 @@ fn a_hop_is_asked_only_while_the_linker_cannot_settle_its_placeholder() {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     };
     let cases = [
         (
@@ -1632,6 +1637,7 @@ fn a_receiver_field_is_asked_onto_the_placeholder_a_hop_is_not() {
         from_container: None,
         key_path: None,
         also_scopes: Vec::new(),
+        scope_path: None,
     };
     using_file(
         &mut index,

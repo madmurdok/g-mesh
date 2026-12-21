@@ -200,13 +200,42 @@
 //! against the original requester. A re-export with no target row is skipped,
 //! never guessed at. Design: docs/architecture/gm-479-use-super-private-imports.md.
 //!
+//! ## Scopes reached through a re-export
+//!
+//! `pub use g_mesh_index::{storage};` in crate `g_mesh` lets a user write
+//! `g_mesh::storage::schema::f()`, which the Rust plugin addresses at
+//! container `g_mesh::storage::schema` - a scope no node lives in. When a
+//! placeholder finds nothing in its scope (the walk and the head lookup above
+//! both empty) and carries a `scopePath`, [`Resolver::rebase`] takes the
+//! deepest prefix of the path that holds a node and resolves each remaining
+//! segment to exactly one module: the child module `current + sep + name` if
+//! it holds a node, otherwise the module the current one's re-export rows
+//! name under the segment, followed through chains and globs with the walk's
+//! visibility and shadowing rules. A named row keyed `*` (`pub use krate as
+//! x;`) names its target module itself. None or several modules for a
+//! segment: no answer. One budget of [`MAX_REEXPORT_DEPTH`] hops and one
+//! visited set cover the whole path. The usual walk then runs from the
+//! module, and a `qualifiedName` key's head may be one the module declares
+//! itself, since the plugin built the key from the alias path. Core joins
+//! segments and separators only; the plugin promises that a child module's
+//! key is its parent's key, the separator and its name.
+//!
+//! Every container scope a placeholder with a `scopePath` waits at, and what
+//! it resolves to for any requester (nothing while it holds a node itself), is
+//! kept in `scope_aliases`, written by [`link`] and rebuilt by [`link_all`],
+//! for [`link_diff`]'s eighth and ninth triggers. A scope that holds a node is
+//! kept too, so the eighth trigger sees it turn into an alias when its module
+//! goes away and an ancestor re-exports another one under its name. Decision:
+//! `docs/adr/0047-scope-resolved-through-ancestor-reexport.md`.
+//!
 //! ## What stays unresolved
 //!
 //! Anything ambiguous or unconfirmed, on the project's standing rule that a
 //! missing edge beats a wrong one (`lookupByName` in extract.ts):
 //!
-//!  - the scope is not in the index, or offers no visible such name - directly
-//!    or through any re-export chain short enough to follow;
+//!  - the scope is not in the index and does not resolve to one module
+//!    through an ancestor's re-export, or offers no visible such name -
+//!    directly or through any re-export chain short enough to follow;
 //!  - several visible nodes fit and neither the edge kind nor the type-member
 //!    exception (contract step 4) singles one out;
 //!  - the only fits are of the wrong kind for the edge (its kind and, for
@@ -288,7 +317,7 @@
 //! C++ namespace reopened across thousands of files would want a `(language,
 //! container, name)` index, which is a schema bump left to that language.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, Statement};
@@ -545,6 +574,9 @@ struct Placeholder {
     key: Key,
     /// The segments of a `qualifiedName` key, when the plugin sent them.
     key_path: Option<QualifiedPath>,
+    /// The segments of a container scope, when the plugin sent them: what
+    /// [`Resolver::rebase`] walks when the scope holds no node.
+    scope_path: Option<QualifiedPath>,
     requester: Requester,
 }
 
@@ -553,7 +585,7 @@ struct Placeholder {
 /// `LEFT JOIN`, so a placeholder with no target row still comes back - and is
 /// counted rather than silently invisible.
 const PLACEHOLDER_SELECT: &str = "SELECT n.id, n.language, t.scopeKind, t.scope, t.keyKind, t.key, \
-     t.fromContainer, t.fromFile, t.keyPath FROM nodes n LEFT JOIN placeholder_targets t ON t.nodeId = n.id";
+     t.fromContainer, t.fromFile, t.keyPath, t.scopePath FROM nodes n LEFT JOIN placeholder_targets t ON t.nodeId = n.id";
 
 /// The name a `qualifiedName` key's head is walked under: the second-to-last
 /// segment of its `keyPath`. `None` without a path of at least two segments.
@@ -579,16 +611,19 @@ fn placeholder_from_row(row: &Row) -> rusqlite::Result<Option<Placeholder>> {
     let from_container: Option<String> = row.get(6)?;
     // An undecodable path is no path: the key is then looked up whole.
     let key_path = row.get::<_, Option<String>>(8)?.as_deref().and_then(qualified_path::decode);
+    let scope_path = row.get::<_, Option<String>>(9)?.as_deref().and_then(qualified_path::decode);
     let (Some(scope), Some(key)) =
         (Scope::from_row(&scope_kind, scope, &language), Key::from_row(&key_kind, key))
     else {
         return Ok(None);
     };
+    let scope_path = scope_path.filter(|_| matches!(scope, Scope::Container { .. }));
     Ok(Some(Placeholder {
         id,
         scope,
         key,
         key_path,
+        scope_path,
         requester: Requester {
             file: from_file,
             container: from_container.filter(|key| !key.is_empty()),
@@ -687,7 +722,7 @@ pub fn link_all(conn: &mut Connection, rules: &LinkRules) -> Result<LinkSummary>
             .context("failed to scan for pending symbols")?;
         pending.collect(rows)?;
     }
-    link(conn, pending, rules)
+    link(conn, pending, rules, AliasPass { clear: true, refreshed: AliasRows::new() })
 }
 
 /// Links what one just-applied diff could have changed, without rescanning
@@ -723,7 +758,17 @@ pub fn link_all(conn: &mut Connection, rules: &LinkRules) -> Result<LinkSummary>
 ///     republished addresses also wake the `qualifiedName` placeholders in
 ///     those scopes whose `keyPath` head is that name ([`waiting_on_a_head`]);
 ///     a member adds its head's addresses to the same walk
-///     ([`heads_of_members`]).
+///     ([`heads_of_members`]);
+///  8. the meaning of a scope with a `scopePath` changing (the module doc's
+///     "Scopes reached through a re-export"): a re-export upserted, any node
+///     deleted or a container brought into existence re-resolves every stored
+///     scope, and wakes the placeholders at each whose answer changed
+///     ([`alias_scopes_changed`]), a local module replaced by a re-export
+///     included;
+///  9. a declaration or re-export appearing in the module an alias scope
+///     resolves to: every address of the steps above in such a module gains
+///     its image at the alias scope ([`alias_images`]), which goes to the
+///     same lookups as the address.
 ///
 /// The second, third, fifth and seventh are not looked up under their own address
 /// alone. A placeholder reaching a symbol through a barrel is addressed at
@@ -745,7 +790,8 @@ pub fn link_all(conn: &mut Connection, rules: &LinkRules) -> Result<LinkSummary>
 ///
 /// Not covered here: anything that seeds no trigger, so wakes no
 /// placeholder. Two known cases: a symbol *deleted* from the project, and a
-/// visibility narrowing, which publishes no scope. A linked edge into a
+/// visibility narrowing, which publishes no scope - a re-export row's
+/// included, which leaves an alias scope's union of answers unchanged. A linked edge into a
 /// deleted symbol goes back onto the placeholder in its `linkedFrom` when the
 /// node is deleted (`storage::write::apply_diff`), unresolved, and links again
 /// once a change wakes that placeholder. Those are the only sense
@@ -765,8 +811,24 @@ pub fn link_diff(conn: &mut Connection, diff: &Diff, rules: &LinkRules) -> Resul
     let (mut name_seeds, exact_seeds) = seeds(diff);
     name_seeds.extend(heads_of_members(conn, diff)?);
     let mut addresses = republished_addresses(conn, name_seeds)?;
+
+    let new_containers = new_containers(conn, diff)?;
+    let reexport_upserted =
+        diff.upsert_nodes.iter().any(|node| is_reexport(&node.kind, node.native_kind.as_deref()));
+    let alias_changes = if reexport_upserted || !diff.delete_node_ids.is_empty() || !new_containers.is_empty()
+    {
+        alias_scopes_changed(conn, rules)?
+    } else {
+        AliasRows::new()
+    };
+    placeholders_at_alias_scopes(conn, &alias_changes, &mut ids)?;
+    let images = alias_images(conn, &addresses, &alias_changes)?;
+    addresses.extend(images);
+
     waiting_on_a_head(conn, &addresses, &mut ids)?;
+    let exact_images = alias_images(conn, &exact_seeds, &alias_changes)?;
     addresses.extend(exact_seeds);
+    addresses.extend(exact_images);
     waiting_placeholders(conn, &addresses, &mut ids)?;
 
     ids.extend(
@@ -775,7 +837,7 @@ pub fn link_diff(conn: &mut Connection, diff: &Diff, rules: &LinkRules) -> Resul
             .filter(|edge| required_target_kind(&edge.kind, false).is_some())
             .map(|edge| edge.to_id.clone()),
     );
-    ids.extend(requesters_below_new_containers(conn, diff)?);
+    ids.extend(requesters_below_new_containers(conn, &new_containers)?);
 
     let mut pending = Pending::default();
     {
@@ -792,7 +854,7 @@ pub fn link_diff(conn: &mut Connection, diff: &Diff, rules: &LinkRules) -> Resul
             pending.collect(rows)?;
         }
     }
-    link(conn, pending, rules)
+    link(conn, pending, rules, AliasPass { clear: false, refreshed: alias_changes })
 }
 
 fn is_placeholder(kind: &str, native_kind: Option<&str>) -> bool {
@@ -1105,7 +1167,13 @@ fn republished_addresses(conn: &Connection, seeds: Vec<Address>) -> Result<Vec<A
                         )
                         .context("failed to look up a symbol's re-exporters")?;
                     for row in rows {
-                        reexporters.push(row.context("failed to read a re-exporter")?);
+                        let row = row.context("failed to read a re-exporter")?;
+                        // A named row keyed `*` names a module, not the
+                        // scope's members: it republishes none of them.
+                        if key == REEXPORT_ALL_NAME && row.3 != REEXPORT_ALL_NAME {
+                            continue;
+                        }
+                        reexporters.push(row);
                     }
                 }
             }
@@ -1128,35 +1196,15 @@ fn republished_addresses(conn: &Connection, seeds: Vec<Address>) -> Result<Vec<A
     Ok(addresses)
 }
 
-/// [`link_diff`]'s sixth trigger: the pending placeholders of every file in a
-/// container the diff just brought into existence, or in any container below
-/// one.
-///
-/// A requester's parent chain is read from `containers.parentKey`, and it
-/// stops at the first ancestor with no row of its own ([`containers::
-/// parent_chain`]). So a container's row appearing can extend the chain of
-/// that container and of every container whose chain used to stop at it -
-/// its descendants - and a `container(..)`-visible symbol one of their
-/// placeholders was refused may now be visible. Nothing else in the diff
-/// names those placeholders: they live in other files, and their targets
-/// point somewhere else entirely.
+/// The containers a diff just brought into existence, as `(language, key)`,
+/// sorted.
 ///
 /// "Just brought into existence" is read off what the diff leaves behind: a
 /// container whose `memberCount` equals the number of its members this diff
 /// upserted had no other member before it, so its row is new (or every member
 /// was re-sent, which a restarted plugin does - over-inclusive, and harmless).
 /// An ordinary edit re-sends only what changed, so it does not fire this.
-///
-/// A container's *parent changing* while it keeps existing is not covered:
-/// that is two members disagreeing (a plugin bug `graph::containers` logs) or
-/// a workspace change, which core follows with a per-language reindex and so
-/// with [`link_all`].
-///
-/// Every step is keyed: the member count by `containers`' `UNIQUE (language,
-/// key)`, the children by its `language` prefix (the table has a row per
-/// package or module, not per symbol), a container's files by
-/// `idx_nodes_container`, a file's placeholders by `idx_nodes_filePath`.
-fn requesters_below_new_containers(conn: &Connection, diff: &Diff) -> Result<Vec<String>> {
+fn new_containers(conn: &Connection, diff: &Diff) -> Result<Vec<(String, String)>> {
     // Each id's last record decides its membership, as it does in
     // `graph::containers`. The count below is compared against the
     // `containers.memberCount` that module maintains, so the two have to
@@ -1186,20 +1234,49 @@ fn requesters_below_new_containers(conn: &Connection, diff: &Diff) -> Result<Vec
     let mut member_count = conn
         .prepare("SELECT memberCount FROM containers WHERE language = ?1 AND key = ?2")
         .context("failed to prepare the container member-count lookup")?;
-    let mut new_containers: Vec<(&str, &str)> = Vec::new();
+    let mut new_containers: Vec<(String, String)> = Vec::new();
     for (&(language, key), &upserted) in &upserted_members {
         let stored: Option<i64> = member_count
             .query_row(params![language, key], |row| row.get(0))
             .optional()
             .context("failed to read a container's member count")?;
         if stored == Some(upserted) {
-            new_containers.push((language, key));
+            new_containers.push((language.to_string(), key.to_string()));
         }
     }
+    new_containers.sort_unstable();
+    Ok(new_containers)
+}
+
+/// [`link_diff`]'s sixth trigger: the pending placeholders of every file in a
+/// container the diff just brought into existence, or in any container below
+/// one.
+///
+/// A requester's parent chain is read from `containers.parentKey`, and it
+/// stops at the first ancestor with no row of its own ([`containers::
+/// parent_chain`]). So a container's row appearing can extend the chain of
+/// that container and of every container whose chain used to stop at it -
+/// its descendants - and a `container(..)`-visible symbol one of their
+/// placeholders was refused may now be visible. Nothing else in the diff
+/// names those placeholders: they live in other files, and their targets
+/// point somewhere else entirely.
+///
+/// A container's *parent changing* while it keeps existing is not covered:
+/// that is two members disagreeing (a plugin bug `graph::containers` logs) or
+/// a workspace change, which core follows with a per-language reindex and so
+/// with [`link_all`].
+///
+/// Every step is keyed: the member count by `containers`' `UNIQUE (language,
+/// key)`, the children by its `language` prefix (the table has a row per
+/// package or module, not per symbol), a container's files by
+/// `idx_nodes_container`, a file's placeholders by `idx_nodes_filePath`.
+fn requesters_below_new_containers(
+    conn: &Connection,
+    new_containers: &[(String, String)],
+) -> Result<Vec<String>> {
     if new_containers.is_empty() {
         return Ok(Vec::new());
     }
-    new_containers.sort_unstable();
 
     let mut children_of = conn
         .prepare("SELECT key, parentKey FROM containers WHERE language = ?1 AND parentKey IS NOT NULL")
@@ -1255,6 +1332,163 @@ fn requesters_below_new_containers(conn: &Connection, diff: &Diff) -> Result<Vec
     Ok(ids)
 }
 
+/// Alias scopes with the containers each resolves to for some requester
+/// ([`Resolver::rebase_all`]), by `(language, scope)`: the `scope_aliases`
+/// rows a pass writes, each scope's set replacing its stored one.
+type AliasRows = BTreeMap<(String, String), (QualifiedPath, BTreeSet<String>)>;
+
+/// What [`link`] does to `scope_aliases` besides the scopes its own
+/// resolutions met: `clear` drops every row first ([`link_all`] rebuilds the
+/// table), `refreshed` are rows [`link_diff`]'s eighth trigger already
+/// recomputed.
+struct AliasPass {
+    clear: bool,
+    refreshed: AliasRows,
+}
+
+/// [`link_diff`]'s eighth trigger: every stored scope re-resolved, and those
+/// whose set of containers differs from the stored one, with the new set. The
+/// table holds one row per scope with a `scopePath` (a handful per alias
+/// scope), all languages together, so it is read whole; a scope that holds a
+/// node costs one memoized lookup.
+fn alias_scopes_changed(conn: &Connection, rules: &LinkRules) -> Result<AliasRows> {
+    let mut stored: BTreeMap<(String, String), (String, BTreeSet<String>)> = BTreeMap::new();
+    {
+        let mut rows = conn
+            .prepare("SELECT language, scope, scopePath, resolved FROM scope_aliases")
+            .context("failed to prepare the alias-scope scan")?;
+        let rows = rows
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .context("failed to scan the alias scopes")?;
+        for row in rows {
+            let (language, scope, scope_path, resolved) = row.context("failed to read an alias scope")?;
+            let entry = stored.entry((language, scope)).or_insert_with(|| (scope_path, BTreeSet::new()));
+            if !resolved.is_empty() {
+                entry.1.insert(resolved);
+            }
+        }
+    }
+    let mut changed = AliasRows::new();
+    if stored.is_empty() {
+        return Ok(changed);
+    }
+    let mut resolver = Resolver::new(conn, rules)?;
+    for ((language, scope), (scope_path, before)) in stored {
+        let Some(path) = qualified_path::decode(&scope_path) else { continue };
+        let now = resolver.rebase_all(&language, &scope, &path)?;
+        if now != before {
+            changed.insert((language, scope), (path, now));
+        }
+    }
+    Ok(changed)
+}
+
+/// Adds to `ids` every pending placeholder waiting at one of `changed`'s
+/// alias scopes (`idx_targets_scope`).
+fn placeholders_at_alias_scopes(
+    conn: &Connection,
+    changed: &AliasRows,
+    ids: &mut BTreeSet<String>,
+) -> Result<()> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut at_scope = conn
+        .prepare(
+            "SELECT t.nodeId FROM placeholder_targets t JOIN nodes n ON n.id = t.nodeId \
+             WHERE t.scopeKind = ?1 AND t.scope = ?2 AND n.kind = ?3 AND n.nativeKind = ?4 AND n.language = ?5",
+        )
+        .context("failed to prepare the alias-scope placeholder lookup")?;
+    for (language, scope) in changed.keys() {
+        let rows = at_scope
+            .query_map(
+                params![SCOPE_CONTAINER, scope, MODULE_KIND, PENDING_SYMBOL_NATIVE_KIND, language],
+                |row| row.get::<_, String>(0),
+            )
+            .context("failed to look up the placeholders at an alias scope")?;
+        for row in rows {
+            ids.insert(row.context("failed to read a placeholder at an alias scope")?);
+        }
+    }
+    Ok(())
+}
+
+/// [`link_diff`]'s ninth trigger: for each container address in
+/// `addresses`, the same key at every alias scope that resolves to that
+/// container - the stored rows (`idx_scope_aliases_resolved`) with
+/// `changed`'s scopes read from `changed` instead, since the eighth trigger's
+/// rows are written only when the pass commits.
+fn alias_images(conn: &Connection, addresses: &[Address], changed: &AliasRows) -> Result<Vec<Address>> {
+    let mut images = Vec::new();
+    if addresses.is_empty() {
+        return Ok(images);
+    }
+    let mut aliases_of = conn
+        .prepare_cached("SELECT scope FROM scope_aliases WHERE language = ?1 AND resolved = ?2")
+        .context("failed to prepare the alias-image lookup")?;
+    for (scope, key) in addresses {
+        let Scope::Container { language, key: resolved } = scope else { continue };
+        let mut alias_scopes: BTreeSet<String> = BTreeSet::new();
+        let rows = aliases_of
+            .query_map(params![language, resolved], |row| row.get::<_, String>(0))
+            .context("failed to look up a container's alias scopes")?;
+        for row in rows {
+            let alias = row.context("failed to read an alias scope")?;
+            if !changed.contains_key(&(language.clone(), alias.clone())) {
+                alias_scopes.insert(alias);
+            }
+        }
+        for ((alias_language, alias), (_, now)) in changed {
+            if alias_language == language && now.contains(resolved) {
+                alias_scopes.insert(alias.clone());
+            }
+        }
+        for alias in alias_scopes {
+            images.push((Scope::Container { language: language.clone(), key: alias }, key.clone()));
+        }
+    }
+    Ok(images)
+}
+
+/// Replaces each scope's `scope_aliases` rows with `rows`' set, one row per
+/// container, or one with `resolved = ''` for a scope that holds a node itself
+/// or resolves to none.
+fn write_scope_aliases(conn: &Connection, rows: &AliasRows) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut delete = conn
+        .prepare_cached("DELETE FROM scope_aliases WHERE language = ?1 AND scope = ?2")
+        .context("failed to prepare the alias-scope replacement")?;
+    let mut insert = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO scope_aliases (language, scope, scopePath, resolved) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .context("failed to prepare the alias-scope insert")?;
+    for ((language, scope), (path, resolved)) in rows {
+        delete.execute(params![language, scope]).context("failed to clear an alias scope's rows")?;
+        let encoded = qualified_path::encode(path);
+        if resolved.is_empty() {
+            insert
+                .execute(params![language, scope, encoded, ""])
+                .context("failed to write an alias scope")?;
+        }
+        for container in resolved {
+            insert
+                .execute(params![language, scope, encoded, container])
+                .context("failed to write an alias scope")?;
+        }
+    }
+    Ok(())
+}
+
 /// The linking itself, in one transaction, edge kind by edge kind: a
 /// placeholder can carry a call *and* a type reference to the same name, and
 /// the two do not necessarily land on the same node - `export class Foo` and
@@ -1277,15 +1511,29 @@ fn requesters_below_new_containers(conn: &Connection, diff: &Diff) -> Result<Vec
 /// and all, which also clears `linkedFrom`) is simply linked again.
 /// `linked_edges` counts edges moved onto a target, including moves from one
 /// target to another; unlinks are not counted.
-fn link(conn: &mut Connection, pending: Pending, rules: &LinkRules) -> Result<LinkSummary> {
+///
+/// In the same savepoint it writes `scope_aliases` ([`AliasPass`]): every
+/// container scope with a `scopePath` this pass decided a placeholder at gets
+/// its rows replaced, so the next [`link_diff`] compares against what this
+/// pass saw.
+fn link(
+    conn: &mut Connection,
+    pending: Pending,
+    rules: &LinkRules,
+    aliases: AliasPass,
+) -> Result<LinkSummary> {
     let Pending { placeholders, untargeted } = pending;
+    let AliasPass { clear, refreshed } = aliases;
     let mut summary = LinkSummary::default();
-    if placeholders.is_empty() {
+    if placeholders.is_empty() && refreshed.is_empty() && !clear {
         report_untargeted(untargeted, 0);
         return Ok(summary);
     }
 
     let tx = conn.savepoint().context("failed to start the symbol-linking savepoint")?;
+    if clear {
+        tx.execute("DELETE FROM scope_aliases", []).context("failed to clear the alias scopes")?;
+    }
     let untargeted_reexports;
     {
         // The (kind, source) groups still on the placeholder, and those it
@@ -1360,6 +1608,15 @@ fn link(conn: &mut Connection, pending: Pending, rules: &LinkRules) -> Result<Li
                 }
             }
         }
+        let mut rows = refreshed;
+        for ((language, scope), path) in std::mem::take(&mut resolver.path_scopes) {
+            if rows.contains_key(&(language.clone(), scope.clone())) {
+                continue;
+            }
+            let resolved = resolver.rebase_all(&language, &scope, &path)?;
+            rows.insert((language, scope), (path, resolved));
+        }
+        write_scope_aliases(&tx, &rows)?;
         untargeted_reexports = resolver.untargeted_reexports.len();
     }
     tx.commit().context("failed to commit the symbol-linking savepoint")?;
@@ -1424,6 +1681,11 @@ struct Hop {
     /// a requester of that language in that container or below it may follow
     /// it. `None` for every other row, which anyone may follow.
     restricted_to: Option<(String, Option<String>)>,
+    /// A named row whose key is `*` (`pub use krate as x;`): the published
+    /// name is the target scope itself, a module. [`Resolver::rebase`] steps
+    /// into it; a name walk never follows it, since no declaration is called
+    /// `*`.
+    names_module: bool,
 }
 
 /// The lookups one linking pass needs, prepared once and memoized per
@@ -1452,6 +1714,21 @@ struct Resolver<'c> {
     /// `(step, cap, requester)` -> whether a walk from `step` of at most
     /// `cap` hops finds a visible declaration ([`Resolver::provides`]).
     provides: HashMap<(Step, usize, Requester), bool>,
+    container_has_nodes: Statement<'c>,
+    /// `(language, container)` -> whether any node of that language lives in
+    /// it ([`Resolver::exists`]).
+    exists: HashMap<(String, String), bool>,
+    /// `(language, scope, requester)` -> the module [`Resolver::rebase`]
+    /// resolved the scope to.
+    rebased: HashMap<(String, String, Requester), Option<String>>,
+    /// `(language, container, qualifiedName)` -> whether that container
+    /// declares a module node of that name ([`Resolver::module_present`]).
+    declares_module: HashMap<(String, String, String), bool>,
+    module_declared: Statement<'c>,
+    /// The container scopes with a `scopePath` [`Resolver::resolve`] decided
+    /// a placeholder at this pass, with their paths: [`link`] writes their
+    /// rows, whether the scope holds a node or not.
+    path_scopes: BTreeMap<(String, String), QualifiedPath>,
 }
 
 impl<'c> Resolver<'c> {
@@ -1501,6 +1778,17 @@ impl<'c> Resolver<'c> {
             type_members: HashMap::new(),
             untargeted_reexports: HashSet::new(),
             provides: HashMap::new(),
+            container_has_nodes: prepare(
+                "SELECT 1 FROM nodes WHERE language = ?1 AND container = ?2 LIMIT 1".to_string(),
+            )?,
+            exists: HashMap::new(),
+            rebased: HashMap::new(),
+            declares_module: HashMap::new(),
+            module_declared: prepare(format!(
+                "SELECT 1 FROM nodes WHERE qualifiedName = ?1 AND +language = ?2 AND +container = ?3 \
+                 AND +kind = '{MODULE_KIND}' AND {declarations} LIMIT 1"
+            ))?,
+            path_scopes: BTreeMap::new(),
         })
     }
 
@@ -1508,7 +1796,10 @@ impl<'c> Resolver<'c> {
     /// matching its key at the shallowest level of its scope's re-export
     /// chains that has any, deduplicated - or, for a `qualifiedName` key that
     /// finds nothing, the member of its re-exported head
-    /// ([`Resolver::through_head`]).
+    /// ([`Resolver::through_head`]) - or, when that finds nothing either and
+    /// the placeholder carries a `scopePath`, the same two lookups from the
+    /// module its scope resolves to through an ancestor's re-export
+    /// ([`Resolver::rebase`]), where a head the module declares itself counts.
     ///
     /// Ambiguity is not resolved here. Several branches of a barrel can each
     /// answer, and they are all returned: the caller refuses to move an edge
@@ -1518,12 +1809,38 @@ impl<'c> Resolver<'c> {
     /// `requester` is the placeholder's own, with
     /// [`Requester::engine_answer`] set for the edge group being decided.
     fn resolve(&mut self, placeholder: &Placeholder, requester: &Requester) -> Result<Vec<Candidate>> {
+        if let (Scope::Container { language, key }, Some(scope_path)) =
+            (&placeholder.scope, &placeholder.scope_path)
+        {
+            self.path_scopes.entry((language.clone(), key.clone())).or_insert_with(|| scope_path.clone());
+        }
         let (candidates, _) = self.walk(&placeholder.scope, &placeholder.key, requester)?;
         if !candidates.is_empty() {
             return Ok(candidates);
         }
+        if let (Key::QualifiedName(_), Some(key_path)) = (&placeholder.key, &placeholder.key_path) {
+            let members = self.through_head(&placeholder.scope, key_path, requester, 1)?;
+            if !members.is_empty() {
+                return Ok(members);
+            }
+        }
+        let (Scope::Container { language, key }, Some(scope_path)) =
+            (&placeholder.scope, &placeholder.scope_path)
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(module) = self.rebase(language, key, scope_path, requester)? else {
+            return Ok(Vec::new());
+        };
+        let scope = Scope::Container { language: language.clone(), key: module };
+        let (candidates, _) = self.walk(&scope, &placeholder.key, requester)?;
+        if !candidates.is_empty() {
+            return Ok(candidates);
+        }
         match (&placeholder.key, &placeholder.key_path) {
-            (Key::QualifiedName(_), Some(key_path)) => self.through_head(placeholder, key_path, requester),
+            // The plugin built the key's module prefix from the alias path,
+            // so the exact key is not trusted to match; the head is.
+            (Key::QualifiedName(_), Some(key_path)) => self.through_head(&scope, key_path, requester, 0),
             _ => Ok(Vec::new()),
         }
     }
@@ -1574,7 +1891,7 @@ impl<'c> Resolver<'c> {
                 if depth < cap {
                     if let Key::Name(name) = key {
                         if found.iter().any(|c| self.rules.later_import_binds(&c.language)) {
-                            let hops = self.binding_hops(scope, name, requester, cap - depth - 1)?;
+                            let hops = self.binding_hops(scope, name, requester, cap - depth - 1, false)?;
                             let rebound = self.rebinds(&found, &hops)?;
                             computed[index] = Some(hops);
                             if rebound {
@@ -1603,10 +1920,10 @@ impl<'c> Resolver<'c> {
                 let hops = match computed[index].take() {
                     Some(hops) => hops,
                     // `depth < cap` here, so this never underflows.
-                    None => self.binding_hops(scope, name, requester, cap - depth - 1)?,
+                    None => self.binding_hops(scope, name, requester, cap - depth - 1, false)?,
                 };
                 for hop in hops {
-                    if visited.insert(hop.to.clone()) {
+                    if !hop.names_module && visited.insert(hop.to.clone()) {
                         next.push(hop.to);
                     }
                 }
@@ -1622,26 +1939,19 @@ impl<'c> Resolver<'c> {
 
     /// The re-export hops a walk follows from `scope` for `name`, with `cap`
     /// hops left after them: the scope's rows this requester may follow, a
-    /// named row shadowing the `*` rows where the language says so, and of
-    /// rows all of a [`LinkRules::later_import_binds`] language only the one
-    /// that binds the name ([`Resolver::later_binding`]).
+    /// named row shadowing the `*` rows where the language says so
+    /// ([`Resolver::shadowed_hops`], `module_segment` passed on), and of rows
+    /// all of a [`LinkRules::later_import_binds`] language only the one that
+    /// binds the name ([`Resolver::later_binding`]).
     fn binding_hops(
         &mut self,
         scope: &Scope,
         name: &str,
         requester: &Requester,
         cap: usize,
+        module_segment: bool,
     ) -> Result<Vec<Hop>> {
-        let mut hops = self.hops(scope, name)?;
-        // Where the language says so, a named row shadows the scope's `*`
-        // rows, even when it leads nowhere (an external crate's item) and
-        // even when this requester may not follow it: in rustc the shadowed
-        // glob item is not in the scope at all, so a missing edge beats the
-        // wrong one a glob would give. A language declaring neither rule
-        // keeps both kinds at this depth, with no winner.
-        if hops.iter().any(|hop| hop.named && hop.named_shadows_glob) {
-            hops.retain(|hop| hop.named || !hop.named_shadows_glob);
-        }
+        let hops = self.shadowed_hops(scope, name, module_segment)?;
         let mut followed = Vec::new();
         for hop in hops {
             // Checked before the walk's `visited`: a row this requester may
@@ -1659,6 +1969,25 @@ impl<'c> Resolver<'c> {
             followed = self.later_binding(followed, requester, cap)?;
         }
         Ok(followed)
+    }
+
+    /// `scope`'s rows for `name` with the glob shadowing applied: where the
+    /// language says so, a named row shadows the scope's `*` rows, even when
+    /// it leads nowhere (an external crate's item) and whoever asks: in rustc
+    /// the shadowed glob item is not in the scope at all, so a missing edge
+    /// beats the wrong one a glob would give. A language declaring neither
+    /// rule keeps both kinds, with no winner. A row naming a module
+    /// (`pub use krate as x;`) shadows only when `module_segment` (a path
+    /// segment, which names a module): a name walk looks up an item, which
+    /// Rust keeps apart from a crate alias of the same name.
+    fn shadowed_hops(&mut self, scope: &Scope, name: &str, module_segment: bool) -> Result<Vec<Hop>> {
+        let mut hops = self.hops(scope, name)?;
+        let shadows =
+            |hop: &Hop| hop.named && hop.named_shadows_glob && (module_segment || !hop.names_module);
+        if hops.iter().any(shadows) {
+            hops.retain(|hop| hop.named || !hop.named_shadows_glob);
+        }
+        Ok(hops)
     }
 
     /// Whether a step's binding `hops` rebind the name its visible
@@ -1728,27 +2057,29 @@ impl<'c> Resolver<'c> {
     }
 
     /// A `qualifiedName` key's member, reached through its head: the head's
-    /// last name walked by name from the placeholder's scope, then the member
-    /// looked up once by exact `qualifiedName` beside the head. Empty unless
-    /// exactly one visible head turns up at depth 1 or deeper - at depth 0 the
-    /// scope declares the head itself, so the member is simply not there.
-    /// The head is always walked with visibility checked; only the member
-    /// lookup is admitted for an engine's exact answer.
+    /// last name walked by name from `scope`, then the member looked up once
+    /// by exact `qualifiedName` beside the head. Empty unless exactly one
+    /// visible head turns up at depth `min_depth` or deeper. From the
+    /// placeholder's own scope that is 1: at depth 0 the scope declares the
+    /// head itself, so the member is simply not there. From a rebased scope
+    /// it is 0. The head is always walked with visibility checked; only the
+    /// member lookup is admitted for an engine's exact answer.
     fn through_head(
         &mut self,
-        placeholder: &Placeholder,
+        scope: &Scope,
         key_path: &QualifiedPath,
         requester: &Requester,
+        min_depth: usize,
     ) -> Result<Vec<Candidate>> {
         let (Some(head), Some(member)) = (head_name(key_path), key_path.last()) else {
             return Ok(Vec::new());
         };
         let head_requester = Requester { engine_answer: false, ..requester.clone() };
-        let (heads, depth) = self.walk(&placeholder.scope, &Key::Name(head.to_string()), &head_requester)?;
+        let (heads, depth) = self.walk(scope, &Key::Name(head.to_string()), &head_requester)?;
         let [head] = heads.as_slice() else {
             return Ok(Vec::new()); // none, or ambiguous: a missing edge beats a wrong one
         };
-        if depth == 0 {
+        if depth < min_depth {
             return Ok(Vec::new());
         }
 
@@ -1767,6 +2098,249 @@ impl<'c> Resolver<'c> {
             }
         }
         Ok(members)
+    }
+
+    /// Whether any node of `language` lives in `container`: true for a
+    /// container with members and for a module holding only re-exports,
+    /// which has no `containers` row (`idx_nodes_container`).
+    fn exists(&mut self, language: &str, container: &str) -> Result<bool> {
+        let cache_key = (language.to_string(), container.to_string());
+        if let Some(known) = self.exists.get(&cache_key) {
+            return Ok(*known);
+        }
+        let found = self
+            .container_has_nodes
+            .query_row(params![language, container], |_| Ok(()))
+            .optional()
+            .context("failed to look up whether a container holds a node")?
+            .is_some();
+        self.exists.insert(cache_key, found);
+        Ok(found)
+    }
+
+    /// Whether `child`, a child module key of `parent`, is a module of its
+    /// own: it holds a node, or `parent` declares a module node of that name
+    /// (`mod child;` whose file is not indexed). Either way it shadows any
+    /// re-export of the same name in `parent`, as a local `mod` shadows a
+    /// glob import.
+    fn module_present(&mut self, language: &str, parent: &str, child: &str) -> Result<bool> {
+        if self.exists(language, child)? {
+            return Ok(true);
+        }
+        let cache_key = (language.to_string(), parent.to_string(), child.to_string());
+        if let Some(known) = self.declares_module.get(&cache_key) {
+            return Ok(*known);
+        }
+        let found = self
+            .module_declared
+            .query_row(params![child, language, parent], |_| Ok(()))
+            .optional()
+            .context("failed to look up whether a container declares a module")?
+            .is_some();
+        self.declares_module.insert(cache_key, found);
+        Ok(found)
+    }
+
+    /// The container keys of `path`'s prefixes, from its first segment to the
+    /// whole path, each its parent's key, the segment's separator and its
+    /// name: the promise a `scopePath` makes.
+    fn prefix_keys(path: &QualifiedPath) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::with_capacity(path.len());
+        for segment in path.segments() {
+            let key = match keys.last() {
+                Some(parent) => format!("{parent}{}{}", segment.sep.as_deref().unwrap_or(""), segment.name),
+                None => segment.name.clone(),
+            };
+            keys.push(key);
+        }
+        keys
+    }
+
+    /// Where an alias scope starts: the index of the deepest proper prefix of
+    /// `path` that holds a node in `language`. `None` when the whole scope
+    /// holds one (it is no alias) or no prefix does (an `orphan:` scope, a
+    /// crate with no node).
+    fn alias_start(
+        &mut self,
+        language: &str,
+        scope: &str,
+        path: &QualifiedPath,
+    ) -> Result<Option<Vec<String>>> {
+        if self.exists(language, scope)? {
+            return Ok(None);
+        }
+        let keys = Self::prefix_keys(path);
+        if keys.last().map(String::as_str) != Some(scope) {
+            return Ok(None); // does not join to the scope: ingest drops such a path
+        }
+        for start in (0..keys.len().saturating_sub(1)).rev() {
+            if self.exists(language, &keys[start])? {
+                return Ok(Some(keys[..=start].to_vec()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The module a container scope that holds no node means to `requester`,
+    /// reached from the deepest prefix of `path` that holds one: each
+    /// remaining segment is a child module of the current one if that holds a
+    /// node or the current one declares it ([`Resolver::module_present`]),
+    /// otherwise the module the current one's re-export rows name
+    /// under the segment ([`Resolver::segment_modules`]). Exactly one module
+    /// per segment, or `None`. One budget of [`MAX_REEXPORT_DEPTH`] re-export
+    /// hops and one visited set for the whole path; a child step costs none.
+    fn rebase(
+        &mut self,
+        language: &str,
+        scope: &str,
+        path: &QualifiedPath,
+        requester: &Requester,
+    ) -> Result<Option<String>> {
+        let cache_key = (language.to_string(), scope.to_string(), requester.clone());
+        if let Some(known) = self.rebased.get(&cache_key) {
+            return Ok(known.clone());
+        }
+        let module = self.rebase_uncached(language, scope, path, requester)?;
+        self.rebased.insert(cache_key, module.clone());
+        Ok(module)
+    }
+
+    fn rebase_uncached(
+        &mut self,
+        language: &str,
+        scope: &str,
+        path: &QualifiedPath,
+        requester: &Requester,
+    ) -> Result<Option<String>> {
+        let Some(start) = self.alias_start(language, scope, path)? else {
+            return Ok(None);
+        };
+        let mut current = start[start.len() - 1].clone();
+        let mut budget = MAX_REEXPORT_DEPTH;
+        let mut visited: HashSet<(String, String)> = HashSet::new();
+        for segment in &path.segments()[start.len()..] {
+            let sep = segment.sep.as_deref().unwrap_or("");
+            let child = format!("{current}{sep}{}", segment.name);
+            if self.module_present(language, &current, &child)? {
+                current = child;
+                continue;
+            }
+            let modules = self.segment_modules(
+                language,
+                &current,
+                sep,
+                &segment.name,
+                Some(requester),
+                &mut budget,
+                &mut visited,
+            )?;
+            let mut modules = modules.into_iter();
+            match (modules.next(), modules.next()) {
+                (Some(module), None) => current = module,
+                _ => return Ok(None), // none, or several: a missing edge beats a wrong one
+            }
+        }
+        Ok(Some(current))
+    }
+
+    /// [`Resolver::rebase`] for no requester: every re-export row followed
+    /// whatever its visibility, every module kept. What `scope_aliases`
+    /// stores: the containers a scope can mean to some requester, so
+    /// over-inclusive, like every [`link_diff`] trigger. Empty when the scope
+    /// holds a node itself or resolves to nothing.
+    fn rebase_all(&mut self, language: &str, scope: &str, path: &QualifiedPath) -> Result<BTreeSet<String>> {
+        let Some(start) = self.alias_start(language, scope, path)? else {
+            return Ok(BTreeSet::new());
+        };
+        let mut current: BTreeSet<String> = BTreeSet::from([start[start.len() - 1].clone()]);
+        let mut visited: HashSet<(String, String)> = HashSet::new();
+        for segment in &path.segments()[start.len()..] {
+            let sep = segment.sep.as_deref().unwrap_or("");
+            let mut next = BTreeSet::new();
+            for module in &current {
+                let child = format!("{module}{sep}{}", segment.name);
+                if self.module_present(language, module, &child)? {
+                    next.insert(child);
+                    continue;
+                }
+                let mut budget = MAX_REEXPORT_DEPTH;
+                next.extend(self.segment_modules(
+                    language,
+                    module,
+                    sep,
+                    &segment.name,
+                    None,
+                    &mut budget,
+                    &mut visited,
+                )?);
+            }
+            if next.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            current = next;
+        }
+        Ok(current)
+    }
+
+    /// The modules `from`'s re-export rows name under `name`, breadth-first:
+    /// a row to `(K, n)` names module `K + sep + n` when that holds a node,
+    /// and is followed on from `(K, n)` otherwise (a chain); a named row keyed
+    /// `*` names `K` itself. A row to a file scope or under a `qualifiedName`
+    /// key is skipped. With a requester, rows are its binding hops
+    /// ([`Resolver::binding_hops`]: visibility, named rows shadowing globs)
+    /// and the shallowest level naming any module ends the walk; without one,
+    /// every row the shadowing leaves is followed, whatever its visibility,
+    /// and every module kept. Each level spends one hop
+    /// of `budget`; `visited` ends a cycle.
+    #[allow(clippy::too_many_arguments)]
+    fn segment_modules(
+        &mut self,
+        language: &str,
+        from: &str,
+        sep: &str,
+        name: &str,
+        requester: Option<&Requester>,
+        budget: &mut usize,
+        visited: &mut HashSet<(String, String)>,
+    ) -> Result<BTreeSet<String>> {
+        let mut modules = BTreeSet::new();
+        let mut frontier = vec![(from.to_string(), name.to_string())];
+        while !frontier.is_empty() && *budget > 0 {
+            *budget -= 1;
+            let mut next = Vec::new();
+            for (container, name) in frontier {
+                if !visited.insert((container.clone(), name.clone())) {
+                    continue;
+                }
+                let scope = Scope::Container { language: language.to_string(), key: container };
+                let hops = match requester {
+                    Some(requester) => self.binding_hops(&scope, &name, requester, *budget, true)?,
+                    None => self.shadowed_hops(&scope, &name, true)?,
+                };
+                for hop in hops {
+                    let (Scope::Container { key: target, .. }, Key::Name(target_name)) = hop.to else {
+                        continue;
+                    };
+                    if hop.names_module {
+                        if self.exists(language, &target)? {
+                            modules.insert(target);
+                        }
+                        continue;
+                    }
+                    let module = format!("{target}{sep}{target_name}");
+                    if self.exists(language, &module)? {
+                        modules.insert(module);
+                    } else {
+                        next.push((target, target_name));
+                    }
+                }
+            }
+            if requester.is_some() && !modules.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        Ok(modules)
     }
 
     /// The target an edge whose kind accepts `required` links to, out of
@@ -2042,8 +2616,10 @@ impl<'c> Resolver<'c> {
             let named_shadows_glob = self.rules.named_shadows_glob(&language);
             let later_import_binds = self.rules.later_import_binds(&language);
             let restricted_to = (visibility == VISIBILITY_CONTAINER).then_some((language, visible_in));
+            let names_module = !whole_module && hop_key == Key::Name(REEXPORT_ALL_NAME.to_string());
             hops.push(Hop {
                 to: (target_scope, hop_key),
+                names_module,
                 named: !whole_module,
                 named_shadows_glob,
                 later_import_binds,

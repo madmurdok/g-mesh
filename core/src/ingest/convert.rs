@@ -89,6 +89,13 @@ pub(crate) fn to_node_record(node: WireNode, warnings: &mut PathWarnings) -> Nod
             None
         }
     });
+    let scope_path = node.target.as_ref().and_then(|target| match target.check_scope_path() {
+        Ok(()) => target.scope_path.clone(),
+        Err(error) => {
+            warnings.warn(&node, "scopePath", &error);
+            None
+        }
+    });
     NodeRecord {
         id: node.id,
         kind: format!("{:?}", node.kind),
@@ -113,7 +120,7 @@ pub(crate) fn to_node_record(node: WireNode, warnings: &mut PathWarnings) -> Nod
         // on the container's `containers.parentKey` - it describes the
         // container, not this member, so it has no `nodes` column of its own.
         container_parent: node.container_parent,
-        target: node.target.as_ref().map(|target| to_placeholder_target_record(target, key_path)),
+        target: node.target.as_ref().map(|target| to_placeholder_target_record(target, key_path, scope_path)),
         doc_comment: node.doc_comment,
         language: node.language,
         native_kind: node.native_kind,
@@ -162,10 +169,12 @@ fn to_storage_visibility(visibility: &Visibility) -> (String, Option<String>) {
 /// so `storage::write::apply_diff` fills `placeholder_targets.fromFile` from
 /// `NodeRecord.file_path` directly rather than threading it through this
 /// record - see that table's own DDL comment.
-/// `key_path` is the target's own, already checked by the caller.
+/// `key_path` and `scope_path` are the target's own, already checked by the
+/// caller.
 pub(crate) fn to_placeholder_target_record(
     target: &PlaceholderTarget,
     key_path: Option<QualifiedPath>,
+    scope_path: Option<QualifiedPath>,
 ) -> PlaceholderTargetRecord {
     let (scope_kind, scope) = match &target.scope {
         TargetScope::File(path) => ("file".to_string(), path.clone()),
@@ -189,6 +198,7 @@ pub(crate) fn to_placeholder_target_record(
         } else {
             Vec::new()
         },
+        scope_path,
     }
 }
 

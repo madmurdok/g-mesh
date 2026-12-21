@@ -1,6 +1,6 @@
 [package]
 name = "g-mesh-index"
-version = "4.39.0"
+version = "4.40.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The g-mesh data layer: index model and storage, graph queries, link passes, plugin manifests, languages, index health and GC"

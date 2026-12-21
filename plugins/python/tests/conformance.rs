@@ -509,7 +509,7 @@ fn a_missing_pyright_is_reported_once_and_degrades_to_structural() {
     assert!(report.contains("no usable pyright"), "{report}");
     assert!(report.contains("npm install -g pyright"), "the remedy is named: {report}");
     assert!(
-        report.contains("structurally only for the rest of this process's life"),
+        report.contains("structurally until a language server is installed"),
         "and the consequence: {report}"
     );
 
