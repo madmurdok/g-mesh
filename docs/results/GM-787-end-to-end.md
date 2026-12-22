@@ -47,3 +47,9 @@ Edge diffs are byte-identical sorted exports (`diff -q` silent) for all four con
 ## Limits
 
 One run per arm (cold vs warm agree within 0.3 %), load 4.5-9.2, other sessions active. Baseline is the fallback path of the same build, not release-4.41.0's binary.
+
+## Owner decision (2026-12-22)
+
+"Принять, разбор разрыва — в бэклог (Recommended)": ship at 33.4 s; finding
+where the daemon pass spends the ~11 s over the replayed pyright wall is a
+separate backlog task.
