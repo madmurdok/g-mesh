@@ -540,3 +540,5 @@ branch).
   first), `plugins/sdk/src/semantic.rs` 152-375 (`LazyEngine`),
   `plugins/sdk-lsp/src/resolve.rs` 162-175 (`servers_dir`); typeshed layout
   read from `/opt/local/lib/node_modules/pyright/dist/typeshed-fallback`.
+
+Owner decision on 9.8 (2026-12-22): "До перезапуска демона (Recommended)" - the kept set is fixed until the daemon restarts; the README says so.
