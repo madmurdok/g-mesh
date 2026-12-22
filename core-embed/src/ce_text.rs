@@ -20,7 +20,7 @@
 
 use std::path::Path;
 
-use super::text::text_to_embed;
+use super::text::{structured_doc, text_to_embed};
 
 /// The body field's token budget.
 pub const BODY_BUDGET: usize = 48;
@@ -67,6 +67,12 @@ pub fn source_lines(path: &Path) -> Option<Vec<String>> {
     let bytes = std::fs::read(path).ok()?;
     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").replace('\r', "\n");
     Some(text.split('\n').map(str::to_string).collect())
+}
+
+/// Whether a node's doc comment keeps any text once trimmed by
+/// [`structured_doc`]: Python's `bool(doc and structured_doc(doc).strip())`.
+pub fn has_doc(doc_comment: Option<&str>) -> bool {
+    doc_comment.is_some_and(|doc| structured_doc(doc).chars().any(|c| !is_py_space(c)))
 }
 
 /// Python's `str.isspace`: Unicode `White_Space` plus the ASCII separators
