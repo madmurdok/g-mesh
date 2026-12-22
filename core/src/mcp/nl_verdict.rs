@@ -42,7 +42,7 @@ pub(super) fn stack_fits(
     beta: f64,
     beta_overridden: bool,
 ) -> bool {
-    embed.name() == model::STACK_EMBEDDING
+    EmbedVariant::parse(model::STACK_EMBEDDING) == Some(embed)
         && rerank.name() == model::STACK_RERANK
         && beta == model::STACK_BETA
         && !beta_overridden
