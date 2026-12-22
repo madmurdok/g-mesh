@@ -674,7 +674,15 @@ enum Outcome {
     Off,
     Absent,
     Failed,
-    Loaded { scorer: Box<dyn Scorer>, beta: f64 },
+    Loaded {
+        scorer: Box<dyn Scorer>,
+        /// The variant actually loaded: a fallback or a stand-in when one
+        /// replaced the variant asked for.
+        variant: RerankVariant,
+        beta: f64,
+        /// `beta` came from `$G_MESH_RERANK_BETA`, not the variant's pin.
+        beta_overridden: bool,
+    },
 }
 
 impl Outcome {
@@ -813,6 +821,19 @@ impl Reranker {
         }
     }
 
+    /// The loaded variant, the beta it blends at, and whether that beta is
+    /// `$G_MESH_RERANK_BETA`'s override rather than the variant's pin;
+    /// `None` unless a model is loaded. Resolves the rerank like
+    /// [`Self::scorer`].
+    pub fn fitted_stack(&self) -> Option<(RerankVariant, f64, bool)> {
+        match self.outcome() {
+            Outcome::Loaded { variant, beta, beta_overridden, .. } => {
+                Some((*variant, *beta, *beta_overridden))
+            }
+            Outcome::Off | Outcome::Absent | Outcome::Failed => None,
+        }
+    }
+
     /// Records the outcome as an [`OutcomeRecord`] at `path` once it is
     /// resolved. Set before the first `search_code` call; a later call is
     /// ignored.
@@ -875,7 +896,9 @@ impl Reranker {
                     model_dir.and_then(|dir| (self.loader)(&dir, variant)).map(|scorer| (scorer, beta))
                 });
                 let outcome = match loaded {
-                    Ok((scorer, beta)) => Outcome::Loaded { scorer, beta },
+                    Ok((scorer, beta)) => {
+                        Outcome::Loaded { scorer, variant, beta, beta_overridden: beta_override.is_some() }
+                    }
                     Err(err) => {
                         let advice = if beta_override.is_none() && !variant.fitted_for(self.embed) {
                             format!(
@@ -940,6 +963,18 @@ impl Reranker {
         texts: &[String],
         cosines: &[f64],
     ) -> Option<Vec<usize>> {
+        self.scored(scorer, query, texts, cosines).map(|scored| scored.order)
+    }
+
+    /// [`Self::order`] together with the logits it was blended from, one per
+    /// row of `texts` in the window's own (embedding) order.
+    pub fn scored(
+        &self,
+        scorer: &dyn Scorer,
+        query: &str,
+        texts: &[String],
+        cosines: &[f64],
+    ) -> Option<Scored> {
         let Outcome::Loaded { beta, .. } = self.outcome() else {
             return None;
         };
@@ -954,8 +989,7 @@ impl Reranker {
                 return None;
             }
         };
-        let order = blended_order(&logits, cosines, *beta);
-        if order.is_none() {
+        let Some(order) = blended_order(&logits, cosines, *beta) else {
             (self.log)(&format!(
                 "{prefix}the rerank produced {} logits for {} rows, or a non-finite one - this \
                  search_code call keeps the embedding order",
@@ -963,9 +997,18 @@ impl Reranker {
                 cosines.len(),
                 prefix = g_mesh_base::log::role_prefix()
             ));
-        }
-        order
+            return None;
+        };
+        Some(Scored { order, logits })
     }
+}
+
+/// One window's rerank: the reranked order, and the cross-encoder logit of
+/// each row in the window's embedding order. `logits.len() == order.len()`.
+#[derive(Debug, Clone)]
+pub struct Scored {
+    pub order: Vec<usize>,
+    pub logits: Vec<f32>,
 }
 
 #[cfg(test)]
