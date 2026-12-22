@@ -9,6 +9,10 @@
 //! window this module cannot score ([`features`] is `None`), the page keeps
 //! the per-language floor (`super::similarity::low_similarity`).
 //!
+//! The shipped verdict ([`shipped_refuses`]) also keeps the floor for a
+//! shown row in a language of [`FLOOR_LANGUAGES`], whatever the model says;
+//! [`refuses`] stays the model's own verdict for every measured language.
+//!
 //! The formula is the export script's line by line: standardise each
 //! feature by the fit's mean and SD, take the weighted sum plus the
 //! intercept, and refuse when that is below the shown row's language
@@ -102,4 +106,19 @@ pub(super) fn refuses(nl: &NlWindow) -> Option<bool> {
     let x = features(nl)?;
     let threshold = threshold(&nl.languages[nl.order[0]])?;
     Some(z(&x) < threshold)
+}
+
+/// Languages whose shown row keeps the per-language floor on the fitted
+/// stack even though the model has a threshold for them. Hand-written, not
+/// generated: the model file keeps every measured language's threshold.
+pub(super) const FLOOR_LANGUAGES: &[&str] = &["typescript"];
+
+/// The verdict production uses: [`refuses`], except `None` (keep the floor)
+/// when the shown row's language is in [`FLOOR_LANGUAGES`].
+pub(super) fn shipped_refuses(nl: &NlWindow) -> Option<bool> {
+    let shown = nl.order.first().and_then(|&i| nl.languages.get(i))?;
+    if FLOOR_LANGUAGES.contains(&shown.as_str()) {
+        return None;
+    }
+    refuses(nl)
 }

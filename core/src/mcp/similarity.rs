@@ -436,9 +436,10 @@ pub(super) fn low_similarity(
 
 /// [`low_similarity`] for a prose first page whose reranked window the
 /// learned verdict can score (`nl`, set only on the fitted stack): the
-/// model's verdict replaces the floor's. Without `nl`, or when the model
-/// cannot score it, this is [`low_similarity`] exactly. `None` on a name
-/// query and on a continuation page.
+/// model's verdict replaces the floor's. Without `nl`, when the model
+/// cannot score it, or when the shown row's language keeps the floor
+/// ([`nl_verdict::FLOOR_LANGUAGES`]), this is [`low_similarity`] exactly.
+/// `None` on a name query and on a continuation page.
 pub(super) fn prose_low_similarity(
     variant: EmbedVariant,
     shapes: &QueryShapes,
@@ -450,7 +451,7 @@ pub(super) fn prose_low_similarity(
     if cursor.is_some() || !is_prose_query(query) {
         return None;
     }
-    match nl.and_then(nl_verdict::refuses) {
+    match nl.and_then(nl_verdict::shipped_refuses) {
         Some(refuses) => refuses.then_some(LOW_SIMILARITY_EXPLANATION),
         None => low_similarity(variant, shapes, query, cursor, results),
     }

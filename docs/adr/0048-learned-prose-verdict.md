@@ -47,6 +47,14 @@ outweighs a second rule.
   cost of a smaller confident-wrong gain in those two languages and four
   constants instead of one.
 - The sentence itself is ADR 0010's; only when it is added changes.
+- **TypeScript keeps the floor.** On the v2 held-out confirmation run
+  ([results](../results/gm-735-nl-verdict-port.md)) Go, Python and Rust
+  passed and TypeScript failed the misled criterion (+24.3 pts warnings on
+  a right top row). Owner decision (2026-12-22): "Новые TS-запросы до
+  решения". A prose page whose shown row is TypeScript keeps F4 on the
+  fitted stack too (`FLOOR_LANGUAGES` in `core/src/mcp/nl_verdict.rs`)
+  until a fresh TypeScript query set decides it; the generated model keeps
+  its TypeScript threshold, so the parity test still covers it.
 
 ## Consequences
 - Any change to an input the fit read (blend weight, cross-encoder weights,
@@ -56,4 +64,5 @@ outweighs a second rule.
 - A user who sets `$G_MESH_RERANK_BETA` or another variant gets F4 for prose,
   as before this ADR.
 - A language that fails the confirmation run's misled criterion goes to the
-  owner; there is no automatic per-language fallback.
+  owner; there is no automatic per-language fallback. A language the owner
+  holds back is listed by hand in `FLOOR_LANGUAGES` (TypeScript today).
