@@ -201,6 +201,12 @@ implementation_kinds = []
 # project's venv python nor one from `PATH` - and the venv's site-packages
 # (`<root>/.venv/lib/python*/site-packages`, or the `venv`/Windows
 # spellings), found by reading directories, are its `extraPaths`.
+#
+# `python.analysis.typeshedPaths` is merged there too: a cached copy of
+# pyright's bundled typeshed holding the stdlib and only the third-party stubs
+# of what the project imports, because pyright reads every stub it is given and
+# the full set makes the first pass minutes long. Set `typeshedPaths` here and
+# that value wins: nothing is trimmed.
 [plugin.semantic.settings.python.analysis]
 typeCheckingMode = "basic"
 

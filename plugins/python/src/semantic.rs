@@ -282,16 +282,27 @@ fn prepare(config: &mut SemanticConfig, root: &Path) -> Result<()> {
         resolved.version,
         resolved.origin
     );
+    let entry = server_entry(&resolved.command, &args);
     config.command = resolved.command;
     config.args = args;
-    add_project_settings(config, root);
+    let cache = lsp::servers_dir().and_then(|servers| servers.parent().map(|home| home.join("cache")));
+    add_project_settings(config, root, &entry, cache.as_deref());
     Ok(())
 }
 
+/// The pyright language-server entry point among `command` and `args`: the
+/// script a managed install runs through `node` (the first arg ending in
+/// `.js`), else `command` itself.
+fn server_entry(command: &Path, args: &[String]) -> PathBuf {
+    args.iter().find(|arg| arg.ends_with(".js")).map(PathBuf::from).unwrap_or_else(|| command.to_path_buf())
+}
+
 /// Adds the settings that depend on the project at `root` rather than on the
-/// manifest: no interpreter, the venv's site-packages when it has a venv, and
-/// the walk's exclude list.
-fn add_project_settings(config: &mut SemanticConfig, root: &Path) {
+/// manifest: no interpreter, the venv's site-packages when it has a venv, the
+/// walk's exclude list, and a trimmed typeshed built from the bundled one of
+/// the pyright at `entry` under `cache` ([`crate::typeshed::trim`]; without
+/// it pyright runs with its whole bundled typeshed).
+fn add_project_settings(config: &mut SemanticConfig, root: &Path, entry: &Path, cache: Option<&Path>) {
     set_python_path(config, &no_interpreter());
     let packages = site_packages(root);
     if !packages.is_empty() {
@@ -312,6 +323,34 @@ fn add_project_settings(config: &mut SemanticConfig, root: &Path) {
         );
     }
     set_scope(config, &scope);
+
+    if analysis_has(config, "typeshedPaths") {
+        g_mesh_plugin_sdk::log_line!(
+            "[{LANGUAGE}] semantic tier: the manifest sets python.analysis.typeshedPaths, so the \
+             typeshed is not trimmed"
+        );
+        return;
+    }
+    match crate::typeshed::trim(entry, root, cache) {
+        Ok(trimmed) => {
+            set_typeshed_path(config, &trimmed.path);
+            let kept = if trimmed.kept.is_empty() {
+                "none".to_string()
+            } else {
+                trimmed.kept.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+            };
+            g_mesh_plugin_sdk::log_line!(
+                "[{LANGUAGE}] semantic tier: python.analysis.typeshedPaths = [{}]; stubs kept: {kept} \
+                 (import scan: {} files in {} ms)",
+                trimmed.path.display(),
+                trimmed.files,
+                trimmed.scan.as_millis()
+            );
+        }
+        Err(reason) => g_mesh_plugin_sdk::log_line!(
+            "[{LANGUAGE}] semantic tier: pyright runs with its whole bundled typeshed: {reason}"
+        ),
+    }
 }
 
 /// The server to run, the args it needs, and the version its CLI twin
@@ -461,6 +500,27 @@ fn set_scope(config: &mut SemanticConfig, scope: &WalkScope) {
         .chain(scope.exclude_dirs.iter().map(|name| format!("**/{name}")))
         .collect();
     analysis.insert("exclude".to_string(), serde_json::json!(exclude));
+}
+
+/// Sets `python.analysis.typeshedPaths` to `[path]`, merged like
+/// [`set_python_path`]; a `typeshedPaths` the manifest already set wins.
+fn set_typeshed_path(config: &mut SemanticConfig, path: &Path) {
+    let section =
+        as_object(config.settings.entry("python".to_string()).or_insert_with(|| serde_json::json!({})));
+    let analysis = as_object(section.entry("analysis").or_insert_with(|| serde_json::json!({})));
+    if analysis.contains_key("typeshedPaths") {
+        return;
+    }
+    analysis.insert("typeshedPaths".to_string(), serde_json::json!([path.to_string_lossy()]));
+}
+
+/// Whether `config` already has `python.analysis.<key>`.
+fn analysis_has(config: &SemanticConfig, key: &str) -> bool {
+    config
+        .settings
+        .get("python")
+        .and_then(|python| python.get("analysis"))
+        .is_some_and(|analysis| analysis.get(key).is_some())
 }
 
 /// `value` as an object, replacing it with an empty one when it is not one.
@@ -659,7 +719,7 @@ mod tests {
     fn the_engine_config_carries_the_walks_exclude_list() {
         let (_guard, root) = scoped_project("config");
         let mut config = shipped_config();
-        add_project_settings(&mut config, &root);
+        add_project_settings(&mut config, &root, Path::new("pyright-langserver"), None);
         let analysis = &config.settings["python"]["analysis"];
         let exclude: Vec<&str> = analysis["exclude"]
             .as_array()

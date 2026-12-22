@@ -116,6 +116,15 @@ interpreter knows is not resolved: `.pth` files that compute paths with
 started the daemon, which is as likely to be another project's environment as
 this one's.
 
+pyright gets a cached copy of its bundled typeshed (under
+`~/.g-mesh/cache/pyright-typeshed/`) with the standard library and only the
+third-party stub packages (`types-*`) of the libraries the project imports
+**when the semantic engine starts**. A library the project first imports
+later is typed from its installed source in the venv (or not at all) until
+the daemon restarts; this can lose a call edge only where a project object's
+type passes through that library. If the copy cannot be built, pyright runs
+with its whole bundled typeshed (slower, same edges) and the log says why.
+
 ### What a resolved receiver call resolves *to*
 
 `plugin.toml` says `receiver_calls = "resolved"`, and that is a statement
