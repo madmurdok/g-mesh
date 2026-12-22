@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::nl_verdict::{features, refuses, stack_fits, z, NlWindow};
+use super::nl_verdict::{features, refuses, shipped_refuses, stack_fits, z, NlWindow};
 use super::nl_verdict_model as model;
 use super::query_shapes::QueryShapes;
 use super::search_code::SearchResult;
@@ -83,18 +83,29 @@ fn window(rows: usize, logit: f64, language: &str) -> NlWindow {
     }
 }
 
+/// The measured languages whose prose pages ship the model's verdict.
+const MODEL_LANGUAGES: [&str; 3] = ["go", "python", "rust"];
+
 /// A window the model refuses: the shown row's logit is far below any the
 /// fit saw.
 fn refusing() -> NlWindow {
-    let nl = window(3, -50.0, "typescript");
-    assert_eq!(refuses(&nl), Some(true), "fixture: the model must refuse this window");
-    nl
+    refusing_in("typescript")
 }
 
 /// A window the model keeps.
 fn keeping() -> NlWindow {
-    let nl = window(3, 50.0, "typescript");
-    assert_eq!(refuses(&nl), Some(false), "fixture: the model must keep this window");
+    keeping_in("typescript")
+}
+
+fn refusing_in(language: &str) -> NlWindow {
+    let nl = window(3, -50.0, language);
+    assert_eq!(refuses(&nl), Some(true), "fixture: the model must refuse this {language} window");
+    nl
+}
+
+fn keeping_in(language: &str) -> NlWindow {
+    let nl = window(3, 50.0, language);
+    assert_eq!(refuses(&nl), Some(false), "fixture: the model must keep this {language} window");
     nl
 }
 
@@ -345,28 +356,93 @@ fn nl_verdict_unscorable_windows_have_no_verdict() {
     assert_eq!(refuses(&unknown_unshown), Some(true), "only the shown row's language counts");
 }
 
-/// On a prose first page the model's verdict replaces the floor's in both
-/// directions; without a scorable window, and on a continuation, the page
-/// gets exactly what the floor gives.
+/// On a go, python or rust prose first page the model's verdict replaces
+/// the floor's in both directions; without a scorable window, and on a
+/// continuation, the page gets exactly what the floor gives.
 #[test]
 fn nl_verdict_prose_pages_take_the_model_verdict() {
     let query = "parses the config file";
+    for language in MODEL_LANGUAGES {
+        let above = [SearchResult::for_test(0.70, language), SearchResult::for_test(0.69, language)];
+        let below = [SearchResult::for_test(0.40, language), SearchResult::for_test(0.39, language)];
+        let low = |page: &[SearchResult], cursor: Option<&str>, nl: Option<&NlWindow>| {
+            prose_low_similarity(EmbedVariant::Jina, shipped(), query, cursor, page, nl)
+        };
+        let floor = |page: &[SearchResult]| low_similarity(EmbedVariant::Jina, shipped(), query, None, page);
+        assert!(
+            floor(&below).is_some() && floor(&above).is_none(),
+            "fixture: the {language} floor's verdicts"
+        );
+
+        assert!(
+            low(&above, None, Some(&refusing_in(language))).is_some(),
+            "{language}: the model refuses above the floor"
+        );
+        assert_eq!(
+            low(&below, None, Some(&keeping_in(language))),
+            None,
+            "{language}: the model keeps below the floor"
+        );
+
+        let unscorable = window(1, -50.0, language);
+        for page in [&above[..], &below[..]] {
+            assert_eq!(low(page, None, None), floor(page), "{language}: no window");
+            assert_eq!(low(page, None, Some(&unscorable)), floor(page), "{language}: an unscorable window");
+            assert_eq!(
+                low(page, Some("c"), Some(&refusing_in(language))),
+                None,
+                "{language}: a continuation is not judged"
+            );
+        }
+    }
+}
+
+/// A typescript prose first page keeps the floor's verdict in both
+/// directions, whatever the model says.
+///
+/// *Controls:* `prose_low_similarity` calls `refuses` instead of
+/// `shipped_refuses`; `FLOOR_LANGUAGES` is empty.
+#[test]
+fn nl_verdict_typescript_prose_pages_keep_the_floor() {
+    let query = "parses the config file";
     let above = [SearchResult::for_test(0.70, "typescript"), SearchResult::for_test(0.69, "typescript")];
     let below = [SearchResult::for_test(0.40, "typescript"), SearchResult::for_test(0.39, "typescript")];
-    let low = |page: &[SearchResult], cursor: Option<&str>, nl: Option<&NlWindow>| {
-        prose_low_similarity(EmbedVariant::Jina, shipped(), query, cursor, page, nl)
+    let low = |page: &[SearchResult], nl: &NlWindow| {
+        prose_low_similarity(EmbedVariant::Jina, shipped(), query, None, page, Some(nl))
     };
     let floor = |page: &[SearchResult]| low_similarity(EmbedVariant::Jina, shipped(), query, None, page);
     assert!(floor(&below).is_some() && floor(&above).is_none(), "fixture: the floor's verdicts");
 
-    assert!(low(&above, None, Some(&refusing())).is_some(), "the model refuses above the floor");
-    assert_eq!(low(&below, None, Some(&keeping())), None, "the model keeps below the floor");
+    assert_eq!(low(&above, &refusing()), None, "the model would refuse above the floor");
+    assert_eq!(low(&below, &keeping()), floor(&below), "the model would keep below the floor");
+}
 
-    let unscorable = window(1, -50.0, "typescript");
-    for page in [&above[..], &below[..]] {
-        assert_eq!(low(page, None, None), floor(page), "no window");
-        assert_eq!(low(page, None, Some(&unscorable)), floor(page), "an unscorable window");
-        assert_eq!(low(page, Some("c"), Some(&refusing())), None, "a continuation is not judged");
+/// The shipped verdict is the model's own for a go, python or rust shown
+/// row and `None` (the floor) for a typescript shown row; only the shown
+/// row's language counts. `refuses` itself still judges typescript.
+///
+/// *Control:* `shipped_refuses` checks every row's language instead of the
+/// shown row's.
+#[test]
+fn nl_verdict_shipped_verdict_keeps_the_floor_for_a_typescript_shown_row() {
+    for language in MODEL_LANGUAGES {
+        assert_eq!(shipped_refuses(&refusing_in(language)), Some(true), "{language} refusing");
+        assert_eq!(shipped_refuses(&keeping_in(language)), Some(false), "{language} keeping");
+
+        let mut unshown_typescript = refusing_in(language);
+        unshown_typescript.languages[2] = "typescript".into();
+        assert_eq!(refuses(&unshown_typescript), Some(true), "fixture: {language} shown row refuses");
+        assert_eq!(shipped_refuses(&unshown_typescript), Some(true), "{language} shown, typescript unshown");
+
+        let mut shown_typescript = refusing_in(language);
+        shown_typescript.languages[1] = "typescript".into();
+        shown_typescript.order = vec![1, 0, 2];
+        assert!(refuses(&shown_typescript).is_some(), "fixture: the model judges a typescript shown row");
+        assert_eq!(shipped_refuses(&shown_typescript), None, "typescript shown under {language} rows");
+    }
+    for nl in [refusing(), keeping()] {
+        assert!(refuses(&nl).is_some(), "the model still judges typescript");
+        assert_eq!(shipped_refuses(&nl), None, "a typescript shown row keeps the floor");
     }
 }
 
@@ -490,11 +566,9 @@ fn pipeline(dir: &std::path::Path, reranker: Option<Reranker>) -> Arc<EmbeddingP
     })
 }
 
-/// 30 typescript rows from `top` down by 0.001.
-fn rows(top: f64) -> Vec<Row> {
-    (0..30)
-        .map(|i| Row { id: format!("n{i:02}"), language: "typescript", cosine: top - 0.001 * i as f64 })
-        .collect()
+/// 30 rows in `language` from `top` down by 0.001.
+fn rows(top: f64, language: &'static str) -> Vec<Row> {
+    (0..30).map(|i| Row { id: format!("n{i:02}"), language, cosine: top - 0.001 * i as f64 }).collect()
 }
 
 fn says_low(page: &serde_json::Value) -> bool {
@@ -505,10 +579,10 @@ fn says_no(page: &serde_json::Value) -> bool {
     page.get("noMatch").is_some_and(|v| !v.is_null())
 }
 
-/// Through the real handler: on the fitted stack a prose first page is
-/// told *low* by the model (rows above the floor) and not by the floor
-/// (rows below it); a name page and a page off the fitted stack (beta
-/// override, rerank off) keep the floor.
+/// Through the real handler: on the fitted stack a go, python or rust
+/// prose first page is told *low* by the model (rows above the floor) and
+/// not by the floor (rows below it); a name page and a page off the fitted
+/// stack (beta override, rerank off) keep the floor.
 ///
 /// *Controls:* `handle` passes `None` instead of the page's window to
 /// `prose_low_similarity`; `first_page_reranked` drops the
@@ -524,23 +598,47 @@ fn nl_verdict_handle_uses_the_model_only_on_the_fitted_stack() {
     let overridden_keeping = pipeline(dir.path(), Some(reranker(Some(20.0), 50.0)));
     let plain = pipeline(dir.path(), None);
 
-    let page = |embedding: &Arc<EmbeddingPipeline>, query: &str, top: f64| {
-        body(&call(&store_for(query, &rows(top)), embedding, query, Some(10), None))
+    for language in MODEL_LANGUAGES {
+        let page = |embedding: &Arc<EmbeddingPipeline>, query: &str, top: f64| {
+            body(&call(&store_for(query, &rows(top, language)), embedding, query, Some(10), None))
+        };
+
+        // Above the floor (go/rust 0.57, python 0.59): the floor says nothing.
+        assert!(says_low(&page(&fitted_refusing, prose, 0.70)), "{language}: the model refuses");
+        assert!(
+            !says_low(&page(&overridden_refusing, prose, 0.70)),
+            "{language}: an override keeps the floor"
+        );
+        assert!(!says_low(&page(&plain, prose, 0.70)), "{language}: the floor");
+        // Below the floor: the floor says low.
+        assert!(!says_low(&page(&fitted_keeping, prose, 0.45)), "{language}: the model keeps");
+        assert!(says_low(&page(&overridden_keeping, prose, 0.45)), "{language}: an override keeps the floor");
+        assert!(says_low(&page(&plain, prose, 0.45)), "{language}: the floor");
+
+        for embedding in [&fitted_refusing, &fitted_keeping, &plain] {
+            let above = page(embedding, name, 0.70);
+            assert!(!says_low(&above) && !says_no(&above), "{language}: a name above the floor: {above}");
+            let below = page(embedding, name, 0.45);
+            assert!(!says_low(&below) && says_no(&below), "{language}: a name below the floor: {below}");
+        }
+    }
+}
+
+/// Through the real handler on the fitted stack, a typescript prose first
+/// page keeps the floor (0.53) in both directions.
+///
+/// *Control:* `prose_low_similarity` calls `refuses` instead of
+/// `shipped_refuses`.
+#[test]
+fn nl_verdict_handle_keeps_the_floor_for_typescript_prose() {
+    let dir = tempfile::tempdir().unwrap();
+    let prose = "parses the config file";
+    let fitted_refusing = pipeline(dir.path(), Some(reranker(None, -50.0)));
+    let fitted_keeping = pipeline(dir.path(), Some(reranker(None, 50.0)));
+    let page = |embedding: &Arc<EmbeddingPipeline>, top: f64| {
+        body(&call(&store_for(prose, &rows(top, "typescript")), embedding, prose, Some(10), None))
     };
 
-    // Above the floor (typescript 0.53): the floor says nothing.
-    assert!(says_low(&page(&fitted_refusing, prose, 0.70)), "the model refuses");
-    assert!(!says_low(&page(&overridden_refusing, prose, 0.70)), "an override keeps the floor");
-    assert!(!says_low(&page(&plain, prose, 0.70)), "the floor");
-    // Below the floor: the floor says low.
-    assert!(!says_low(&page(&fitted_keeping, prose, 0.45)), "the model keeps");
-    assert!(says_low(&page(&overridden_keeping, prose, 0.45)), "an override keeps the floor");
-    assert!(says_low(&page(&plain, prose, 0.45)), "the floor");
-
-    for embedding in [&fitted_refusing, &fitted_keeping, &plain] {
-        let above = page(embedding, name, 0.70);
-        assert!(!says_low(&above) && !says_no(&above), "a name above the floor: {above}");
-        let below = page(embedding, name, 0.45);
-        assert!(!says_low(&below) && says_no(&below), "a name below the floor: {below}");
-    }
+    assert!(!says_low(&page(&fitted_refusing, 0.70)), "the model would refuse above the floor");
+    assert!(says_low(&page(&fitted_keeping, 0.45)), "the model would keep below the floor");
 }
