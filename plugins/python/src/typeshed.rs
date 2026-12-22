@@ -36,6 +36,14 @@ const UNUSED_COPY_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// A staging directory this old belongs to a writer that died.
 const STALE_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
 
+/// How long the import scan may run before [`trim`] gives up and pyright
+/// gets its whole bundled typeshed. The scan runs inside the factory, in the
+/// plugin's message loop, so every queued `fileChanged` waits for it, and
+/// core times a `fileChanged` out after 30 s. Ten seconds leaves the other
+/// twenty for the copy, the spawn and the queue, and covers about 40 MB of
+/// Python at the measured ~4.4 MB/s (SQLAlchemy, 19 MB: 4.3 s).
+pub(crate) const SCAN_BUDGET: Duration = Duration::from_secs(10);
+
 /// What [`trim`] made, for the caller's log line.
 #[derive(Debug)]
 pub(crate) struct Trimmed {
@@ -65,7 +73,9 @@ pub(crate) fn trim(entry: &Path, root: &Path, cache: Option<&Path>) -> Result<Tr
     fs::create_dir_all(&dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
 
     let started = Instant::now();
-    let (imports, files) = project_imports(root);
+    let (imports, files) = project_imports(root, started + SCAN_BUDGET).map_err(|files| {
+        format!("the import scan passed its {} s budget after {files} files", SCAN_BUDGET.as_secs())
+    })?;
     let scan = started.elapsed();
 
     let index =
@@ -97,15 +107,33 @@ fn bundled_typeshed(entry: &Path) -> Option<PathBuf> {
         .then_some(typeshed)
 }
 
-/// `command` itself when it names a directory, else the first file of that
-/// name in a `PATH` directory.
+/// `command` itself when it names a directory, else the first executable
+/// file of that name in a `PATH` directory, the one a spawn of the bare
+/// name runs.
 fn on_path(command: &Path) -> Option<PathBuf> {
     if command.components().count() != 1 {
         return Some(command.to_path_buf());
     }
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(command))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable(candidate))
+}
+
+/// Whether `path` is a file the OS would run: on Unix, one with an execute
+/// bit set.
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 /// Every absolute module name the project's `.py`/`.pyi` files import, and
@@ -113,19 +141,26 @@ fn on_path(command: &Path) -> Option<PathBuf> {
 /// ([`walk_project`] with [`EXCLUDE_DIRS`](crate::project::EXCLUDE_DIRS)),
 /// so `.gitignore`d and venv directories are never read. An unreadable file
 /// is skipped.
-pub(crate) fn project_imports(root: &Path) -> (BTreeSet<String>, usize) {
+///
+/// `Err(files read)` when `deadline` passes before the last file: a partial
+/// set must never trim, since it would drop the stubs of imports not yet
+/// seen.
+pub(crate) fn project_imports(root: &Path, deadline: Instant) -> Result<(BTreeSet<String>, usize), usize> {
     let extensions = vec![".py".to_string(), ".pyi".to_string()];
     let exclude: Vec<String> = crate::project::EXCLUDE_DIRS.iter().map(|dir| (*dir).to_string()).collect();
     let mut imports = BTreeSet::new();
     let mut files = 0;
     for path in walk_project(root, &extensions, &exclude) {
+        if Instant::now() >= deadline {
+            return Err(files);
+        }
         let Ok(bytes) = fs::read(path.to_absolute(root)) else {
             continue;
         };
         files += 1;
         imports.extend(imports_in(&String::from_utf8_lossy(&bytes)));
     }
-    (imports, files)
+    Ok((imports, files))
 }
 
 /// The dotted module names of every absolute `import a.b` and
@@ -316,6 +351,10 @@ fn kept(index: &StubIndex, imports: &BTreeSet<String>) -> BTreeSet<String> {
 /// it exists and its `KEPT` lists exactly `kept` (its mtime is touched);
 /// otherwise written to a staging directory and renamed into place. A copy
 /// another process renamed into place first is used if its `KEPT` matches.
+///
+/// An existing target is never deleted or replaced: another daemon's pyright
+/// may be reading it. A target whose `KEPT` does not match (a hash collision
+/// or a damaged copy) is an `Err`, and [`sweep`] removes it once unused.
 fn trimmed_copy(typeshed: &Path, kept: &BTreeSet<String>, dir: &Path) -> io::Result<PathBuf> {
     let commit = fs::read_to_string(typeshed.join("commit.txt"))?;
     let commit: String = commit.trim().chars().take(12).collect();
@@ -327,7 +366,13 @@ fn trimmed_copy(typeshed: &Path, kept: &BTreeSet<String>, dir: &Path) -> io::Res
         return Ok(target);
     }
     if target.exists() {
-        fs::remove_dir_all(&target)?;
+        if kept_matches(&target, &listing) {
+            return Ok(target);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} exists and its {KEPT_FILE} lists other distributions", target.display()),
+        ));
     }
 
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();

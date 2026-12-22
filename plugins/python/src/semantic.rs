@@ -285,9 +285,21 @@ fn prepare(config: &mut SemanticConfig, root: &Path) -> Result<()> {
     let entry = server_entry(&resolved.command, &args);
     config.command = resolved.command;
     config.args = args;
-    let cache = lsp::servers_dir().and_then(|servers| servers.parent().map(|home| home.join("cache")));
-    add_project_settings(config, root, &entry, cache.as_deref());
+    add_project_settings(config, root, &entry, cache_dir().as_deref());
     Ok(())
+}
+
+/// Names the cache root the trimmed typeshed copies live under, in place of
+/// `~/.g-mesh/cache`; tests point it at their scratch directory.
+pub const CACHE_DIR_ENV: &str = "G_MESH_PYTHON_CACHE_DIR";
+
+/// [`CACHE_DIR_ENV`] when set and non-empty, else the `cache` directory
+/// beside the managed language servers (`~/.g-mesh/cache`).
+fn cache_dir() -> Option<PathBuf> {
+    std::env::var_os(CACHE_DIR_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| lsp::servers_dir().and_then(|servers| servers.parent().map(|home| home.join("cache"))))
 }
 
 /// The pyright language-server entry point among `command` and `args`: the

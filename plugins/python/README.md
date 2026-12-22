@@ -122,8 +122,11 @@ third-party stub packages (`types-*`) of the libraries the project imports
 **when the semantic engine starts**. A library the project first imports
 later is typed from its installed source in the venv (or not at all) until
 the daemon restarts; this can lose a call edge only where a project object's
-type passes through that library. If the copy cannot be built, pyright runs
-with its whole bundled typeshed (slower, same edges) and the log says why.
+type passes through that library. If the copy cannot be built, or reading the
+project's imports takes more than 10 seconds (about 40 MB of Python),
+pyright runs with its whole bundled typeshed (slower, same edges) and the log
+says why. `G_MESH_PYTHON_CACHE_DIR` moves the cache root away from
+`~/.g-mesh/cache`.
 
 ### What a resolved receiver call resolves *to*
 
