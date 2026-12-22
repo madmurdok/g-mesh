@@ -405,7 +405,10 @@ fn row(i: usize, language: &'static str, cosine: f64) -> Row {
 /// T2. The verdict is the same with the rerank on and off, in both
 /// directions a reranked page could flip it, for a name query (`noMatch`)
 /// and a prose one (`lowSimilarity`). The stub pulls embedding row 25 to the
-/// top of page 1 and pushes row 0 past it.
+/// top of page 1 and pushes row 0 past it. The reranker runs off the fitted
+/// stack (an equal beta override), so the prose page keeps the floor verdict;
+/// the learned prose verdict on the fitted stack is pinned in
+/// `nl_verdict_tests`.
 ///
 /// - Only row 0 clears its floor (typescript 0.56 >= 0.53; every other row
 ///   is python under 0.59): the embedding page is not judged below the
@@ -437,7 +440,13 @@ fn the_verdict_is_the_same_with_the_rerank_on_and_off() {
     let dir = tempfile::tempdir().unwrap();
     let lines = Lines::default();
     let off = Arc::new(fake(dir.path()));
-    let on = Arc::new(fake(dir.path()).with_reranker(stub_reranker(true, pull_25_push_0, &lines)));
+    let logit: Arc<dyn Fn(usize) -> f32 + Send + Sync> = Arc::new(pull_25_push_0);
+    let off_the_fitted_stack = Reranker::with_parts(
+        || RerankSettings { beta_override: Some(20.0), ..RerankSettings::l6(true, Ok("/stub".into())) },
+        move |_| Ok(Box::new(Stub(Arc::clone(&logit))) as Box<dyn Scorer>),
+        lines.sink(),
+    );
+    let on = Arc::new(fake(dir.path()).with_reranker(off_the_fitted_stack));
     for (rows, judged_below) in [(&only_row_0_clears, false), (&only_row_25_clears, true)] {
         for query in ["parseConfig", "parses the config file"] {
             let store = store_for(query, rows);
