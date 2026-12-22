@@ -261,3 +261,282 @@ only `docs/`).
   ask" for that case is replaced. Losing an edge still stops and asks.
 - Patched pyright: not chosen (rejected).
 - The follow-up implementation task goes into release 4.41.0: "В этот батч 4.41.0".
+
+## 9. T2 edit map (GM-787)
+
+Owner's variant T2: pyright gets a copy of its bundled typeshed with
+`stdlib/` and only the `stubs/<Dist>` distributions whose modules the project
+imports. This section replaces section 4's T1 rows for `kept_stub_dists`;
+the rest of section 4 (`bundled_typeshed`, `trimmed_typeshed`,
+`set_typeshed_path`, the fallback) carries over with the changes below. Line
+numbers are 1-based on `release-4.41.0`.
+
+### 9.1 Where the project's imports come from
+
+The factory does not know them. `engine(root)` (`semantic.rs` 260-271) gets
+only the root; the SDK calls it from `LazyEngine::start`
+(`plugins/sdk/src/semantic.rs` 313-336) on `prepareSemanticPass` or the
+first `semanticPass`, and pyright's settings are fixed there
+(`LspBridge::new` takes the finished `SemanticConfig`).
+
+Candidates:
+
+- **(b) the extractor's facts: no.** `Import::External` carries no module
+  name on purpose (`extractor/model.rs` 100-108). The `IMPORTS` edges in
+  each file's graph do carry the specifier (`import_edges`,
+  `extractor/decls.rs` 671-718), but the SDK fills `SdkIndex` only inside
+  the `semanticPass` handler (`run.rs` 485-497, `hydrate`), after
+  `prepareSemanticPass` has already run the factory, so the facts are not
+  there when the settings are built. Reordering that would change the SDK
+  for every language.
+- **(a) a scan at factory time: chosen.** Walk the project with the
+  indexer's own rules (`walk_project(root, [py, pyi], EXCLUDE_DIRS)`, the
+  call `ProjectContext::load` makes, `project/mod.rs` 440-453: `.gitignore`
+  and the excluded names honoured, `.venv` never read), parse each file with
+  the plugin's tree-sitter grammar, and collect the dotted name of every
+  absolute `import a.b` / `from a.b import x` statement anywhere in the file
+  (module level, functions, `try`, `if TYPE_CHECKING`). Relative imports
+  are skipped (always the project's own). Tree-sitter, not a regex: it is
+  error-tolerant, handles parenthesised and multi-line imports, and is
+  already the crate's parser. Cost: one walk plus one parse per file, a few
+  hundred ms on brushwork and around a second on a 1,000-file repository
+  (estimate; S2 measures it on brushwork and httpie and S6 reports it).
+  It runs once per plugin process, inside the pass it speeds up.
+- No shadow check against the project's own modules. A project module
+  named like a stub distribution (a vendored `six.py`) only makes the kept
+  set one distribution larger: pyright resolves local code before typeshed's
+  third-party stubs, so the extra stub is never used, and keeping it costs
+  only time. Filtering with `has_container` could only ever drop a stub, so
+  it buys nothing and adds a way to be wrong.
+
+### 9.2 From an import name to `stubs/<Dist>`
+
+An index built from the bundled typeshed once per factory call (201
+directory listings plus 201 small `METADATA.toml` reads, milliseconds; no
+need to persist it):
+
+- **Keys of a distribution**: every entry of `stubs/<Dist>/` except
+  `METADATA.toml` and `@`-prefixed ones: a directory `x` or a file
+  `x.pyi` gives key `x`. A directory without `__init__.pyi` is a namespace
+  package and gives one key per child instead (`stubs/protobuf/google/`
+  gives `google.protobuf` and `google._upb`; `stubs/google-cloud-ndb/google/`
+  gives `google.cloud`). On pyright 1.1.414, `google` is the only top-level
+  name two distributions share; namespace keys keep `import google.protobuf`
+  from pulling in `google-cloud-ndb`.
+- **Match**: a distribution is kept when one of its keys equals the first
+  `n` segments of an imported dotted name, `n` being the key's segment
+  count. `import google` alone (no second segment) keeps every distribution
+  with a `google.*` key.
+- **Closure**: `METADATA.toml`'s `dependencies` list names other stub
+  distributions as `types-<Dist>[version spec]` (34 of 201 have one, e.g.
+  `Pygments` needs `types-docutils`, five need `types-protobuf`). Kept
+  distributions pull those in, transitively; the name is matched to a
+  `stubs/` directory after PEP 503 normalisation (lowercase, runs of `-_.`
+  as `-`). Non-`types-` dependencies (`urllib3>=2`) are packages, not stubs,
+  and are ignored. Without the closure a kept stub that imports another
+  stub's module would see it as unresolved.
+- Over-keeping is always safe (only slower); a key collision with a stdlib
+  module (`setuptools` ships `distutils`) keeps that distribution, which is
+  accepted.
+
+### 9.3 A new import after the first pass
+
+The kept set is decided once, when the engine is built, and pyright runs
+with it for the plugin process's life (the factory is `FnOnce`;
+`workspaceChanged` reaches the engine but never rebuilds it). A file that
+later imports a stubbed library outside the set gets that library's types
+from its installed source in the `.venv` (`useLibraryCodeForTypes`) or, if
+it is not installed, none, until the daemon restarts.
+
+What a loss looks like: a *project* edge is lost only when the receiver's
+type flows through that library (section 2.4): e.g. a new
+`import yaml` and `cfg = yaml.safe_load(f)` loses nothing project-side, but a
+project object stored in and read back from a library container typed by
+the stub, then `obj.method()`, would get no edge in that file until restart.
+A receiver typed by the project's own annotations is unaffected.
+
+Simplest safe rule (recommended, owner question 9.8): **fixed per process,
+documented**; no detection, no restart. The alternative that grows the set
+without a daemon restart is in 9.8.
+
+### 9.4 Cache key, location, staging, cleanup
+
+- **Location**: `<servers_dir parent>/cache/pyright-typeshed/`, i.e.
+  `~/.g-mesh/cache/pyright-typeshed/` (from `lsp::servers_dir()`,
+  `sdk-lsp/src/resolve.rs` 162-175). `servers_dir()` is `None` (no home):
+  run untrimmed, logged. Never under the project root.
+- **Key**: `<commit>-<fnv64 of the kept list>` with `<commit>` the first 12
+  characters of `typeshed-fallback/commit.txt` and the kept list sorted and
+  joined with `\n`. FNV-1a 64 written out (about 10 lines) rather than
+  `DefaultHasher`, whose output Rust does not promise to keep across
+  versions; no new crate. The copy holds a `KEPT` file with the list; reuse
+  requires `KEPT` to match exactly (a hash collision then rebuilds instead
+  of serving the wrong set).
+- **Contents**: `stdlib/` (whole), `commit.txt`, `KEPT`, and each kept
+  `stubs/<Dist>/` copied whole (files, not links; section 4's reason).
+- **Staging**: copy into `pyright-typeshed/.staging-<pid>-<nanos>/`, then
+  `rename` onto the key. If the rename fails because the key now exists
+  (another daemon won the race), delete the staging dir and use the existing
+  copy after the `KEPT` check.
+- **Cleanup**, after the copy is ready: touch `<copy>/KEPT` on every reuse;
+  delete sibling copies whose `KEPT` mtime is older than 30 days and
+  `.staging-*` dirs older than 1 hour. Never delete by "different commit":
+  another daemon may run a different pyright against its own copy right now.
+  A copy is about 5 MB; a cleanup failure is logged and ignored.
+
+### 9.5 Fallback
+
+Untrimmed (no `typeshedPaths` set, pyright uses its bundled tree; slow,
+same edges as today), with one log line naming the reason, when: the
+bundled typeshed is not found next to the resolved command
+(`bundled_typeshed` returns `None`), `commit.txt` or `stdlib/VERSIONS` is
+missing, the cache dir cannot be created, or any copy/rename fails. The
+manifest setting `typeshedPaths` itself wins (like `set_scope`): nothing
+is computed or copied. A walk or parse problem on one project file skips
+that file; it never falls back.
+
+An empty import list is not a failure: the copy holds `stdlib/` only (T0).
+
+### 9.6 Edit map
+
+| where | change |
+|---|---|
+| `semantic.rs` `prepare` (275-289) | pass `&resolved.command` to `add_project_settings`. |
+| `semantic.rs` `add_project_settings` (294-315) | new param `command: &Path`; after `set_scope`, call `crate::typeshed::trim(command, root, cache)` and, on `Some(path)`, `set_typeshed_path(config, &path)`; log one line: kept distributions (or `none`) and the import scan's file count and time, or the fallback reason. Skip all of it if the manifest already sets `typeshedPaths`. |
+| new `semantic.rs` `fn set_typeshed_path(config: &mut SemanticConfig, path: &Path)` next to `set_scope` (446-464) | merge `python.analysis.typeshedPaths = [path]`; leave a manifest value alone. |
+| new file `plugins/python/src/typeshed.rs` (`pub(crate) mod typeshed;` in `lib.rs`) | the functions below; module doc links section 9 of this design doc. |
+| `typeshed.rs` `pub(crate) fn trim(command: &Path, root: &Path, cache: Option<&Path>) -> Result<PathBuf, String>` | orchestration: `bundled_typeshed` -> `project_imports` -> `StubIndex::read` -> `kept` -> `trimmed_copy` -> `sweep`; `Err` is the log reason for the untrimmed fallback. |
+| `typeshed.rs` `fn bundled_typeshed(command: &Path) -> Option<PathBuf>` | as section 4. |
+| `typeshed.rs` `pub(crate) fn project_imports(root: &Path) -> BTreeSet<String>` | `walk_project(root, &["py","pyi"], &EXCLUDE_DIRS)`, read each file (skip unreadable), `imports_in(source)`. |
+| `typeshed.rs` `fn imports_in(source: &str) -> Vec<String>` | parse with the thread-local tree-sitter parser (`extractor/mod.rs` 173-179, make it reachable as `pub(crate)` or add a `pub(crate) fn parse(source) -> Option<Tree>` there); walk all `import_statement` / `import_from_statement` nodes; `dotted_name` / `aliased_import`'s `name` for the first, `module_name` unless it is `relative_import` for the second; dotted text via `syntax::dotted_segments` (`syntax.rs` 61). `future_import_statement` ignored. |
+| `typeshed.rs` `struct StubIndex { keys: Vec<(Vec<String>, String)>, deps: BTreeMap<String, Vec<String>> }`, `fn read(typeshed: &Path) -> io::Result<StubIndex>` | 9.2's keys (namespace dirs expanded) and normalised `types-*` dependencies from each `METADATA.toml` (read with the crate's `toml`). |
+| `typeshed.rs` `fn kept(index: &StubIndex, imports: &BTreeSet<String>) -> BTreeSet<String>` | segment-prefix match, then dependency closure. |
+| `typeshed.rs` `fn trimmed_copy(typeshed: &Path, kept: &BTreeSet<String>, cache: &Path) -> io::Result<PathBuf>` | 9.4: key, reuse with `KEPT` check, staging + rename, race handling. |
+| `typeshed.rs` `fn sweep(cache: &Path, keep: &Path, now: SystemTime)` | 9.4 cleanup; errors logged. |
+| `plugins/python/plugin.toml` (185-205, the settings comment) | `typeshedPaths` is merged at factory time: a copy of pyright's typeshed with the stdlib and the stubs of what the project imports; a manifest value wins. |
+| `plugins/python/README.md` | third-party stub types come only for libraries the project imports when the semantic engine starts; a library first imported later gets them after a daemon restart (or per 9.8's answer). |
+| `scripts/test-select.sh` rules | check that `plugins/python/src/typeshed.rs` already maps to the Python sections (a path with no rule selects `full`). |
+
+Not touched: core, `plugins/sdk*`, the managed install and its pin.
+
+### 9.7 S2 (measure gate) emulation, before code exists
+
+S2 computes the kept list by script with the same rules, so the gate
+measures T2 and not an approximation:
+
+1. Walk: `git ls-files -co --exclude-standard '*.py' '*.pyi'` in the project
+   copy, minus any path with a component in `EXCLUDE_DIRS` (`.venv venv
+   __pycache__ .tox .mypy_cache site-packages node_modules`). Report the file
+   count.
+2. Imports: `ast.parse` each file (on `SyntaxError`, fall back to a regex
+   for `^\s*(from|import)\s` lines and say how many files needed it); every
+   `ast.Import` name and every `ast.ImportFrom` with `level == 0` and a
+   `module`, anywhere in the tree.
+3. Index and match per 9.2 against
+   `/opt/local/lib/node_modules/pyright/dist/typeshed-fallback` (commit
+   `289e5d35...`, the same pyright 1.1.414 as the managed pin), including
+   namespace expansion and the `types-*` closure.
+4. Build the copy (stdlib, `commit.txt`, kept dists) under
+   `.data/g-mesh/GM-787/typeshed-<project>/` and run S1's driver
+   (`.data/g-mesh/GM-779/tools/run_779.sh`, load gate on) with
+   `--analysis-json '{"typeshedPaths": ["<copy>"]}'` next to the untrimmed
+   control, on: brushwork without `.venv`, brushwork with its `.venv`,
+   httpie with its `.venv` and without.
+5. Output: the kept list per project (expected on httpie to include at least
+   `requests` and `Pygments`, and `docutils` through the closure; if not, the
+   emulation is wrong, stop), the scan's wall time, pass wall/CPU/peak RSS,
+   and the project-edge diff against the control. Gate (section 8): any
+   lost project edge stops and asks; over 30 s with a `.venv` is recorded,
+   not a stop.
+
+### 9.8 Owner question
+
+**When a project starts using a new library after g-mesh has started.**
+g-mesh hands pyright the type descriptions only for the libraries the
+project imports at the moment the Python type checker starts (once per
+daemon run). If someone then adds `import yaml` to a file, pyright keeps
+working but reads `yaml`'s own source code instead of its description
+(or nothing, if the library is not installed), until the daemon restarts.
+In practice this can lose a link only in the rare case from 9.3: a project
+object that passes through the library and comes back out before a method
+is called on it. Links typed by the project's own code are never affected.
+
+- *Fixed until the daemon restarts* (Recommended): the simplest code; the
+  README says it. Risk: in the rare case above, a missing link in the
+  edited files until the next restart.
+- *Re-check when the project's config changes*: when g-mesh already
+  re-reads the project (a `pyproject.toml` save, where a new dependency
+  usually appears), re-scan the imports and, if the list grew, restart
+  pyright with a bigger copy; the full re-check g-mesh does then anyway
+  absorbs the restart (about 15 s on brushwork). Risk: more code (a wrapper
+  around the type checker), and an import added without touching
+  `pyproject.toml` is still missed.
+- *Also keep descriptions of every library installed in `.venv`* (T1 and
+  T2 together): a later import of an installed library is covered from the
+  start. Risk: slower start on projects with large `.venv`s (on brushwork:
+  5 libraries more at most, already measured as cheap).
+
+### 9.9 Behaviours the tests slice pins
+
+Unit tests over a fake typeshed tree (`tempfile`):
+
+1. `imports_in`: `import a.b as c`, `from a.b import x`, parenthesised
+   multi-line `from`, imports inside a function / `try` / `if
+   TYPE_CHECKING`, a file with a syntax error elsewhere still yields its
+   imports; `from . import x` and `from .m import y` yield nothing.
+2. `project_imports` skips `.venv/` and a `.gitignore`d directory (a
+   `.venv/lib/.../site-packages/foo.py` importing `requests` adds nothing).
+3. `StubIndex` + `kept`: a dir key, a `.pyi` key, a namespace package
+   (`import google.protobuf` keeps `protobuf`, not `google-cloud-ndb`); a
+   bare `import google` keeps both; a `types-X` dependency is kept
+   transitively; a non-`types-` dependency is ignored; nothing imported
+   keeps nothing.
+4. `trimmed_copy`: holds `stdlib/`, `commit.txt`, exactly the kept
+   `stubs/` dirs; a second call reuses (no rewrite, `KEPT` mtime touched);
+   a different kept list makes a different dir; a pre-existing dir with a
+   mismatched `KEPT` is rebuilt; an existing target at rename time is
+   reused and the staging dir removed.
+5. `sweep`: removes a copy with an old `KEPT` and an old `.staging-*`,
+   keeps the current one and a fresh one.
+6. `set_typeshed_path` merges into `python.analysis` with other keys kept;
+   a manifest `typeshedPaths` wins.
+7. Fallback: a command with no bundled typeshed next to it, and an
+   unwritable cache dir, give `Err` and no `typeshedPaths` in the config.
+
+One real-pyright test (pattern of `real_pyright_skips_a_pruned_tree_and_still_resolves_imports_into_one`,
+682-714): a project importing a stubbed library whose stub types a
+receiver resolves it through the trimmed copy, and the same project with
+that import's stub dropped still completes the pass.
+
+Controls (pick 6-8): disable `set_typeshed_path` (6 and the real test
+fail); drop namespace expansion (3); drop the closure (3); skip
+`relative_import` check (1); stop excluding `EXCLUDE_DIRS` in the walk (2);
+skip the `KEPT` comparison (4).
+
+### 9.10 g-mesh answers (this section)
+
+Server indexes the main checkout on `release-4.41.0` (same code as this
+branch).
+
+- `get_file_outline(plugins/python/src/semantic.rs)` -> `engine` 260-271,
+  `prepare` 275-289, `add_project_settings` 294-315, `set_scope` 446-464,
+  tests 475-973 (0-based +1).
+- `find_callers(semantic::factory, python)` -> only `main`
+  (`plugins/python/src/main.rs`): the factory gets the root and nothing else.
+- `find_references(extractor::model::Import::External, python)` ->
+  `Declarer::import_statement`, `Declarer::imported_name`,
+  `Bodies::binding_is_importlib`: produced and read inside the extractor
+  only; it carries no module name.
+- `find_definition(import_edges)` -> `extractor/decls.rs` 671-718: the
+  `IMPORTS` edges keep the specifier, but they reach the engine only via
+  `SdkIndex` at pass time.
+- `find_definition(walk_scope)` + `get_file_outline(plugins/sdk/src/walk.rs)`
+  -> `walk_project` 56-58 and `walk_scope` share one walker and its
+  `.gitignore` rules.
+- `find_definition(ProjectContext::load)` (python) ->
+  `project/mod.rs` 440-453: the walk call the scan repeats.
+- grep (single known files): `plugins/sdk/src/run.rs` 485-531 (hydration
+  in the `semanticPass` handler, `PrepareSemanticPass` starts the engine
+  first), `plugins/sdk/src/semantic.rs` 152-375 (`LazyEngine`),
+  `plugins/sdk-lsp/src/resolve.rs` 162-175 (`servers_dir`); typeshed layout
+  read from `/opt/local/lib/node_modules/pyright/dist/typeshed-fallback`.
