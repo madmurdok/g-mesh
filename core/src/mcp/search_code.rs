@@ -19,7 +19,7 @@ use rmcp::ErrorData;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::embedding::ce_text::{ce_text, source_lines, CeNode};
+use crate::embedding::ce_text::{ce_text, has_doc, source_lines, CeNode};
 use crate::embedding::rerank::{self, RerankOutcome, Scorer};
 use crate::embedding::EmbeddingPipeline;
 use crate::graph::pagination;
@@ -28,6 +28,7 @@ use crate::indexing_status::Phase;
 use crate::storage::vectors;
 
 use super::context::QueryCtx;
+use super::nl_verdict::{self, NlWindow};
 use super::query::{ToolAnswer, WirePage};
 use super::session_hints::{self, HintKey, SessionHints};
 use super::similarity;
@@ -374,7 +375,7 @@ pub(super) fn handle(
         }
     }
     .map_err(|e| internal_error("failed to search code", e))?;
-    let Ranked { page, judged } = ranked;
+    let Ranked { page, judged, nl } = ranked;
     let judged = judged.as_deref().unwrap_or(&page.results);
 
     let no_match = match coverage {
@@ -382,7 +383,14 @@ pub(super) fn handle(
         Some(_) => similarity::partial_verdict(embedding.variant(), shapes, &params.query, cursor, judged),
     };
     let low_similarity = match coverage {
-        None => similarity::low_similarity(embedding.variant(), shapes, &params.query, cursor, judged),
+        None => similarity::prose_low_similarity(
+            embedding.variant(),
+            shapes,
+            &params.query,
+            cursor,
+            judged,
+            nl.as_ref(),
+        ),
         Some(_) => None,
     };
     let next_cursor = match coverage {
@@ -412,15 +420,17 @@ pub(super) fn handle(
 /// A page ready to answer with, and the rows its verdict is judged on when
 /// those are not the page's own: a reranked first page is judged on the
 /// embedding order's page, the rows and the page size the verdict has
-/// always seen.
+/// always seen. `nl` is the reranked window the learned prose verdict
+/// reads, set only when the loaded stack is the one it was fitted on.
 struct Ranked {
     page: pagination::Page<SearchResult>,
     judged: Option<Vec<SearchResult>>,
+    nl: Option<NlWindow>,
 }
 
 impl Ranked {
     fn plain(page: pagination::Page<SearchResult>) -> Self {
-        Self { page, judged: None }
+        Self { page, judged: None, nl: None }
     }
 }
 
@@ -500,12 +510,25 @@ fn first_page_reranked(
     if reranked < 2 || rerank::confident(query, &window.results[0].qualified_name) {
         return search(conn, query_vector, version, page_size, None).map(Ranked::plain);
     }
-    let texts =
+    let (texts, has_doc) =
         window_texts(conn, &window.results[..reranked], project_root, &|text| scorer.count_tokens(text))?;
     let cosines: Vec<f64> = window.results[..reranked].iter().map(|row| row.score).collect();
-    let Some(order) = embedding.reranker().order(scorer, query, &texts, &cosines) else {
+    let reranker = embedding.reranker();
+    let Some(rerank::Scored { order, logits }) = reranker.scored(scorer, query, &texts, &cosines) else {
         return search(conn, query_vector, version, page_size, None).map(Ranked::plain);
     };
+    let nl = reranker
+        .fitted_stack()
+        .filter(|&(variant, beta, overridden)| {
+            nl_verdict::stack_fits(embedding.variant(), variant, beta, overridden)
+        })
+        .map(|_| NlWindow {
+            languages: window.results[..reranked].iter().map(|row| row.language.clone()).collect(),
+            cosines,
+            logits: logits.iter().copied().map(f64::from).collect(),
+            order: order.clone(),
+            has_doc,
+        });
 
     let judged = window.results[..page_size.min(window.results.len())].to_vec();
     let mut rows: Vec<Option<SearchResult>> = window.results.drain(..).map(Some).collect();
@@ -518,31 +541,33 @@ fn first_page_reranked(
         // The whole window is on this page: `search`'s own cursor, at the
         // page's last embedding-order row, continues after the same set.
         let page = pagination::Page { results: ordered, ..window };
-        return Ok(Ranked { page, judged: Some(judged) });
+        return Ok(Ranked { page, judged: Some(judged), nl });
     }
     let rest = ordered.split_off(page_size).into_iter().map(|row| row.symbol_id).collect();
     let next = rerank_cursor(&RerankCursor { rest, after: window.next_cursor.take() });
     let page = pagination::Page { results: ordered, has_more: true, next_cursor: Some(next), ..window };
-    Ok(Ranked { page, judged: Some(judged) })
+    Ok(Ranked { page, judged: Some(judged), nl })
 }
 
 /// The cross-encoder's text of each row ([`ce_text`]), from the node's
 /// current columns and its file under `project_root` (no body without a
 /// root, or for a file that cannot be read). Each distinct file is read
-/// once per call. A row whose node is gone gets an empty text.
+/// once per call. A row whose node is gone gets an empty text. Beside each
+/// text, whether the row's doc comment keeps text once trimmed
+/// ([`has_doc`]); `false` for a row whose node is gone.
 fn window_texts(
     conn: &Connection,
     rows: &[SearchResult],
     project_root: Option<&Path>,
     tok: &dyn Fn(&str) -> usize,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<(Vec<String>, Vec<bool>)> {
     let columns = search::node_text_columns(conn, rows.iter().map(|row| row.symbol_id.as_str()))?;
     let mut files: HashMap<String, Option<Vec<String>>> = HashMap::new();
     Ok(columns
         .into_iter()
         .map(|columns| {
             let Some(columns) = columns else {
-                return String::new();
+                return (String::new(), false);
             };
             let lines = match (project_root, columns.file_path.as_deref()) {
                 (Some(root), Some(file_path)) => files
@@ -551,9 +576,9 @@ fn window_texts(
                     .as_deref(),
                 _ => None,
             };
-            ce_text(&ce_node(&columns), lines, tok)
+            (ce_text(&ce_node(&columns), lines, tok), has_doc(columns.doc_comment.as_deref()))
         })
-        .collect())
+        .unzip())
 }
 
 /// [`ce_text`]'s view of a node's columns.
