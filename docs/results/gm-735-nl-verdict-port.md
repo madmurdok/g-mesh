@@ -71,3 +71,10 @@ The TypeScript threshold was matched to F4's FIT kept count (31 of 50 right tops
 kept rate differs between the two halves, so the model refuses 18 more right TypeScript tops than F4 on
 held-out. In exchange TypeScript CW pos falls 38.1% -> 6.1% and CW absent 18.4% -> 2.6%. Choosing a
 TypeScript fallback or threshold from these numbers would use held-out to set a shipping parameter (Q3).
+
+## Owner decision
+
+"Новые TS-запросы до решения" (2026-12-22): Go, Python and Rust ship the
+learned verdict; TypeScript keeps F4 until a fresh TypeScript query set
+decides it. Choosing to keep TypeScript on today's verdict was made after
+reading held-out; the Go/Python/Rust numbers above are unaffected by it.

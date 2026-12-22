@@ -421,3 +421,14 @@ or published, and each needs its own fit and check.
 - Q2: "Порог на каждый язык (Recommended)" - option A: one threshold per language, each matched to F4's kept count in that language on FIT.
 - Q3: "Остановиться и спросить (Recommended)" - a language that fails criterion 3 goes to the owner; no automatic fallback.
 - Q4: "Оставить им F4 (Recommended)" - only (jina, l6, pinned beta 20, K 30) uses the learned verdict; every other stack keeps F4.
+
+## Owner decision after the held-out read (2026-12-22)
+
+The measure slice (docs/results/gm-735-nl-verdict-port.md) passed criterion 2
+and criterion 3 for Go, Python and Rust; TypeScript failed criterion 3
+(misled +24.3 pts, CI [+13.5, +36.5]). Owner, per Q3: "Новые TS-запросы до
+решения" - ship the learned verdict for Go, Python and Rust now; TypeScript
+keeps F4 until a fresh TypeScript query set (a separate backlog task) decides
+it. The fitted model and its constants stay unchanged (TypeScript keeps its
+threshold in the generated file, so the parity test still covers it); the
+shipped verdict excludes TypeScript before the model is asked.
