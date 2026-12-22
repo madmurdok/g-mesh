@@ -16,17 +16,17 @@ path = "src/main.rs"
 # Compiles the embedding search-quality eval (`g-mesh debug-embed-eval`, hidden
 # subcommand). Off by default: the shipped binary carries no eval code. Tests
 # and clippy in CI build with it so the eval stays checked.
-embed-eval = ["g-mesh-embed/embed-eval", "dep:tokenizers"]
+embed-eval = ["g-mesh-embed/embed-eval", "g-mesh-mcp/embed-eval", "dep:tokenizers"]
 # Links ONNX Runtime's CoreML execution provider (through `g-mesh-embed`) so
 # `debug-embed-eval run --ep coreml` can time it, hence it implies `embed-eval`.
 # Off by default: release and CI builds stay CPU-only and the daemon never
 # reads the switch.
 ep-coreml = ["embed-eval", "g-mesh-embed/ep-coreml", "dep:tracing-subscriber"]
 # Test fixtures other crates' tests link against: the `testkit` of
-# g-mesh-base, g-mesh-index and g-mesh-embed. Off by default, so the shipped
-# binary carries none of it; this crate's own tests turn it on through the
-# self dev-dependency below.
-testkit = ["g-mesh-base/testkit", "g-mesh-index/testkit", "g-mesh-embed/testkit"]
+# g-mesh-base, g-mesh-index, g-mesh-embed and g-mesh-mcp. Off by default, so
+# the shipped binary carries none of it; this crate's own tests turn it on
+# through the self dev-dependency below.
+testkit = ["g-mesh-base/testkit", "g-mesh-index/testkit", "g-mesh-embed/testkit", "g-mesh-mcp/testkit"]
 
 [dependencies]
 anyhow = "1"
@@ -51,13 +51,14 @@ g-mesh-base = { path = "../core-base" }
 g-mesh-index = { path = "../core-index" }
 # The embedding layer, re-exported from `lib.rs` as `embedding`.
 g-mesh-embed = { path = "../core-embed" }
+# The MCP layer, re-exported from `lib.rs` as `mcp`.
+g-mesh-mcp = { path = "../core-mcp" }
 # The wire protocol types, shared verbatim with `plugins/sdk` so core and
 # every SDK-built plugin cannot disagree about the format - see that crate's
 # own module doc for why they were moved out of `protocol::types` rather than
 # either re-declared in the SDK or pulled in by making every plugin depend on
-# this crate. `json-schema` is the `schemars` derive on `Position`, which only
-# core needs (its MCP tool schemas); the SDK leaves it off.
-g-mesh-wire = { path = "../wire", features = ["json-schema"] }
+# this crate.
+g-mesh-wire = { path = "../wire" }
 # The project walk the plugins run, symlink guard included: core's walks
 # (status, the absent-language count, the watcher's layers and link table,
 # the `.gitignore` gate) list the same files under the same spellings.
@@ -114,7 +115,6 @@ sysinfo = { version = "0.39.6", default-features = false, features = ["system"] 
 tracing-subscriber = { version = "0.3.23", optional = true, default-features = false, features = ["fmt", "std"] }
 rmcp = { version = "2.2.0", features = ["server", "macros"] }
 rusqlite = { version = "0.31", features = ["backup", "bundled", "hooks"] }
-schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
