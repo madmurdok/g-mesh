@@ -36,5 +36,7 @@ tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "io-util", "
 
 [dev-dependencies]
 g-mesh-embed = { path = "../core-embed", features = ["testkit"] }
+g-mesh-index = { path = "../core-index", features = ["testkit"] }
+rmcp = { version = "2.2.0", features = ["server", "macros", "client"] }
 tempfile = "3"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "test-util"] }

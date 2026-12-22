@@ -69,7 +69,7 @@ semantic_sweep = true
 #     has completed (`language_state.semanticPassAt`), receiver calls are
 #     resolved, so core's generated MCP instructions class this language as
 #     resolved by its semantic pass, not as never resolving
-#     (core/src/mcp/instructions.rs's receiver_class);
+#     (core-mcp/src/instructions.rs's receiver_class);
 #   - `receiver_calls_structural = "unresolved"` - the go/parser tier alone
 #     still emits nothing for one (it records an open site instead:
 #     plugins/go/open_sites.go), so between the bulk walk and the first

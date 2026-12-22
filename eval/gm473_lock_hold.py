@@ -10,7 +10,7 @@ with G_MESH_LOCKLOG=<file> set, every IndexStore hold appends
     EMBED <t_end_unix_us> 0 <embed_us> find_definition::by_semantic_neighbours <thread>
 
 `read()` is #[track_caller], so a handler's hold is attributed to its own
-`store.read()` line; holds whose site is outside core/src/mcp/ are writers
+`store.read()` line; holds whose site is outside core-mcp/src/ are writers
 (indexing, embedding backfill, semantic pass).
 
 Drives the real product path: `g-mesh mcp-shim` over stdio (one shim = one
@@ -213,7 +213,7 @@ def is_request(site):
     """A hold taken on a tool call's own path: the handler's read(), mark_used
     (mcp/mod.rs) and ensure_fresh's staleness check (daemon/registry.rs:1207,
     reached from get_file_outline, find_definition and get_dependencies)."""
-    return "/mcp/" in site or site.endswith("daemon/registry.rs:1207")
+    return "core-mcp/src/" in site or "/mcp/" in site or site.endswith("daemon/registry.rs:1207")
 
 
 def handler_of(site):

@@ -1022,7 +1022,7 @@ def overlay(dst, src, files):
     """dst mirrors src by symlinks, except `files` ({path relative to src: text}), written as real files."""
     dst.mkdir(parents=True, exist_ok=True)
     heads = {Path(rel).parts[0] for rel in files}
-    for entry in src.iterdir():
+    for entry in (src.iterdir() if src.exists() else ()):
         if entry.name not in heads:
             (dst / entry.name).symlink_to(entry)
     for head in heads:
@@ -1033,7 +1033,8 @@ def overlay(dst, src, files):
                                             for rel, text in files.items() if Path(rel).parts[0] == head})
 
 
-# The sources the old scripts parse, at BEFORE: the jina floors were one `fn floor` match there.
+# The sources the old scripts parse, at BEFORE (where the mcp module still lived in core/; the overlay
+# creates that directory, which no longer exists in the working tree): the jina floors were one `fn floor` match there.
 OLD_SOURCES = ("core/src/mcp/similarity.rs",)
 
 
