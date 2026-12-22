@@ -248,3 +248,16 @@ only `docs/`).
 - `search_code("python project model list of external modules imported")`
   -> `extractor::model::Import::External`, `FileModel.imports`: the import
   facts T2 would need live in the extractor, not in the semantic factory.
+
+## 8. Owner decisions (2026-12-22)
+
+- Third-party stubs kept: "Те, что проект импортирует" - variant T2 (keep the
+  `stubs/` distributions whose top-level module the project imports), not
+  the recommended T1. The edit map in section 4 is written for T1; the
+  follow-up task re-does it for T2 in its first slice.
+- Second project: "httpie (Recommended)".
+- If the pass with a `.venv` stays over 30 s: "Выпустить и записать цифру
+  (Recommended)" - ship and record the number; the section 3 rule's "stop and
+  ask" for that case is replaced. Losing an edge still stops and asks.
+- Patched pyright: not chosen (rejected).
+- The follow-up implementation task goes into release 4.41.0: "В этот батч 4.41.0".
