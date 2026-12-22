@@ -119,6 +119,9 @@ async fn a_real_mcp_client_discovers_and_calls_the_tool_surface_through_the_shim
 
     let info = client.peer_info().expect("server never reported its info");
     assert_eq!(info.server_info.name, "g-mesh");
+    // The MCP layer is its own crate; serverInfo must still report the
+    // g-mesh binary's version, which the workspace keeps in lockstep.
+    assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
     assert!(info.capabilities.tools.is_some(), "a server with tools must advertise them");
 
     let listed = client.list_tools(None).await.expect("tools/list failed");
