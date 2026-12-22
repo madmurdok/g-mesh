@@ -1,3 +1,5 @@
+> Superseded (GM-783): the 25,000-entry `cargo clean` threshold below no longer applies; see `GM-783-build-dir-growth.md`.
+
 # GM-538: why `target/debug/deps` grows by thousands of files
 
 Slice S1 (diagnosis). Measured 2026-10-09 in `g-mesh-wt-gm538` (branch
