@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SQL statements written outside the index's own modules (core/src, core-index/src, core-base/src,
-core-embed/src).
+core-embed/src, core-mcp/src).
 
 A site is a string literal whose first non-whitespace text is an SQL keyword (SELECT, INSERT,
 UPDATE, DELETE, CREATE, DROP, ALTER, PRAGMA, WITH, REPLACE, ATTACH, DETACH, BEGIN, SAVEPOINT,
@@ -183,12 +183,12 @@ def main():
     ap.add_argument(
         "--src",
         action="append",
-        help="a crate src dir; repeatable (default: core/src, core-index/src, core-base/src and core-embed/src)",
+        help="a crate src dir; repeatable (default: core/src, core-index/src, core-base/src, core-embed/src and core-mcp/src)",
     )
     ap.add_argument("--check", metavar="ALLOW", help="fail unless every file's count equals its allowance in ALLOW")
     args = ap.parse_args()
 
-    roots = args.src or [os.path.join(here, "..", crate, "src") for crate in ("core", "core-index", "core-base", "core-embed")]
+    roots = args.src or [os.path.join(here, "..", crate, "src") for crate in ("core", "core-index", "core-base", "core-embed", "core-mcp")]
     counts = count_sites(roots)
     for rel, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
         print(f"{n} {rel}")

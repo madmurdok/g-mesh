@@ -186,6 +186,7 @@ impl Repo {
         repo.write("core-base/Cargo.toml", &manifest("g-mesh-base", ""));
         repo.write("core-index/Cargo.toml", &manifest("g-mesh-index", ""));
         repo.write("core-embed/Cargo.toml", &manifest("g-mesh-embed", ""));
+        repo.write("core-mcp/Cargo.toml", &manifest("g-mesh-mcp", ""));
         repo.write("wire/Cargo.toml", &manifest("g-mesh-wire", ""));
         repo.write("walk/Cargo.toml", &manifest("g-mesh-walk", ""));
         repo.write("manifest/Cargo.toml", &manifest("g-mesh-manifest", ""));
@@ -194,6 +195,7 @@ impl Repo {
             "core-base",
             "core-index",
             "core-embed",
+            "core-mcp",
             "plugins/sdk",
             "plugins/sdk-lsp",
             "wire",
@@ -368,6 +370,7 @@ fn the_release_bump_of_core_and_the_shared_crates_changes_no_plugin() {
         "core-base/Cargo.toml",
         "core-index/Cargo.toml",
         "core-embed/Cargo.toml",
+        "core-mcp/Cargo.toml",
         "plugins/sdk/Cargo.toml",
         "plugins/sdk-lsp/Cargo.toml",
         "wire/Cargo.toml",
@@ -487,6 +490,19 @@ fn an_embed_crate_version_that_differs_from_cores_is_refused() {
     assert!(
         checked.stderr().contains("core-embed/Cargo.toml says 1.1.0"),
         "the refusal must name g-mesh-embed's manifest and version\n{}",
+        checked.report()
+    );
+}
+
+#[test]
+fn an_mcp_crate_version_that_differs_from_cores_is_refused() {
+    let repo = Repo::tagged();
+    repo.set_crate_version("core-mcp/Cargo.toml", "1.1.0");
+    let checked = check_workspace_versions(&repo);
+    assert!(!checked.0.status.success(), "the check must refuse\n{}", checked.report());
+    assert!(
+        checked.stderr().contains("core-mcp/Cargo.toml says 1.1.0"),
+        "the refusal must name g-mesh-mcp's manifest and version\n{}",
         checked.report()
     );
 }

@@ -148,17 +148,17 @@ fn a_core_change_runs_the_core_sections_only() {
 #[test]
 fn a_cli_or_mcp_change_runs_every_core_section_unless_narrowed() {
     let leaves =
-        ["core/src/cli/status.rs", "core/src/cli/x/y.rs", "core/src/mcp/mod.rs", "core/src/mcp/x.rs"];
+        ["core/src/cli/status.rs", "core/src/cli/x/y.rs", "core-mcp/src/lib.rs", "core-mcp/src/x.rs"];
     assert_each(&leaves, &core_plus(&[]));
 
     assert_eq!(narrowed(&["core/src/cli/status.rs"]), "core-it core-cli core-rest");
     assert_eq!(narrowed(&["core/src/cli/x/y.rs"]), "core-it core-cli core-rest");
-    assert_eq!(narrowed(&["core/src/mcp/mod.rs"]), "core-it core-mcp");
-    assert_eq!(narrowed(&["core/src/cli/a.rs", "core/src/mcp/b.rs"]), "core-it core-mcp core-cli core-rest");
+    assert_eq!(narrowed(&["core-mcp/src/lib.rs"]), "core-it core-mcp");
+    assert_eq!(narrowed(&["core/src/cli/a.rs", "core-mcp/src/b.rs"]), "core-it core-mcp core-cli core-rest");
     // Any other core path selects more, narrowed or not.
     assert_eq!(narrowed(&["core/src/graph/x.rs"]), core_it_and_lib(&[]));
     assert_eq!(narrowed(&["core/src/cli/a.rs", "core/src/graph/x.rs"]), core_it_and_lib(&[]));
-    for other in ["core/src/lib.rs", "core/tests/foo.rs", "core/Cargo.toml"] {
+    for other in ["core/src/lib.rs", "core/tests/foo.rs", "core/Cargo.toml", "core-mcp/Cargo.toml"] {
         assert_eq!(narrowed(&[other]), core_plus(&[]), "path {other}");
         assert_eq!(narrowed(&["core/src/cli/a.rs", other]), core_plus(&[]), "path {other} with a cli path");
     }
@@ -561,9 +561,19 @@ fn every_core_module_the_scripts_tests_use_selects_core_scripts() {
                     None,
                 ]
             });
+            // `g_mesh::mcp` is `g-mesh-mcp` re-exported whole.
+            let mcp = (a == "mcp").then(|| {
+                [
+                    (!b.is_empty()).then(|| format!("core-mcp/src/{b}.rs")),
+                    (!b.is_empty()).then(|| format!("core-mcp/src/{b}/mod.rs")),
+                    Some("core-mcp/src/lib.rs".to_string()),
+                    None,
+                ]
+            });
             let found = candidates
                 .into_iter()
                 .chain(embed)
+                .chain(mcp)
                 .flatten()
                 .flatten()
                 .find(|c| repo_root().join(c).is_file())

@@ -27,6 +27,8 @@
 #   (the data-layer modules split out of core) as they select core's lib, so
 #   its `graph` and `link` tests stay in `core-graph`. `core-rest` also holds
 #   every test of `g-mesh-embed` (the embedding layer split out of core).
+# - `core-mcp` holds every test of `g-mesh-mcp` (the MCP layer split out of
+#   core).
 # - `core-it` is the complement of `core-scripts` within core's `kind(test)`,
 #   so a new core test binary lands in `core-it`, never in no section.
 # - Every section runs with `--workspace` and selects by `package()`, never
@@ -126,11 +128,11 @@ section_filter() {
 		;;
 	core-it) echo 'package(g-mesh) & kind(test) & !binary_id(g-mesh::scripts)' ;;
 	core-scripts) echo 'package(g-mesh) & binary_id(g-mesh::scripts)' ;;
-	core-mcp) echo 'package(g-mesh) & kind(lib) & test(/^mcp::/)' ;;
+	core-mcp) echo 'package(g-mesh-mcp)' ;;
 	core-daemon) echo 'package(g-mesh) & kind(lib) & test(/^daemon::/)' ;;
 	core-cli) echo 'package(g-mesh) & kind(lib) & test(/^cli::/)' ;;
 	core-graph) echo '(package(g-mesh) | package(g-mesh-index)) & kind(lib) & test(/^(graph|link)::/)' ;;
-	core-rest) echo '((package(g-mesh) | package(g-mesh-index)) & (kind(bin) | (kind(lib) & !test(/^(mcp|daemon|cli|graph|link)::/)))) | package(g-mesh-base) | package(g-mesh-embed)' ;;
+	core-rest) echo '((package(g-mesh) | package(g-mesh-index)) & (kind(bin) | (kind(lib) & !test(/^(daemon|cli|graph|link)::/)))) | package(g-mesh-base) | package(g-mesh-embed)' ;;
 	sdk) echo 'package(g-mesh-plugin-sdk)' ;;
 	sdk-lsp) echo 'package(g-mesh-plugin-sdk-lsp)' ;;
 	plugin-typescript) echo 'package(g-mesh-plugin-typescript)' ;;
