@@ -134,7 +134,7 @@ mod emit;
 mod keys;
 mod model;
 mod scope;
-mod syntax;
+pub(crate) mod syntax;
 
 use std::cell::RefCell;
 
@@ -177,6 +177,12 @@ thread_local! {
             .expect("the bundled tree-sitter-python grammar must match the bundled tree-sitter ABI");
         parser
     });
+}
+
+/// `source` parsed with this thread's [`PARSER`]. `None` only on a
+/// cancellation flag or a parse timeout, neither of which this plugin sets.
+pub(crate) fn parse(source: &str) -> Option<tree_sitter::Tree> {
+    PARSER.with(|parser| parser.borrow_mut().parse(source, None))
 }
 
 /// The [`Extractor`] this binary registers with the SDK's `run` loop.
@@ -225,7 +231,7 @@ impl Extractor for PythonExtractor {
         let container = project.container_for(path);
         let module = ModuleCtx::for_file(&container);
 
-        let Some(tree) = PARSER.with(|parser| parser.borrow_mut().parse(source, None)) else {
+        let Some(tree) = parse(source) else {
             // Only reachable through a cancellation flag or a parse timeout,
             // neither of which this plugin sets. The file's own node is still
             // the truth about it.

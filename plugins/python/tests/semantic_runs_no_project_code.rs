@@ -130,6 +130,7 @@ fn in_its_env(test: &str, path: &[PathBuf], cwd: &Path, scratch: &Path) {
         .env(MANIFEST_PATH_ENV, concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml"))
         .env_remove("VIRTUAL_ENV")
         .env(SCRATCH_ENV, scratch)
+        .env(semantic::CACHE_DIR_ENV, scratch.join("cache"))
         .current_dir(cwd)
         .output()
         .unwrap();
