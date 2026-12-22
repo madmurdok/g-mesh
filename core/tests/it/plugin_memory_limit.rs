@@ -229,7 +229,7 @@ fn structural_bulk_index(project_root: &Path, conn: &IndexStore, manifest: &Plug
 
 /// Whether `language_state.semanticPassAt` is set for "rust" - the ground
 /// truth `mcp::instructions::build` (private to `mcp::mod`, not reachable
-/// from an external integration test - `core/src/mcp/mod.rs`'s own comment
+/// from an external integration test - `core-mcp/src/lib.rs`'s own comment
 /// explains why that module stays unwidened) renders its receiver-call-gap
 /// clause from. Printed by both `PluginSupervisor`-level tests below so their
 /// own report states plainly which side of the lock race actually happened;
@@ -562,7 +562,7 @@ fn with_a_memory_limit_far_above_real_usage_a_real_rust_analyzer_is_left_alone()
 // ---------------------------------------------------------------------------
 // The real MCP protocol, for the one acceptance criterion the tests above
 // cannot reach: `mcp::instructions` is deliberately not part of this crate's
-// public surface (`core/src/mcp/mod.rs`'s own comment: "nothing outside `mcp`
+// public surface (`core-mcp/src/lib.rs`'s own comment: "nothing outside `mcp`
 // needs ... `instructions` ... and widening them would just be surface
 // nothing uses"), so "the receiver gap stays listed in the generated MCP
 // instructions" is checked here by actually asking a real MCP client what a

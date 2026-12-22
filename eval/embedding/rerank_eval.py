@@ -20,7 +20,7 @@ the arm's order:
 Tuned variants are gated on the held-out NL half only.
 
 Every variant is gated (D9) against two baselines: jina fp32 at its D6 floors,
-and jina int8 at the floors `core/src/mcp/similarity.rs::floor` ships (read
+and jina int8 at the floors `core-mcp/src/similarity.rs::floor` ships (read
 from the source; on the full query set they must equal int8's D6 fit).
 
 Loaders, metrics.rs floors / false alarm / confident wrong / SplitMix64
@@ -465,7 +465,7 @@ def name_all(o):
 
 def shipped_floors(repo):
     """similarity.rs::floor's per-language constants, read from the source."""
-    src = (repo / "core/src/mcp/similarity.rs").read_text()
+    src = (repo / "core-mcp/src/similarity.rs").read_text()
     body = src[src.index("pub(crate) fn floor("):]
     body = body[:body.index("\n}\n")]
     return {l: float(v) for l, v in re.findall(r'"(\w+)" => ([0-9.]+)', body)}
