@@ -118,4 +118,4 @@ Each decision made from here on gets its own file, added as a row here.
 | 0045 | [The embedding model is a selectable variant, with its own floors and blend weights](0045-embedding-model-variant.md) | Proposed |
 | 0046 | [Language servers are provisioned by g-mesh on a person's command](0046-language-servers-provisioned-on-command.md) | Accepted |
 | 0047 | [A container scope is resolved through an ancestor's re-export when the plugin sends its segments](0047-scope-resolved-through-ancestor-reexport.md) | Accepted |
-| 0048 | [A prose query's low-similarity sentence comes from a learned model on the fitted stack; a name query keeps the floors](0048-learned-prose-verdict.md) | Proposed |
+| 0048 | [A prose query's low-similarity sentence comes from a learned model on the fitted stack; a name query keeps the floors](0048-learned-prose-verdict.md) | Accepted |

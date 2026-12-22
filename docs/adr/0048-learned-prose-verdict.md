@@ -1,8 +1,10 @@
 # 0048. A prose query's low-similarity sentence comes from a learned model on the fitted stack; a name query keeps the floors
 
 ## Status
-Proposed (GM-735). Becomes Accepted once the confirmation run on v2
-held-out passes the design note's decision rule. Design note:
+Accepted (GM-735) for Go, Python and Rust: the confirmation run on v2
+held-out passed the design note's decision rule for them
+([results](../results/gm-735-nl-verdict-port.md)); TypeScript keeps the
+floors until a fresh TypeScript query set decides it. Design note:
 [`GM-735-nl-verdict-port.md`](../design/GM-735-nl-verdict-port.md); the
 model and its first measurement:
 [`GM-461-learned-no-match-verdict.md`](../design/GM-461-learned-no-match-verdict.md).
