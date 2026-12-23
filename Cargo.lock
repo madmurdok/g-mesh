@@ -733,6 +733,7 @@ dependencies = [
  "g-mesh-embed",
  "g-mesh-index",
  "g-mesh-manifest",
+ "g-mesh-mcp",
  "g-mesh-walk",
  "g-mesh-wire",
  "globset",
@@ -741,7 +742,6 @@ dependencies = [
  "notify",
  "rmcp",
  "rusqlite",
- "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -828,6 +828,25 @@ version = "4.41.0"
 dependencies = [
  "serde",
  "toml",
+]
+
+[[package]]
+name = "g-mesh-mcp"
+version = "4.41.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "g-mesh-base",
+ "g-mesh-embed",
+ "g-mesh-index",
+ "g-mesh-wire",
+ "rmcp",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 """GM-735: F4 vs the shipped learned NL verdict on one side of eval v2, by the pre-registered rule.
 (design: docs/design/GM-735-nl-verdict-port.md section 4, "Decision rule")
 
-Reads the shipped constants from core/src/mcp/nl_verdict_model.rs (no refit, no threshold change), checks every
-v2 NL row's z and verdict against core/src/mcp/testdata/nl_verdict_parity.json, and scores F4 and the model on
+Reads the shipped constants from core-mcp/src/nl_verdict_model.rs (no refit, no threshold change), checks every
+v2 NL row's z and verdict against core-mcp/src/testdata/nl_verdict_parity.json, and scores F4 and the model on
 the NL rows of one side, at the shipped stack (jina, ce l6, beta 20, K 30). F4 is gm461_learned_verdict.arm_outs
 at beta 20 (blend order, shipped floors on the cosine-top row); the model arm is the same outcomes with the
 verdict replaced (refuse when z < threshold of the shown row's language).
@@ -37,8 +37,8 @@ import shipped_floor_rates as SFR  # noqa: E402
 
 R = L.R
 ROOT = HERE.parents[1]
-RS_PATH = ROOT / "core/src/mcp/nl_verdict_model.rs"
-FIXTURE_PATH = ROOT / "core/src/mcp/testdata/nl_verdict_parity.json"
+RS_PATH = ROOT / "core-mcp/src/nl_verdict_model.rs"
+FIXTURE_PATH = ROOT / "core-mcp/src/testdata/nl_verdict_parity.json"
 CE = "l6"
 SEED = 735
 RESAMPLES = 10000

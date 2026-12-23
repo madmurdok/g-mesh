@@ -1,0 +1,42 @@
+[package]
+name = "g-mesh-mcp"
+version = "4.41.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "The MCP layer of g-mesh: the tool handlers, their response shaping and the per-connection server"
+
+[lib]
+name = "g_mesh_mcp"
+path = "src/lib.rs"
+
+[features]
+# Builds the hooks the embedding search-quality eval (`g-mesh debug-embed-eval`)
+# calls; `g-mesh` forwards its own `embed-eval` here. Off by default.
+embed-eval = ["g-mesh-embed/embed-eval"]
+# Test fixtures other crates' tests link against: `query::test_support` and
+# `instructions_test_support`. Off by default, so the shipped binary carries
+# none of it.
+testkit = []
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+g-mesh-base = { path = "../core-base" }
+g-mesh-index = { path = "../core-index" }
+g-mesh-embed = { path = "../core-embed" }
+# `json-schema` is the `schemars` derive on `Position`, which the MCP tool
+# schemas need.
+g-mesh-wire = { path = "../wire", features = ["json-schema"] }
+rmcp = { version = "2.2.0", features = ["server", "macros"] }
+rusqlite = { version = "0.31", features = ["backup", "bundled", "hooks"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+
+[dev-dependencies]
+g-mesh-embed = { path = "../core-embed", features = ["testkit"] }
+g-mesh-index = { path = "../core-index", features = ["testkit"] }
+rmcp = { version = "2.2.0", features = ["server", "macros", "client"] }
+tempfile = "3"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "test-util"] }

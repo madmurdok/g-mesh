@@ -5,8 +5,8 @@ Refits the GM-461 full NL model (gm461_learned_verdict: features, Model, cv_lamb
 FIT half of eval v2 at the shipped stack (jina, ce l6, beta = rerank_eval.SHIPPED_CE['l6']['betas']['jina'],
 which must be 20.0, K 30), then writes from that one in-memory fit:
 
-  core/src/mcp/nl_verdict_model.rs              generated constants (standardisation, weights, thresholds, stack)
-  core/src/mcp/testdata/nl_verdict_parity.json  parity fixture: every v2 NL row with its window, order, features,
+  core-mcp/src/nl_verdict_model.rs              generated constants (standardisation, weights, thresholds, stack)
+  core-mcp/src/testdata/nl_verdict_parity.json  parity fixture: every v2 NL row with its window, order, features,
                                                 z and verdict; every v2 name row with F4's verdict. No labels.
 
 Thresholds: one per language of the shown row, each keeping as many FIT right tops of that language as F4 keeps
@@ -35,8 +35,8 @@ import shipped_floor_rates as SFR  # noqa: E402
 
 S, R = L.S, L.R
 ROOT = HERE.parents[1]
-RS_PATH = ROOT / "core/src/mcp/nl_verdict_model.rs"
-FIXTURE_PATH = ROOT / "core/src/mcp/testdata/nl_verdict_parity.json"
+RS_PATH = ROOT / "core-mcp/src/nl_verdict_model.rs"
+FIXTURE_PATH = ROOT / "core-mcp/src/testdata/nl_verdict_parity.json"
 CE = "l6"
 EMBEDDING = "jina"
 BETA_PIN = 20.0

@@ -1,0 +1,7 @@
+stage	repeat	real_s	user_s	sys_s	load_before
+touch:core/src/cli/mod.rs	1	2.62	1.78	1.06	2.62 3.43 4.44
+touch:core/src/mcp/mod.rs	1	2.62	1.78	1.06	2.51 3.26 4.31
+touch:core-embed/src/lib.rs	1	3.07	2.08	1.54	2.98 3.19 4.18
+probe:core/src/cli/mod.rs	1	2.76	1.90	1.06	2.83 3.12 4.09
+probe:core/src/mcp/mod.rs	1	2.76	1.90	1.07	2.97 3.10 3.91
+probe:core-embed/src/lib.rs	1	3.38	2.33	1.56	2.57 2.98 3.81

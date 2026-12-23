@@ -71,7 +71,7 @@ CI must keep running everything exactly as before.
 - **Leaf core modules select narrower sections, locally only** (Q1). With
   `scripts/test-select.sh --narrow`, which only `test-local.sh` passes, a path
   under `core/src/cli/` selects `core-cli` and `core-it`, one under
-  `core/src/mcp/` selects `core-mcp` and `core-it`. `core-it` here is the
+  `core-mcp/src/` selects `core-mcp` and `core-it`. `core-it` here is the
   `g-mesh::it` binary only; the `g-mesh::scripts` binary is `core-scripts`
   (GM-671). Its tests reach core only through `daemon::manifest::read_manifest`
   and `languages::CATALOGUE`, so a hand-listed closure (manifest, languages,

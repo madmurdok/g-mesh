@@ -1,9 +1,10 @@
 //! `scripts/sql-sites.py`: the ratchet on SQL string literals written outside
 //! the index's own modules (`storage/`, `graph/`, `link/`, `model/`) of
-//! `core/src`, `core-index/src`, `core-base/src` and `core-embed/src`. The
-//! real tree passes its allow list; a new literal, a count above its allowance and
-//! a lowered count left unrecorded each fail; only literals that open with an
-//! uppercase SQL keyword on a live (non-test, non-comment) line count.
+//! `core/src`, `core-index/src`, `core-base/src`, `core-embed/src` and
+//! `core-mcp/src`. The real tree passes its allow list; a new literal, a count
+//! above its allowance and a lowered count left unrecorded each fail; only
+//! literals that open with an uppercase SQL keyword on a live (non-test,
+//! non-comment) line count.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -28,7 +29,8 @@ fn sql_sites(src: &Path, check: Option<&Path>) -> Output {
 }
 
 /// A run with no `--src` (the real crates) when `base` is `None`, else over
-/// `base`'s `core/src`, `core-index/src`, `core-base/src` and `core-embed/src`.
+/// `base`'s `core/src`, `core-index/src`, `core-base/src`, `core-embed/src`
+/// and `core-mcp/src`.
 fn sql_sites_crates(base: Option<&Path>, check: Option<&Path>) -> Output {
     let mut command = Command::new("python3");
     command.arg(repo_root().join("scripts/sql-sites.py"));
@@ -43,7 +45,8 @@ fn sql_sites_crates(base: Option<&Path>, check: Option<&Path>) -> Output {
     command.current_dir(repo_root()).output().expect("python3 must be on PATH")
 }
 
-const CRATE_SRCS: [&str; 4] = ["core/src", "core-index/src", "core-base/src", "core-embed/src"];
+const CRATE_SRCS: [&str; 5] =
+    ["core/src", "core-index/src", "core-base/src", "core-embed/src", "core-mcp/src"];
 
 fn describe(output: &Output) -> String {
     format!(

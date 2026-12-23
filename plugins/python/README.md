@@ -166,7 +166,7 @@ sets. What this plugin never reports is a *number*: it knows `Base` has two
 subclasses, it does not know how many of `through_a_base_annotation`'s
 callers pass a `Greeter`, and that is unknowable by construction. A count an
 agent acts on is worse than silence, which is the rule
-`core/src/mcp/provenance.rs` already states for an absent tier.
+`core-mcp/src/provenance.rs` already states for an absent tier.
 
 This is not Python-specific. `plugins/go` and `plugins/rust` have the same
 section, saying the same thing in their own syntax, because it is what static
@@ -175,7 +175,7 @@ Rust's trait declaration are this base class, spelled differently.
 `plugins/typescript` is the odd one out and says so: it declares
 `receiver_calls = "unresolved"` for both tiers and emits no edge for `x.m()`
 at all. A session is told the consequence once, by
-`core/src/mcp/instructions.rs`'s `p4_perm`.
+`core-mcp/src/instructions.rs`'s `p4_perm`.
 
 What follows is the part that *is* Python-specific, and it is the larger one.
 

@@ -21,7 +21,7 @@ and three fusion-code controls; any mismatch stops the script.
 
 The int8 arm (the shipped model) is fused with BM25 too and gated against both
 int8 and fp32. Its controls: int8's GM-398 rows, the shipped floors read from
-core/src/mcp/similarity.rs equal to its D6 fit, and the GM-434 verdict rule
+core-mcp/src/similarity.rs equal to its D6 fit, and the GM-434 verdict rule
 (`shipped_floor_rates.py --after`) reproduced on fp32. The GM-434 columns score
 each variant's first page at the shipped int8 floors, rows judged by int8 cosine.
 
@@ -413,8 +413,8 @@ def summarize(outs):
 
 # --- GM-434: the shipped verdict rule at fixed floors (shipped_floor_rates.py) ---
 def read_shipped_floors(repo):
-    """core/src/mcp/similarity.rs `floor` and DEFAULT_FLOOR, read from the source."""
-    src = (repo / "core/src/mcp/similarity.rs").read_text()
+    """core-mcp/src/similarity.rs `floor` and DEFAULT_FLOOR, read from the source."""
+    src = (repo / "core-mcp/src/similarity.rs").read_text()
     body = re.search(r"pub\(crate\) fn floor\(language: &str\) -> f64 \{(.*?)\n\}", src, re.S).group(1)
     fl = {m.group(1): float(m.group(2)) for m in re.finditer(r'"(\w+)" => ([0-9.]+),', body)}
     default = float(re.search(r"const DEFAULT_FLOOR: f64 = ([0-9.]+);", src).group(1))

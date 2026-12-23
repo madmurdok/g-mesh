@@ -380,7 +380,7 @@ fn on_unix_run_core_scripts_calls_cargo_with_no_tests_fail() {
 }
 
 /// A `cargo` that answers `nextest list` for a two-test suite (one scripts
-/// test, one `mcp::` lib test) by evaluating just the section filters it is
+/// test, one `g-mesh-mcp` lib test) by evaluating just the section filters it is
 /// given, so `check` can run without building anything.
 fn listing_cargo(dir: &Path) -> String {
     let bin = dir.join("bin");
@@ -396,12 +396,12 @@ while [ $# -gt 0 ]; do
 	shift
 done
 scripts='"g-mesh::scripts":{"binary-id":"g-mesh::scripts","testcases":{"t":{"ignored":false,"filter-match":{"status":"matches"}}}}'
-mcp='"g-mesh":{"binary-id":"g-mesh","testcases":{"mcp::t":{"ignored":false,"filter-match":{"status":"matches"}}}}'
+mcp='"g-mesh-mcp":{"binary-id":"g-mesh-mcp","testcases":{"t":{"ignored":false,"filter-match":{"status":"matches"}}}}'
 case "$filter" in
 "") suites="$scripts,$mcp" ;;
 *'!binary_id(g-mesh::scripts)'*) suites="" ;;
 *'binary_id(g-mesh::scripts)'*) suites="$scripts" ;;
-*'test(/^mcp::/)'*) suites="$mcp" ;;
+*'package(g-mesh-mcp)'*) suites="$mcp" ;;
 *) suites="" ;;
 esac
 printf '{"rust-build-meta":{},"test-count":0,"rust-suites":{%s}}\n' "$suites"

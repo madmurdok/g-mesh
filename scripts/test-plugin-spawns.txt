@@ -4,7 +4,7 @@
 #
 # <binary>:<module>   <plugins it spawns, or none>
 # binary: it (core/tests/it, one row per module), scripts (core/tests/scripts),
-# lib (lib test modules of g-mesh, g-mesh-index and g-mesh-embed that spawn a plugin or read
+# lib (lib test modules of g-mesh, g-mesh-index, g-mesh-embed and g-mesh-mcp that spawn a plugin or read
 # plugins/; `none` marks one that only reads plugin.toml).
 # `observe --write` adds what it sees and never drops a listed plugin.
 it:absent_language_field                                 rust python
@@ -117,8 +117,8 @@ lib:daemon::plugin::tests                                typescript
 lib:daemon::registry::tests                              typescript rust python go
 lib:daemon::unlinked_usages_tests                        rust
 lib:daemon::workspace_reindex                            none
+lib:instructions::tests                                  none
 lib:languages::tests                                     none
 lib:link::symbol_links::tests                            none
-lib:mcp::instructions::tests                             none
 lib:plugin_manifest::tests                               none
 lib:storage::index_store                                 none

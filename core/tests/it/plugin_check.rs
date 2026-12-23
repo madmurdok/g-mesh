@@ -963,7 +963,7 @@ fn the_go_plugin_without_a_toolchain_fails_the_session_check_with_an_incomplete_
 /// "resolved"` is only meaningful through what `mcp::instructions` renders
 /// from it, and `instructions::build` is private to `mcp`, so the
 /// manifest-side half is asserted here and the rendering half in
-/// `core/src/mcp/instructions.rs`'s own unit tests
+/// `core-mcp/src/instructions.rs`'s own unit tests
 /// (`go_only_after_its_semantic_pass_omits_the_receiver_gap_entirely` and
 /// `go_only_before_its_semantic_pass_still_lists_the_receiver_gap`), which
 /// read this same file rather than a transcription of it.

@@ -164,6 +164,9 @@ async fn a_folder_of_projects_is_served_by_the_front() {
     // Instructions name the projects and the way out.
     let info = client.peer_info().expect("server never reported its info");
     assert_eq!(info.server_info.name, "g-mesh");
+    // The MCP layer is its own crate; serverInfo must still report the
+    // g-mesh binary's version, which the workspace keeps in lockstep.
+    assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
     let instructions = info.instructions.clone().expect("a front must send instructions");
     assert!(instructions.contains("select_project"), "{instructions}");
     assert!(instructions.contains("is a folder of 3 projects"), "{instructions}");
