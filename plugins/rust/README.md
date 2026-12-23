@@ -147,7 +147,7 @@ crossing, and `conformance/expect.toml` asserts all four rows above as exact
 sets. What this plugin never reports is a *number*: it knows `Shape` has two
 implementors, it does not know which one any given `&dyn Shape` holds, and
 that is unknowable by construction. A count an agent acts on is worse than
-silence, which is the rule `core/src/mcp/provenance.rs` already states for an
+silence, which is the rule `core-mcp/src/provenance.rs` already states for an
 absent tier.
 
 This is not Rust-specific. `plugins/go` and `plugins/python` have the same
@@ -158,7 +158,7 @@ both tiers and emits no edge for `x.m()` at all — which is also what gap 3
 below describes for *this* plugin's structural tier, before rust-analyzer has
 run. A session is told the consequence on the trait-impl method's caller
 page, whose `overrides` field names the trait member those calls sit on
-(`core/src/mcp/overrides.rs`).
+(`core-mcp/src/overrides.rs`).
 
 The edge behind `overrides` also shows up elsewhere: `find_implementations` and
 `find_references` on a trait method (for example `Shape::area`) list the impl

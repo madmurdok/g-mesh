@@ -116,6 +116,18 @@ interpreter knows is not resolved: `.pth` files that compute paths with
 started the daemon, which is as likely to be another project's environment as
 this one's.
 
+pyright gets a cached copy of its bundled typeshed (under
+`~/.g-mesh/cache/pyright-typeshed/`) with the standard library and only the
+third-party stub packages (`types-*`) of the libraries the project imports
+**when the semantic engine starts**. A library the project first imports
+later is typed from its installed source in the venv (or not at all) until
+the daemon restarts; this can lose a call edge only where a project object's
+type passes through that library. If the copy cannot be built, or reading the
+project's imports takes more than 10 seconds (about 40 MB of Python),
+pyright runs with its whole bundled typeshed (slower, same edges) and the log
+says why. `G_MESH_PYTHON_CACHE_DIR` moves the cache root away from
+`~/.g-mesh/cache`.
+
 ### What a resolved receiver call resolves *to*
 
 `plugin.toml` says `receiver_calls = "resolved"`, and that is a statement
@@ -154,7 +166,7 @@ sets. What this plugin never reports is a *number*: it knows `Base` has two
 subclasses, it does not know how many of `through_a_base_annotation`'s
 callers pass a `Greeter`, and that is unknowable by construction. A count an
 agent acts on is worse than silence, which is the rule
-`core/src/mcp/provenance.rs` already states for an absent tier.
+`core-mcp/src/provenance.rs` already states for an absent tier.
 
 This is not Python-specific. `plugins/go` and `plugins/rust` have the same
 section, saying the same thing in their own syntax, because it is what static
@@ -163,7 +175,7 @@ Rust's trait declaration are this base class, spelled differently.
 `plugins/typescript` is the odd one out and says so: it declares
 `receiver_calls = "unresolved"` for both tiers and emits no edge for `x.m()`
 at all. A session is told the consequence once, by
-`core/src/mcp/instructions.rs`'s `p4_perm`.
+`core-mcp/src/instructions.rs`'s `p4_perm`.
 
 What follows is the part that *is* Python-specific, and it is the larger one.
 

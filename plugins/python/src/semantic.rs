@@ -282,16 +282,39 @@ fn prepare(config: &mut SemanticConfig, root: &Path) -> Result<()> {
         resolved.version,
         resolved.origin
     );
+    let entry = server_entry(&resolved.command, &args);
     config.command = resolved.command;
     config.args = args;
-    add_project_settings(config, root);
+    add_project_settings(config, root, &entry, cache_dir().as_deref());
     Ok(())
 }
 
+/// Names the cache root the trimmed typeshed copies live under, in place of
+/// `~/.g-mesh/cache`; tests point it at their scratch directory.
+pub const CACHE_DIR_ENV: &str = "G_MESH_PYTHON_CACHE_DIR";
+
+/// [`CACHE_DIR_ENV`] when set and non-empty, else the `cache` directory
+/// beside the managed language servers (`~/.g-mesh/cache`).
+fn cache_dir() -> Option<PathBuf> {
+    std::env::var_os(CACHE_DIR_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| lsp::servers_dir().and_then(|servers| servers.parent().map(|home| home.join("cache"))))
+}
+
+/// The pyright language-server entry point among `command` and `args`: the
+/// script a managed install runs through `node` (the first arg ending in
+/// `.js`), else `command` itself.
+fn server_entry(command: &Path, args: &[String]) -> PathBuf {
+    args.iter().find(|arg| arg.ends_with(".js")).map(PathBuf::from).unwrap_or_else(|| command.to_path_buf())
+}
+
 /// Adds the settings that depend on the project at `root` rather than on the
-/// manifest: no interpreter, the venv's site-packages when it has a venv, and
-/// the walk's exclude list.
-fn add_project_settings(config: &mut SemanticConfig, root: &Path) {
+/// manifest: no interpreter, the venv's site-packages when it has a venv, the
+/// walk's exclude list, and a trimmed typeshed built from the bundled one of
+/// the pyright at `entry` under `cache` ([`crate::typeshed::trim`]; without
+/// it pyright runs with its whole bundled typeshed).
+fn add_project_settings(config: &mut SemanticConfig, root: &Path, entry: &Path, cache: Option<&Path>) {
     set_python_path(config, &no_interpreter());
     let packages = site_packages(root);
     if !packages.is_empty() {
@@ -312,6 +335,34 @@ fn add_project_settings(config: &mut SemanticConfig, root: &Path) {
         );
     }
     set_scope(config, &scope);
+
+    if analysis_has(config, "typeshedPaths") {
+        g_mesh_plugin_sdk::log_line!(
+            "[{LANGUAGE}] semantic tier: the manifest sets python.analysis.typeshedPaths, so the \
+             typeshed is not trimmed"
+        );
+        return;
+    }
+    match crate::typeshed::trim(entry, root, cache) {
+        Ok(trimmed) => {
+            set_typeshed_path(config, &trimmed.path);
+            let kept = if trimmed.kept.is_empty() {
+                "none".to_string()
+            } else {
+                trimmed.kept.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+            };
+            g_mesh_plugin_sdk::log_line!(
+                "[{LANGUAGE}] semantic tier: python.analysis.typeshedPaths = [{}]; stubs kept: {kept} \
+                 (import scan: {} files in {} ms)",
+                trimmed.path.display(),
+                trimmed.files,
+                trimmed.scan.as_millis()
+            );
+        }
+        Err(reason) => g_mesh_plugin_sdk::log_line!(
+            "[{LANGUAGE}] semantic tier: pyright runs with its whole bundled typeshed: {reason}"
+        ),
+    }
 }
 
 /// The server to run, the args it needs, and the version its CLI twin
@@ -461,6 +512,27 @@ fn set_scope(config: &mut SemanticConfig, scope: &WalkScope) {
         .chain(scope.exclude_dirs.iter().map(|name| format!("**/{name}")))
         .collect();
     analysis.insert("exclude".to_string(), serde_json::json!(exclude));
+}
+
+/// Sets `python.analysis.typeshedPaths` to `[path]`, merged like
+/// [`set_python_path`]; a `typeshedPaths` the manifest already set wins.
+fn set_typeshed_path(config: &mut SemanticConfig, path: &Path) {
+    let section =
+        as_object(config.settings.entry("python".to_string()).or_insert_with(|| serde_json::json!({})));
+    let analysis = as_object(section.entry("analysis").or_insert_with(|| serde_json::json!({})));
+    if analysis.contains_key("typeshedPaths") {
+        return;
+    }
+    analysis.insert("typeshedPaths".to_string(), serde_json::json!([path.to_string_lossy()]));
+}
+
+/// Whether `config` already has `python.analysis.<key>`.
+fn analysis_has(config: &SemanticConfig, key: &str) -> bool {
+    config
+        .settings
+        .get("python")
+        .and_then(|python| python.get("analysis"))
+        .is_some_and(|analysis| analysis.get(key).is_some())
 }
 
 /// `value` as an object, replacing it with an empty one when it is not one.
@@ -659,7 +731,7 @@ mod tests {
     fn the_engine_config_carries_the_walks_exclude_list() {
         let (_guard, root) = scoped_project("config");
         let mut config = shipped_config();
-        add_project_settings(&mut config, &root);
+        add_project_settings(&mut config, &root, Path::new("pyright-langserver"), None);
         let analysis = &config.settings["python"]["analysis"];
         let exclude: Vec<&str> = analysis["exclude"]
             .as_array()
@@ -711,6 +783,237 @@ mod tests {
         assert!(found.is_empty(), "the pruned junk/ is not tracked: {symbols}");
 
         drop(session);
+    }
+
+    #[test]
+    fn the_server_entry_is_the_managed_script_or_the_command() {
+        let node = Path::new("/managed/node/bin/node");
+        let args = vec![
+            "--max-old-space-size=4096".to_string(),
+            "/managed/servers/pyright/node_modules/pyright/langserver.index.js".to_string(),
+            "--stdio".to_string(),
+        ];
+        assert_eq!(
+            server_entry(node, &args),
+            PathBuf::from("/managed/servers/pyright/node_modules/pyright/langserver.index.js")
+        );
+        assert_eq!(
+            server_entry(Path::new(SERVER_BIN), &["--stdio".to_string()]),
+            PathBuf::from(SERVER_BIN),
+            "a PATH install is its own entry"
+        );
+    }
+
+    #[test]
+    fn the_typeshed_path_is_merged_and_the_manifests_own_wins() {
+        let mut config = SemanticConfig::new(SERVER_BIN);
+        config.settings.insert(
+            "python".to_string(),
+            serde_json::json!({ "analysis": {
+                "typeCheckingMode": "basic", "exclude": ["junk"], "extraPaths": ["mine"],
+            }}),
+        );
+        set_typeshed_path(&mut config, Path::new("/cache/pyright-typeshed/abc"));
+        assert_eq!(
+            config.settings["python"],
+            serde_json::json!({ "analysis": {
+                "typeCheckingMode": "basic", "exclude": ["junk"], "extraPaths": ["mine"],
+                "typeshedPaths": ["/cache/pyright-typeshed/abc"],
+            }})
+        );
+
+        set_typeshed_path(&mut config, Path::new("/elsewhere"));
+        assert_eq!(
+            config.settings["python"]["analysis"]["typeshedPaths"],
+            serde_json::json!(["/cache/pyright-typeshed/abc"])
+        );
+    }
+
+    /// A scratch project importing `yaml`, a fake pyright package beside it
+    /// and an empty cache root, all under one temp dir.
+    fn trimmable_project() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let guard = tempfile::Builder::new().prefix("g-mesh-py-trim-").tempdir().unwrap();
+        let base = guard.path().canonicalize().unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.py"), "import yaml\n").unwrap();
+        let entry = crate::typeshed::tests::fake_pyright(&base.join("pyright"));
+        let cache = base.join("cache");
+        (guard, root, entry, cache)
+    }
+
+    fn typeshed_paths(config: &SemanticConfig) -> Option<&serde_json::Value> {
+        config.settings.get("python")?.get("analysis")?.get("typeshedPaths")
+    }
+
+    #[test]
+    fn project_settings_point_pyright_at_a_trimmed_copy_under_the_cache() {
+        let (_guard, root, entry, cache) = trimmable_project();
+        let mut config = SemanticConfig::new(SERVER_BIN);
+        add_project_settings(&mut config, &root, &entry, Some(&cache));
+
+        let paths = typeshed_paths(&config).expect("typeshedPaths is set");
+        let copy = PathBuf::from(paths[0].as_str().unwrap());
+        assert_eq!(paths.as_array().map(Vec::len), Some(1), "{paths}");
+        assert_eq!(copy.parent(), Some(cache.join("pyright-typeshed").as_path()), "{paths}");
+        assert!(copy.join("stubs/PyYAML/yaml/__init__.pyi").is_file());
+        assert!(!copy.join("stubs/protobuf").exists());
+        assert!(config.settings["python"]["analysis"].get("exclude").is_some(), "the other settings stay");
+    }
+
+    #[test]
+    fn a_manifest_typeshed_path_wins_and_nothing_is_built() {
+        let (_guard, root, entry, cache) = trimmable_project();
+        let mut config = SemanticConfig::new(SERVER_BIN);
+        config
+            .settings
+            .insert("python".to_string(), serde_json::json!({ "analysis": { "typeshedPaths": ["/mine"] } }));
+        add_project_settings(&mut config, &root, &entry, Some(&cache));
+        assert_eq!(typeshed_paths(&config), Some(&serde_json::json!(["/mine"])));
+        assert!(!cache.exists(), "nothing is written under the cache");
+    }
+
+    #[test]
+    fn an_entry_without_a_bundled_typeshed_leaves_pyright_untrimmed() {
+        let (_guard, root, entry, cache) = trimmable_project();
+        let mut config = SemanticConfig::new(SERVER_BIN);
+        let elsewhere = entry.parent().unwrap().join("index.js");
+        add_project_settings(&mut config, &root, &elsewhere, Some(&cache));
+        assert_eq!(typeshed_paths(&config), None, "{:?}", config.settings);
+        assert!(config.settings["python"]["analysis"].get("exclude").is_some(), "the other settings stay");
+    }
+
+    /// Set in the child process of [`the_cache_dir_follows_its_override`]:
+    /// the cache root `probe_cache_dir` must see, or `default`.
+    const PROBE_ENV: &str = "G_MESH_SEMANTIC_TEST_PROBE";
+
+    /// [`cache_dir`] reads the process environment, so each case runs in a
+    /// child process of this test binary rather than racing other threads.
+    #[test]
+    fn the_cache_dir_follows_its_override() {
+        let guard = tempfile::tempdir().unwrap();
+        let mine = guard.path().join("mine");
+        let cases: [(Option<&std::ffi::OsStr>, &std::ffi::OsStr); 3] = [
+            (Some(mine.as_os_str()), mine.as_os_str()),
+            (Some(std::ffi::OsStr::new("")), std::ffi::OsStr::new("default")),
+            (None, std::ffi::OsStr::new("default")),
+        ];
+        for (value, expected) in cases {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["semantic::tests::probe_cache_dir", "--exact", "--ignored", "--nocapture"])
+                .env(PROBE_ENV, expected);
+            match value {
+                Some(value) => command.env(CACHE_DIR_ENV, value),
+                None => command.env_remove(CACHE_DIR_ENV),
+            };
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{CACHE_DIR_ENV}={value:?}:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_cache_dir_follows_its_override"]
+    fn probe_cache_dir() {
+        let Some(expected) = std::env::var_os(PROBE_ENV) else {
+            return;
+        };
+        let default = g_mesh_plugin_sdk_lsp::servers_dir()
+            .and_then(|servers| servers.parent().map(|home| home.join("cache")));
+        if expected == "default" {
+            assert_eq!(cache_dir(), default);
+        } else {
+            assert_eq!(cache_dir(), Some(PathBuf::from(expected)));
+        }
+    }
+
+    /// The config [`prepare`] builds, with the trimmed copies under `cache`
+    /// instead of [`cache_dir`].
+    fn prepared_with_cache(root: &Path, cache: &Path) -> SemanticConfig {
+        let mut config = shipped_config();
+        let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS).expect("a pyright to run");
+        let mut args = resolved.prefix_args;
+        args.extend(config.args.iter().cloned());
+        let entry = server_entry(&resolved.command, &args);
+        config.command = resolved.command;
+        config.args = args;
+        add_project_settings(&mut config, root, &entry, Some(cache));
+        config
+    }
+
+    /// The definition of `loader.get_single_data()` in `app/main.py`, whose
+    /// receiver is typed only by the PyYAML stub.
+    const YAML_RECEIVER: &str = "\
+from yaml.loader import SafeLoader
+
+
+def run(loader: SafeLoader) -> None:
+    loader.get_single_data()
+";
+
+    fn definition_of_the_yaml_call(root: &Path, config: &SemanticConfig) -> serde_json::Value {
+        let mut session = lsp::Session::start(root, config);
+        let main = root.join("app/main.py");
+        let uri = lsp::uri(&main);
+        session.notify(
+            "textDocument/didOpen",
+            serde_json::json!({ "textDocument": {
+                "uri": uri, "languageId": LANGUAGE, "version": 1,
+                "text": std::fs::read_to_string(&main).unwrap(),
+            }}),
+        );
+        let definition = session.request(
+            "textDocument/definition",
+            serde_json::json!({ "textDocument": { "uri": uri }, "position": { "line": 4, "character": 12 } }),
+        );
+        drop(session);
+        definition
+    }
+
+    /// A real pyright handed the trimmed copy resolves a receiver typed by a
+    /// kept stub into that copy, not into its bundled typeshed; with the stub
+    /// left out (the project started importing it after the copy was
+    /// built) the request still completes, with no stub target. Ignored by
+    /// default because it needs `pyright-langserver`:
+    /// `cargo test -p g-mesh-plugin-python -- --ignored`.
+    #[test]
+    #[ignore = "needs pyright-langserver on PATH"]
+    fn real_pyright_resolves_a_kept_stub_through_the_trimmed_copy() {
+        let guard = tempfile::Builder::new().prefix("g-mesh-py-trim-real-").tempdir().unwrap();
+        let base = guard.path().canonicalize().unwrap();
+        let cache = base.join("cache");
+
+        let kept = base.join("kept");
+        std::fs::create_dir_all(kept.join("app")).unwrap();
+        std::fs::write(kept.join("app/main.py"), YAML_RECEIVER).unwrap();
+        let config = prepared_with_cache(&kept, &cache);
+        let copy = typeshed_paths(&config).expect("a trimmed copy")[0].as_str().unwrap().to_string();
+        assert!(Path::new(&copy).join("stubs/PyYAML").is_dir(), "{copy}");
+        let definition = definition_of_the_yaml_call(&kept, &config);
+        let text = definition.to_string();
+        assert!(
+            text.contains(&format!("{copy}/stubs/PyYAML/yaml/constructor.pyi")),
+            "resolved through the trimmed copy: {definition}"
+        );
+
+        let dropped = base.join("dropped");
+        std::fs::create_dir_all(dropped.join("app")).unwrap();
+        std::fs::write(dropped.join("app/main.py"), "x = 1\n").unwrap();
+        let config = prepared_with_cache(&dropped, &cache);
+        let copy = typeshed_paths(&config).expect("a trimmed copy")[0].as_str().unwrap().to_string();
+        assert!(!Path::new(&copy).join("stubs/PyYAML").exists(), "{copy}");
+        std::fs::write(dropped.join("app/main.py"), YAML_RECEIVER).unwrap();
+        let definition = definition_of_the_yaml_call(&dropped, &config);
+        let text = definition.to_string();
+        assert!(
+            !text.contains("PyYAML") && !text.contains("typeshed-fallback"),
+            "no stub target: {definition}"
+        );
     }
 
     /// Just enough of an LSP client over stdio for the real-pyright test.

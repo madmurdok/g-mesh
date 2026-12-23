@@ -1,0 +1,8 @@
+stage	repeat	real_s	user_s	sys_s	load_before
+cold	1	149.17	554.14	75.26	5.24 4.26 4.41
+touch:core/src/cli/mod.rs	1	5.49	2.10	1.54	2.93 14.74 23.48
+touch:core/src/mcp/mod.rs	1	2.71	1.84	1.09	2.94 11.00 20.90
+touch:core-embed/src/lib.rs	1	3.62	2.19	1.56	2.98 5.84 15.05
+probe:core/src/cli/mod.rs	1	2.90	1.97	1.05	2.57 4.94 13.63
+probe:core/src/mcp/mod.rs	1	3.26	2.13	1.14	2.89 4.56 12.90
+probe:core-embed/src/lib.rs	1	7.70	2.67	2.26	2.86 3.59 9.09

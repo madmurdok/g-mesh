@@ -16,13 +16,14 @@ use std::path::{Path, PathBuf};
 /// Core's `src` and those of the crates core re-exports, each with the
 /// module path core names its files under: a path below is that prefix plus
 /// the file's path relative to its `src`. `g-mesh-embed` is re-exported
-/// whole as `embedding`.
-fn srcs() -> [(PathBuf, &'static str); 3] {
+/// whole as `embedding`, `g-mesh-mcp` as `mcp`.
+fn srcs() -> [(PathBuf, &'static str); 4] {
     let core = Path::new(env!("CARGO_MANIFEST_DIR"));
     [
         (core.join("src"), ""),
         (core.join("../core-index/src"), ""),
         (core.join("../core-embed/src"), "embedding/"),
+        (core.join("../core-mcp/src"), "mcp/"),
     ]
 }
 

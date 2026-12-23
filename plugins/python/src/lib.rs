@@ -22,3 +22,4 @@ pub(crate) mod census;
 pub mod extractor;
 pub mod project;
 pub mod semantic;
+pub(crate) mod typeshed;

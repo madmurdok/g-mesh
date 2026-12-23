@@ -236,6 +236,7 @@ fn indexing_reaches_no_network_and_writes_nothing_under_the_root() {
     let root = scratch.0.join("project");
     write_fixture(&root, &python, &sink.url);
     std::env::set_current_dir(&root).unwrap();
+    std::env::set_var(semantic::CACHE_DIR_ENV, scratch.0.join("cache"));
     let before = snapshot(&root);
 
     let project = ProjectContext::load(&root).expect("the fixture is a loadable Python project");

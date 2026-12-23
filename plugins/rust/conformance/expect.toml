@@ -295,7 +295,7 @@ expect = [
 # not lost, only filed elsewhere: they are on `shapes::Shape::area`'s page
 # directly above, and `[[implementations]] shapes::Shape` below is the edge
 # that gets a reader from this anchor to that one. The page's `overrides`
-# field (`core/src/mcp/overrides.rs`) is where a session is told so, by naming
+# field (`core-mcp/src/overrides.rs`) is where a session is told so, by naming
 # `shapes::Shape::area` - and this file must never grow an entry asserting a
 # *count* of the calls that are missing here.
 #

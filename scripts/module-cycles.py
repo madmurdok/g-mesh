@@ -2,9 +2,9 @@
 """Module-level dependency cycles of the core crate (top-level modules under core/src).
 
 The modules `core/src/lib.rs` re-exports from the crates split out of core (`FACADE_CRATES`:
-g-mesh-base, g-mesh-index, g-mesh-embed) are modules of the same graph, read from those crates'
-sources; there a `g_mesh_base::X` or `g_mesh_index::X` path is an edge like `crate::X`. A crate
-re-exported whole as one module (`pub use g_mesh_embed as embedding;`) is that one module: every
+g-mesh-base, g-mesh-index, g-mesh-embed, g-mesh-mcp) are modules of the same graph, read from
+those crates' sources; there a `g_mesh_base::X` or `g_mesh_index::X` path is an edge like
+`crate::X`. A crate re-exported whole as one module (`pub use g_mesh_embed as embedding;`) is that one module: every
 file of it belongs to it, its own `crate::` paths stay inside it, and `g_mesh_embed::...` names it.
 
 An edge A -> B means code in top-level module A refers to `crate::B` (A != B), either in a
@@ -200,6 +200,7 @@ FACADE_CRATES = {
     "g_mesh_base": os.path.join(_SCRIPTS, "..", "core-base", "src"),
     "g_mesh_index": os.path.join(_SCRIPTS, "..", "core-index", "src"),
     "g_mesh_embed": os.path.join(_SCRIPTS, "..", "core-embed", "src"),
+    "g_mesh_mcp": os.path.join(_SCRIPTS, "..", "core-mcp", "src"),
 }
 
 # A FACADE_CRATES crate `lib.rs` re-exports whole, as one module.

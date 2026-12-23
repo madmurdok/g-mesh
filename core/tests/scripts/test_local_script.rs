@@ -278,7 +278,7 @@ fn a_none_selection_reports_no_sections_and_never_calls_cargo() {
 /// `core-it`, not every core section as CI's call does.
 #[test]
 fn an_mcp_change_selects_only_the_mcp_section_and_the_integration_tests() {
-    let (_dir, file) = paths_file(&["core/src/mcp/mod.rs"]);
+    let (_dir, file) = paths_file(&["core-mcp/src/lib.rs"]);
     let (output, _) = run_local(&["--paths-from", &file], &[]);
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
     assert!(
@@ -290,7 +290,7 @@ fn an_mcp_change_selects_only_the_mcp_section_and_the_integration_tests() {
 
 #[test]
 fn the_lib_part_runs_the_listed_names_in_one_process_and_nextest_runs_the_rest() {
-    let (_dir, file) = paths_file(&["core/src/mcp/mod.rs"]);
+    let (_dir, file) = paths_file(&["core-mcp/src/lib.rs"]);
     let (output, calls) = run_local(&["--paths-from", &file], &[]);
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
 
@@ -334,7 +334,7 @@ fn the_lib_part_runs_the_listed_names_in_one_process_and_nextest_runs_the_rest()
 /// `cargo test -p`, with only that crate's names.
 #[test]
 fn each_crate_runs_its_own_names_in_its_own_process() {
-    let (_dir, file) = paths_file(&["core/src/mcp/mod.rs"]);
+    let (_dir, file) = paths_file(&["core-mcp/src/lib.rs"]);
     let (output, calls) = run_local(&["--paths-from", &file], &[("FAKE_LIST_SDK", "1")]);
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
     let tests: Vec<_> = calls_of(&calls, &["test"]).into_iter().map(|c| c.args.clone()).collect();
@@ -360,7 +360,7 @@ fn each_crate_runs_its_own_names_in_its_own_process() {
 
 #[test]
 fn per_process_makes_no_cargo_test_call_and_runs_every_selected_test_under_nextest() {
-    let (_dir, file) = paths_file(&["core/src/mcp/mod.rs"]);
+    let (_dir, file) = paths_file(&["core-mcp/src/lib.rs"]);
     let (output, calls) = run_local(&["--per-process", "--paths-from", &file], &[]);
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
     assert!(
@@ -379,7 +379,7 @@ fn per_process_makes_no_cargo_test_call_and_runs_every_selected_test_under_nexte
 
 #[test]
 fn a_failing_lib_part_fails_the_run_and_skips_nextest_unless_keep_going() {
-    let (_dir, file) = paths_file(&["core/src/mcp/mod.rs"]);
+    let (_dir, file) = paths_file(&["core-mcp/src/lib.rs"]);
     let failing = [("FAKE_CARGO_TEST_EXIT", "101")];
 
     let (output, calls) = run_local(&["--paths-from", &file], &failing);
@@ -425,7 +425,7 @@ fn full_runs_every_section_in_two_parts_under_the_ci_profile_with_every_seed_the
     let lib_filter = lists[0].value_of("-E");
     assert!(lib_filter.contains("two_languages_spawn_at_the_same_time"), "{lib_filter}");
     assert!(
-        lib_filter.contains("& (not ( (binary_id(g-mesh) & test(=mcp::response_bound_tests::"),
+        lib_filter.contains("& (not ( (binary_id(g-mesh-mcp) & test(=response_bound_tests::"),
         "{lib_filter}"
     );
     let tests = calls_of(&calls, &["test"]);

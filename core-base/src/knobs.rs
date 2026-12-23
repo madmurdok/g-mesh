@@ -342,7 +342,8 @@ mod tests {
 
     /// The `src` directories, relative to the workspace root, whose
     /// environment reads must go through this table.
-    const SCANNED_SRC_DIRS: [&str; 4] = ["core-base/src", "core-index/src", "core-embed/src", "core/src"];
+    const SCANNED_SRC_DIRS: [&str; 5] =
+        ["core-base/src", "core-index/src", "core-embed/src", "core-mcp/src", "core/src"];
 
     /// Files and directories under `src` that are test code as a whole.
     fn is_test_path(path: &Path) -> bool {

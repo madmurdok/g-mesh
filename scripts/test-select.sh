@@ -28,7 +28,7 @@
 #   its lib tests run in `core-rest`, and every core module builds on it.
 # - A change under `core/` selects every core section; one under
 #   `core/tests/log_line/` (which the SDK's tests include) adds `sdk`. With
-#   `--narrow` only: `core/src/cli/` or `core/src/mcp/` selects that module's
+#   `--narrow` only: `core/src/cli/` or `core-mcp/src/` selects that module's
 #   lib section and `core-it` (`cli/` also `core-rest`: a storage test calls
 #   `cli::status::index_status`); `core/tests/it/` selects `core-it`;
 #   `core/tests/scripts/` selects `core-it` and `core-scripts`; any other
@@ -40,6 +40,9 @@
 #   `core-scripts`. Its lib tests run in `core-graph` and `core-rest`.
 # - `core-embed/` (the embedding layer split out of core) is selected as
 #   `core-index/` is. Its lib tests run in `core-rest`.
+# - `core-mcp/` (the MCP layer split out of core) is selected as `core/` is:
+#   every core section; with `--narrow` a `core-mcp/src/` path selects as
+#   above. Its lib tests run in `core-mcp`.
 # - SCRIPTS_CLOSURE holds every core source file the `g-mesh::scripts` tests
 #   reach (they use only `plugin_manifest::read_manifest` and
 #   `languages::CATALOGUE`); a new core use in core/tests/scripts extends it.
@@ -184,7 +187,8 @@ classify() {
 	# Leaf modules, local runs only: their lib tests and the integration tests,
 	# not the rest of the lib (docs/adr/0031-local-test-runs.md).
 	core/src/cli/*) if [ -n "$narrow" ]; then add core-cli core-rest core-it; else add "${CORE[@]}"; fi ;;
-	core/src/mcp/*) if [ -n "$narrow" ]; then add core-mcp core-it; else add "${CORE[@]}"; fi ;;
+	core-mcp/src/*) if [ -n "$narrow" ]; then add core-mcp core-it; else add "${CORE[@]}"; fi ;;
+	core-mcp/*) add "${CORE[@]}" ;;
 	# SCRIPTS_CLOSURE
 	core/src/lib.rs | core-index/src/lib.rs | core/src/log.rs | core-index/src/languages.rs | core-index/src/languages/* | \
 		core-index/src/plugin_manifest.rs | core-index/src/plugin_manifest/* | core/src/project_walk.rs | \

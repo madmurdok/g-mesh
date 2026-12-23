@@ -1395,8 +1395,8 @@ mod tests {
 
     /// The invariant this module exists under: nothing else that ships can
     /// reach the network, because no other file under `src/` of this crate,
-    /// `core-index`, `core-base` or `core-embed` mentions the HTTP client at
-    /// all. Asserted over the source tree rather than trusted, because the
+    /// `core-index`, `core-base`, `core-embed` or `core-mcp` mentions the HTTP
+    /// client at all. Asserted over the source tree rather than trusted, because the
     /// failure it guards against - a well-meaning "the model is missing, let
     /// me fetch it" inside `search_code` or the daemon - looks like a helpful
     /// change at review time.
@@ -1410,6 +1410,7 @@ mod tests {
             manifest.join("../core-index/src"),
             manifest.join("../core-base/src"),
             manifest.join("../core-embed/src"),
+            manifest.join("../core-mcp/src"),
         ];
 
         let mut offenders = Vec::new();

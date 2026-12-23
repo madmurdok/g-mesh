@@ -13,8 +13,8 @@
 //!     from `plugins/<p>/plugin.toml`), names `plugins/<p>` or
 //!     `g-mesh-plugin-<p>`; or, for a fixture dir, a file with such an
 //!     extension (for typescript, also `tsconfig.json` and `package.json`);
-//! (c) a lib test module of core, `g-mesh-index` (`core-index/src`) or
-//!     `g-mesh-embed` (`core-embed/src`) reads
+//! (c) a lib test module of core, `g-mesh-index` (`core-index/src`),
+//!     `g-mesh-embed` (`core-embed/src`) or `g-mesh-mcp` (`core-mcp/src`) reads
 //!     `../plugins` or uses `typescript_manifest`,
 //!     `bundled_roots` or `PluginProcess::spawn`, and has no `lib:` row (an
 //!     explicit `none` row says it only reads `plugin.toml`);
@@ -358,7 +358,7 @@ fn violations(root: &Path) -> Vec<String> {
     }
 
     // (c) lib test modules that read plugins/ or start a plugin need a lib row.
-    let tests: Vec<LibTest> = ["core/src", "core-index/src", "core-embed/src"]
+    let tests: Vec<LibTest> = ["core/src", "core-index/src", "core-embed/src", "core-mcp/src"]
         .iter()
         .flat_map(|src| lib_tests(&root.join(src)))
         .collect();
