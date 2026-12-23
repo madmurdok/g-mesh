@@ -12,7 +12,7 @@
 # Each probe row appends `#[allow(dead_code)] const GM744_PROBE: u32 = <repeat>;` to the file
 # (different value per repeat), builds, and `git checkout -- <file>` restores it; an exit trap
 # restores the files so an interrupted run leaves no edit.
-# Env: EXTRA_FILE (optional, repo-relative path added as a fourth touch/probe row),
+# Env: EXTRA_FILE (optional, space-separated repo-relative paths added as further touch/probe rows),
 #      COOLDOWN (seconds slept before each recorded build, default 0),
 #      LOAD_MAX (default empty = off; after COOLDOWN wait until the 1-minute load is below it, max 20 min),
 #      REPEATS (default 3), OUT (default <repo>/docs/results/GM-744/run-<date>).
@@ -38,7 +38,8 @@ export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.97.1
 export RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER=""
 export CARGO_TARGET_DIR="${TARGET:-/Users/valentin/Projects/ClaudeProjects/.data/g-mesh/GM-744/target-measure}"
 TOUCHES=(core/src/cli/mod.rs core/src/mcp/mod.rs core/src/storage/mod.rs)
-[ -z "${EXTRA_FILE:-}" ] || TOUCHES+=("$EXTRA_FILE")
+# shellcheck disable=SC2206 # EXTRA_FILE is a space-separated list of repo-relative paths
+[ -z "${EXTRA_FILE:-}" ] || TOUCHES+=(${EXTRA_FILE})
 PKG=(-p g-mesh --lib)
 # A default touch point that a split moved out of the repo path is skipped, not fatal.
 _t=()

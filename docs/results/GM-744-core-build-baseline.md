@@ -187,3 +187,21 @@ Readings:
 ### Gate for step 5 (GM-749)
 
 Step 4 did not cut the cold build (98.6 s vs 99.4 s) and did not cut the embedding edit (it costs 0.2-0.3 s more, near noise). It cut core-only edits (cli, mcp) by about 0.3-0.4 s real and 10% user time, with the direction consistent across rows but the size within the run-to-run spread of loaded samples. Most of the rebuild gain was already taken by steps 2-3. The numbers do not support step 5 on build-time grounds alone: another 0.3 s per core edit at best, against a 3 s rebuild. If step 5 is justified, it is by other reasons (boundaries, ownership), not build time.
+
+## Step 5 (GM-749, g-mesh-mcp)
+
+Measured 2026-12-22/23 with the step-4r protocol: toolchain 1.97.1 (the script's pin, kept for comparability; CI is now on 1.100.1), sccache off, `COOLDOWN=60`, `LOAD_MAX=3`, one `*.noindex` target dir per arm, `REPEATS=1`. Arm A "after step 5": `df241778` (`core-mcp/` is crate `g-mesh-mcp`). Arm B "control, before step 5": `release-4.41.0` (`5c7bf677`, mcp still in `core/src/mcp`). Order: cold + round 0 for A then B, then rounds 1-3 (`--no-cold`), each A then B: 1 cold run per arm, 4 samples per other row. Raw runs: `GM-744/run-2026-12-22-step5-<arm>-<round>/` (summary and time files; build logs not kept), combined `GM-744/step5-combined.tsv`. Script change: `EXTRA_FILE` takes a space-separated list (needed for the two extra touch points). Touch points: `core/src/cli/mod.rs`, `core-embed/src/lib.rs` (both arms), mcp root (`core-mcp/src/lib.rs` in A, `core/src/mcp/mod.rs` in B); `core/src/storage/mod.rs` is absent in both.
+
+Machine state: nothing else building; load before builds 2.3-3.0 on most samples, but some were 3.5-9.6 (the 20-minute `LOAD_MAX` wait gave up) and the B cold build started at load 5.24. The run ended at load 2.7 (`uptime` at the end). Seconds, real, median of 4 (min in brackets), user / sys medians from `/usr/bin/time -p`:
+
+| Stage | A (step 5) | B (control) | A - B median | A user / sys | B user / sys |
+|---|---|---|---|---|---|
+| cold, `--timings` (1 run) | 89.36 (load 2.8) | 149.17 (load 5.2) | not comparable | 417 / 52 | 554 / 75 |
+| touch cli | 2.94 [1.98] | 4.46 [2.62] | -1.5 | 1.33 / 1.08 | 2.06 / 1.41 |
+| touch mcp root | 5.65 [2.81] | 3.19 [2.62] | +2.5 (min +0.2) | 2.29 / 2.25 | 1.92 / 1.19 |
+| touch embedding | 6.21 [3.40] | 4.88 [3.07] | +1.3 (min +0.3) | 2.58 / 2.75 | 2.24 / 1.80 |
+| probe cli | 2.92 [2.06] | 3.58 [2.76] | -0.7 | 1.44 / 1.09 | 2.10 / 1.25 |
+| probe mcp | 4.57 [3.63] | 3.33 [2.76] | +1.2 (min +0.9) | 3.42 / 2.49 | 2.04 / 1.12 |
+| probe embedding | 6.24 [3.86] | 5.60 [3.38] | +0.6 (min +0.5) | 2.97 / 2.79 | 2.60 / 1.92 |
+
+Reading vs step 4: the cold build cannot be compared here (B started at load 5.2 and took 149 s against A's 89 s at load 2.8; step 4 had both at about 99 s), so step 5 shows no cold effect either way. Core-only edits (cli) are cheaper again, by 0.7-1.5 s median and 0.6-0.7 s min, user time 1.3-1.4 s vs 2.1 s (about -35%): more than step 4's 0.3-0.4 s, because core now holds less code. Edits to the moved module are not cheaper: touching or changing the mcp root costs the same or more after the move (minimum 2.81 vs 2.62 s touch, 3.63 vs 2.76 s probe), since the edit rebuilds `g-mesh-mcp` and then core; the A medians are inflated by loaded samples (sys 2-2.8 s vs 1.1-1.2 s). The embedding row, whose code did not move, shows A slower by 0.3-0.5 s at the minimum with higher sys time, which suggests a residual machine effect on arm A of about that size rather than a step-5 cost. Net: step 5 cut core-only incremental time by roughly a third in user time and did not cut the cold build or the mcp edit loop.
