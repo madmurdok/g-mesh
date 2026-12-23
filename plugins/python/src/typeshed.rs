@@ -903,8 +903,21 @@ import real
         assert!(names_in(&dir).is_empty(), "no copy and no staging dir: {:?}", names_in(&dir));
     }
 
+    /// Sets `path`'s mtime to `now - by`; `path` may be a file or a directory.
+    /// Windows refuses a time change through a read-only handle and opens a
+    /// directory only with backup semantics, so the handle asks for both there.
     fn age(path: &Path, by: Duration, now: SystemTime) {
-        fs::File::open(path).unwrap().set_modified(now - by).unwrap();
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(path).unwrap().set_modified(now - by).unwrap();
     }
 
     #[test]
