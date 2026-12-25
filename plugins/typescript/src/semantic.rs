@@ -571,3 +571,5 @@ mod tests {
 
 #[cfg(test)]
 mod managed_tests;
+#[cfg(test)]
+mod native_tests;

@@ -3082,7 +3082,9 @@ struct Overloads {
     e_x: String,
 }
 
-fn stubs(first_line: u32) -> Vec<g_mesh_plugin_sdk::wire::WireDeclaration> {
+/// The three declarations of an overload set starting at `first_line`, each
+/// carrying a signature of its own when `signed`.
+fn signed_stubs(first_line: u32, signed: bool) -> Vec<g_mesh_plugin_sdk::wire::WireDeclaration> {
     (0..3)
         .map(|ordinal| g_mesh_plugin_sdk::wire::WireDeclaration {
             ordinal,
@@ -3090,21 +3092,29 @@ fn stubs(first_line: u32) -> Vec<g_mesh_plugin_sdk::wire::WireDeclaration> {
             start_col: 0,
             end_line: first_line + ordinal,
             end_col: 10,
-            signature: None,
+            signature: signed.then(|| format!("f(x: T{ordinal})")),
             has_body: ordinal == 2,
         })
         .collect()
 }
 
 fn overload_fixture(scratch: &Scratch, sites: &[OSite]) -> Overloads {
-    scratch.write("src/o.toy", O_TOY);
+    overload_fixture_with(scratch, sites, O_TOY, false)
+}
+
+/// [`overload_fixture`] with the text of `o.toy` and whether its declarations
+/// carry signatures chosen.
+fn overload_fixture_with(scratch: &Scratch, sites: &[OSite], o_toy: &str, signed: bool) -> Overloads {
+    scratch.write("src/o.toy", o_toy);
     scratch.write("src/c.toy", C_TOY);
     let mut index = SdkIndex::new();
 
     let o = RelPath::new("src/o.toy");
     let mut builder = FileGraphBuilder::new("toy", "toy-parser", &o);
     builder.file_node(range(0, 0, 7, 0));
-    for (name, line, declarations) in [("f", 0, stubs(0)), ("g", 3, Vec::new()), ("m", 4, stubs(4))] {
+    let declared =
+        [("f", 0, signed_stubs(0, signed)), ("g", 3, Vec::new()), ("m", 4, signed_stubs(4, signed))];
+    for (name, line, declarations) in declared {
         let col = if name == "g" { 3 } else { NAME_COL };
         builder.add_node(
             NodeSpec::new(NodeKind::Function, name, format!("o::{name}"), range(line, col, line, col + 1))
@@ -3116,7 +3126,7 @@ fn overload_fixture(scratch: &Scratch, sites: &[OSite]) -> Overloads {
     }
     let o_graph = builder.finish();
     let f = o_graph.nodes.iter().find(|node| node.name == "f").unwrap().clone();
-    index.insert(o, O_TOY.to_string(), o_graph);
+    index.insert(o, o_toy.to_string(), o_graph);
 
     let c = RelPath::new("src/c.toy");
     let mut builder = FileGraphBuilder::new("toy", "toy-parser", &c);
@@ -5017,4 +5027,249 @@ fn a_skipped_untyped_call_leaves_untyped_calls_when_nothing_is_asked() {
     assert!(answer.complete, "nothing to ask starts no server: {:?}", answer.reason);
     assert_eq!(answer.unfinished, Some(files(&[])));
     assert_eq!(re_sent(&answer), BTreeMap::from([(caller, Vec::new())]));
+}
+
+// --- signatureHelp overload binding and param-less shutdown (GM-518) --------
+
+use g_mesh_plugin_sdk_lsp::OverloadDisambiguation::SignatureHelp as BySignature;
+
+/// Where the `signatureHelp` for `site` is asked: one past its call's `(`.
+fn paren_of(site: OSite) -> (u32, u32) {
+    let (line, col) = site.at();
+    // `f(` and `m(` both put the `(` one past a one-letter name.
+    (line, col + 2)
+}
+
+/// A scripted `signatureHelp` result at `site`'s call paren.
+fn signature_at(scratch: &Scratch, site: OSite, result: Value) -> Value {
+    let (line, character) = paren_of(site);
+    json!({ "uri": scratch.uri("src/c.toy"), "line": line, "character": character, "signatureHelp": result })
+}
+
+/// A `signatureHelp` result of `count` signatures with `active` selected.
+fn signatures(count: usize, active: Option<u64>) -> Value {
+    let list: Vec<Value> = (0..count).map(|n| json!({ "label": format!("f(x: T{n})") })).collect();
+    match active {
+        Some(active) => json!({ "signatures": list, "activeSignature": active, "activeParameter": 0 }),
+        None => json!({ "signatures": list }),
+    }
+}
+
+fn signed_fixture(scratch: &Scratch, sites: &[OSite]) -> Overloads {
+    overload_fixture_with(scratch, sites, O_TOY, true)
+}
+
+/// **GM-518, binding.** A call answered with the whole set of a generic
+/// overload is told apart by `signatureHelp` just inside its `(`: the server
+/// names the stubs it considered, in source order, and the `activeSignature`
+/// one is bound. Two calls, two different overloads, `E_f` retracted; the
+/// implementation is not among the signatures, no hover is sent, and the
+/// signatureHelp is asked once per call.
+///
+/// Control: `choose_overload` never returns `SignatureHelp` (both calls
+/// unbound, `E_f` re-sent).
+#[test]
+fn calls_told_apart_by_signature_help_bind_the_active_signature() {
+    let scratch = Scratch::new("gm518-sighelp-function");
+    let fixture = signed_fixture(&scratch, &[OSite::F1, OSite::Fs]);
+    let answers = vec![
+        at_site(&scratch, OSite::F1, &[0, 1, 2], None),
+        at_site(&scratch, OSite::Fs, &[0, 1, 2], None),
+        signature_at(&scratch, OSite::F1, signatures(2, Some(0))),
+        signature_at(&scratch, OSite::Fs, signatures(2, Some(1))),
+    ];
+    let (mut bridge, log) = overload_bridge(&scratch, answers, BySignature, 4);
+
+    let answer = pass(&mut bridge, &fixture.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(
+        bound(&answer),
+        vec![(fixture.caller.clone(), 0), (fixture.caller.clone(), 1)],
+        "{:#?}",
+        answer.diff
+    );
+    retracted(&answer, &fixture.e_f, "both calls bound by signatureHelp");
+    assert_eq!(asked(&log, "textDocument/signatureHelp"), 2);
+    assert_eq!(asked(&log, "textDocument/hover"), 0);
+}
+
+/// **GM-518, receiver call.** An untyped receiver call onto an overload set
+/// takes the same hop and binds the active signature.
+///
+/// Control: in `record_answer`'s `Ask::Definition` branch, skip the overload
+/// choice for a `ReceiverCall` (no ordinal, the plain edge).
+#[test]
+fn a_receiver_call_onto_an_overload_set_binds_by_signature_help() {
+    let scratch = Scratch::new("gm518-sighelp-receiver");
+    let fixture = signed_fixture(&scratch, &[OSite::M]);
+    let answers = vec![
+        at_site(&scratch, OSite::M, &[4, 5, 6], None),
+        signature_at(&scratch, OSite::M, signatures(2, Some(1))),
+    ];
+    let (mut bridge, log) = overload_bridge(&scratch, answers, BySignature, 4);
+
+    let answer = pass(&mut bridge, &fixture.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(bound(&answer), vec![(fixture.caller.clone(), 1)], "{:#?}", answer.diff);
+    assert_eq!(asked(&log, "textDocument/signatureHelp"), 1);
+}
+
+/// **GM-518.** A definition naming one declaration binds it directly: no
+/// signatureHelp is asked even though the manifest allows it.
+///
+/// Control: in `choose_overload`'s `1 =>` arm, return `Choice::SignatureHelp`.
+#[test]
+fn a_definition_naming_one_declaration_asks_no_signature_help() {
+    let scratch = Scratch::new("gm518-sighelp-single");
+    let fixture = signed_fixture(&scratch, &[OSite::Fs]);
+    let answers = vec![
+        at_site(&scratch, OSite::Fs, &[1], None),
+        signature_at(&scratch, OSite::Fs, signatures(2, Some(0))),
+    ];
+    let (mut bridge, log) = overload_bridge(&scratch, answers, BySignature, 4);
+
+    let answer = pass(&mut bridge, &fixture.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(bound(&answer), vec![(fixture.caller.clone(), 1)]);
+    assert_eq!(asked(&log, "textDocument/signatureHelp"), 0);
+}
+
+/// **GM-518, fail-closed 3 and 4 (an answer that cannot be trusted).** The
+/// server says something, but not "one of these stubs, this one": a count
+/// that differs from the stubs', an `activeSignature` that is missing or out
+/// of range. The call stays unbound and keeps its structural edge.
+///
+/// Controls: in `Answers::signature_helped`, drop the `count ==
+/// done.candidates.len()` test (the three-signature case binds); drop
+/// `(active as usize) < count` (the out-of-range case panics or binds).
+#[test]
+fn a_signature_help_answer_that_does_not_fit_the_stubs_binds_nothing() {
+    for (case, result) in [
+        ("three signatures for two stubs", signatures(3, Some(0))),
+        ("one signature for two stubs", signatures(1, Some(0))),
+        ("no activeSignature", signatures(2, None)),
+        ("activeSignature past the end", signatures(2, Some(2))),
+        ("a negative activeSignature", {
+            let mut negative = signatures(2, Some(0));
+            negative["activeSignature"] = json!(-1);
+            negative
+        }),
+    ] {
+        let scratch = Scratch::new("gm518-sighelp-mismatch");
+        let fixture = signed_fixture(&scratch, &[OSite::Fs]);
+        let answers =
+            vec![at_site(&scratch, OSite::Fs, &[0, 1, 2], None), signature_at(&scratch, OSite::Fs, result)];
+        let (mut bridge, log) = overload_bridge(&scratch, answers, BySignature, 4);
+
+        let answer = pass(&mut bridge, &fixture.index);
+        assert!(answer.complete, "{case}: {:?}", answer.reason);
+        assert!(bound(&answer).is_empty(), "{case}: {:#?}", answer.diff);
+        kept(&answer, &fixture.e_f, case);
+        assert_eq!(asked(&log, "textDocument/signatureHelp"), 1, "{case}: the question was asked");
+    }
+}
+
+/// **GM-518, an empty answer.** `null`, or no signatures, never binds.
+#[test]
+fn an_empty_signature_help_answer_binds_nothing() {
+    for (case, result) in [("null", Value::Null), ("empty list", json!({ "signatures": [] }))] {
+        let scratch = Scratch::new("gm518-sighelp-empty");
+        let fixture = signed_fixture(&scratch, &[OSite::Fs]);
+        let answers =
+            vec![at_site(&scratch, OSite::Fs, &[0, 1, 2], None), signature_at(&scratch, OSite::Fs, result)];
+        let (mut bridge, log) = overload_bridge(&scratch, answers, BySignature, 4);
+
+        let answer = pass(&mut bridge, &fixture.index);
+        assert!(bound(&answer).is_empty(), "{case}: {:#?}", answer.diff);
+        assert!(asked(&log, "textDocument/signatureHelp") >= 1, "{case}");
+    }
+}
+
+/// **GM-518, fail-closed 1 and 2.** No signatureHelp is asked when the
+/// declarations carry no signature of their own, when the answer does not
+/// name every stub, or when the manifest says `none`/`hover` only: the call
+/// is unbound and keeps its edge.
+///
+/// Controls: drop the `stub.signature.is_some()` test in `choose_overload`
+/// (the unsigned case asks); drop `ordinals.contains(&stub.ordinal)` (the
+/// partial case asks).
+#[test]
+fn signature_help_is_not_asked_when_the_set_cannot_be_trusted() {
+    let unsigned = |scratch: &Scratch| overload_fixture(scratch, &[OSite::Fs]);
+    let signed = |scratch: &Scratch| signed_fixture(scratch, &[OSite::Fs]);
+    type Make = dyn Fn(&Scratch) -> Overloads;
+    let cases: [(&str, &Make, &[u32], g_mesh_plugin_sdk_lsp::OverloadDisambiguation); 3] = [
+        ("stubs without signatures", &unsigned, &[0, 1, 2], BySignature),
+        ("the answer names one stub and the implementation", &signed, &[0, 2], BySignature),
+        ("the manifest asks nothing", &signed, &[0, 1, 2], NoHover),
+    ];
+    for (case, make, definitions, disambiguation) in cases {
+        let scratch = Scratch::new("gm518-sighelp-closed");
+        let fixture = make(&scratch);
+        let answers = vec![
+            at_site(&scratch, OSite::Fs, definitions, None),
+            signature_at(&scratch, OSite::Fs, signatures(2, Some(0))),
+        ];
+        let (mut bridge, log) = overload_bridge(&scratch, answers, disambiguation, 4);
+
+        let answer = pass(&mut bridge, &fixture.index);
+        assert!(answer.complete, "{case}: {:?}", answer.reason);
+        assert!(bound(&answer).is_empty(), "{case}: {:#?}", answer.diff);
+        kept(&answer, &fixture.e_f, case);
+        assert_eq!(asked(&log, "textDocument/signatureHelp"), 0, "{case}");
+    }
+}
+
+/// **GM-518, fail-closed 5 (a merged interface or any non-adjacent set).**
+/// Two signed stubs with a `}` between them are not an overload set whose
+/// signature order the server keeps; nothing is asked and nothing binds.
+///
+/// Control: `overloads_adjacent` returns `true` unconditionally (the
+/// signatureHelp is asked and the call binds).
+#[test]
+fn stubs_separated_by_a_closing_brace_are_not_asked_about() {
+    let scratch = Scratch::new("gm518-sighelp-merged");
+    let merged = O_TOY.replacen("over f int\n", "over f int }\n", 1);
+    let fixture = overload_fixture_with(&scratch, &[OSite::Fs], &merged, true);
+    let answers = vec![
+        at_site(&scratch, OSite::Fs, &[0, 1, 2], None),
+        signature_at(&scratch, OSite::Fs, signatures(2, Some(1))),
+    ];
+    let (mut bridge, log) = overload_bridge(&scratch, answers, BySignature, 4);
+
+    let answer = pass(&mut bridge, &fixture.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert!(bound(&answer).is_empty(), "{:#?}", answer.diff);
+    kept(&answer, &fixture.e_f, "a merged set");
+    assert_eq!(asked(&log, "textDocument/signatureHelp"), 0);
+}
+
+/// **GM-518, shutdown.** `shutdown` and `exit` are sent with no `params`
+/// member, for a server that rejects `"params": null` and ends only on a
+/// param-less `exit` (tsgo): each is received as `ok`, none as `null-params`.
+///
+/// Control: `message` in `client.rs` keeps `params: null` (the server logs
+/// `shutdown null-params` and `exit null-params`, ignores the exit, and is
+/// killed after the grace).
+#[test]
+fn shutdown_and_exit_are_sent_without_params() {
+    let scratch = Scratch::new("gm518-shutdown-params");
+    let fixture = signed_fixture(&scratch, &[OSite::Fs]);
+    let exits = scratch.path().join("exits.log");
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": [at_site(&scratch, OSite::Fs, &[1], None)],
+        "strictParams": true,
+        "exitOut": exits.to_string_lossy(),
+    }));
+    config.overload_disambiguation = BySignature;
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets());
+    assert!(pass(&mut bridge, &fixture.index).complete);
+
+    // Dropping the bridge runs `shutdown` then `exit` and waits for the child;
+    // one pipe keeps their order.
+    drop(bridge);
+    let received = std::fs::read_to_string(&exits).unwrap_or_default();
+    assert_eq!(received, "shutdown ok\nexit ok\n");
 }

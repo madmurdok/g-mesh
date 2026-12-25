@@ -2030,3 +2030,247 @@ fn only_a_file_with_nothing_left_to_ask_is_skipped_only() {
     assert_eq!(plan.skipped_names, 2);
     assert_eq!(asked_lines(&plan).len(), 2);
 }
+
+// --- signatureHelp overload binding (GM-518) ---------------------------------
+
+mod signature_help {
+    use super::*;
+    use crate::config::OverloadDisambiguation::{self, Hover, SignatureHelp};
+
+    /// One declaration of an overload set: `(ordinal, line, signature, has_body)`,
+    /// ten characters wide at column 0.
+    type Decl = (u32, u32, Option<&'static str>, bool);
+
+    fn set(declarations: &[Decl]) -> WireNode {
+        let declarations: Vec<WireDeclaration> = declarations
+            .iter()
+            .map(|&(ordinal, line, signature, has_body)| WireDeclaration {
+                ordinal,
+                start_line: line,
+                start_col: 0,
+                end_line: line,
+                end_col: 10,
+                signature: signature.map(str::to_string),
+                has_body,
+            })
+            .collect();
+        let mut builder = FileGraphBuilder::new("ts", "ts-parser", &RelPath::new("o.ts"));
+        let range = Range { start: Position { line: 0, col: 0 }, end: Position { line: 0, col: 10 } };
+        builder.add_node(NodeSpec::new(NodeKind::Function, "wrap", "wrap", range).declarations(declarations));
+        builder.finish().nodes.remove(0)
+    }
+
+    /// `wrap<T>(x: T[])`, `wrap<T>(x: T)`, then the implementation.
+    fn generic_set() -> WireNode {
+        set(&[
+            (0, 0, Some("wrap<T>(x: T[]): T"), false),
+            (1, 1, Some("wrap<T>(x: T): T"), false),
+            (2, 2, Some("wrap(x: any): any"), true),
+        ])
+    }
+
+    fn choice(node: &WireNode, ordinals: &[u32], disambiguation: OverloadDisambiguation) -> String {
+        let ordinals: BTreeSet<u32> = ordinals.iter().copied().collect();
+        match choose_overload(node, &ordinals, disambiguation) {
+            Choice::Bound(ordinal) => format!("bound {ordinal}"),
+            Choice::Unbound => "unbound".to_string(),
+            Choice::Hover(ordinals) => format!("hover {ordinals:?}"),
+            Choice::SignatureHelp(ordinals) => format!("signature-help {ordinals:?}"),
+        }
+    }
+
+    /// **GM-518, binding.** A whole-set answer to a generic overload asks
+    /// `signatureHelp` over the set's bodiless declarations in source order,
+    /// the implementation left out.
+    ///
+    /// Control: `choose_overload` never returns `SignatureHelp` (`Unbound`).
+    #[test]
+    fn a_whole_set_answer_over_a_generic_overload_asks_signature_help_over_the_stubs() {
+        assert_eq!(choice(&generic_set(), &[0, 1, 2], SignatureHelp), "signature-help [0, 1]");
+        assert_eq!(choice(&generic_set(), &[0, 1], SignatureHelp), "signature-help [0, 1]");
+    }
+
+    /// One bindable ordinal binds directly and asks nothing; the
+    /// implementation alone binds nothing.
+    #[test]
+    fn one_landed_ordinal_binds_without_a_question_and_an_implementation_never_binds() {
+        assert_eq!(choice(&generic_set(), &[1], SignatureHelp), "bound 1");
+        assert_eq!(choice(&generic_set(), &[2], SignatureHelp), "unbound");
+    }
+
+    /// **GM-518, fail-closed 1 and 4.** A set the answer only partly names
+    /// (a bodiless declaration missing from the landed ordinals), or a set
+    /// with one bodiless declaration, stays unbound.
+    ///
+    /// Control: drop the `ordinals.contains(&stub.ordinal)` test in
+    /// `choose_overload`.
+    #[test]
+    fn an_answer_that_does_not_name_every_stub_leaves_the_call_unbound() {
+        let three = set(&[
+            (0, 0, Some("f(x: a)"), false),
+            (1, 1, Some("f(x: b)"), false),
+            (2, 2, Some("f(x: c)"), false),
+            (3, 3, Some("f(x: any)"), true),
+        ]);
+        assert_eq!(choice(&three, &[0, 1, 3], SignatureHelp), "unbound", "stub 2 is not named");
+        assert_eq!(choice(&three, &[0, 1, 2, 3], SignatureHelp), "signature-help [0, 1, 2]");
+        let one_stub = set(&[(0, 0, Some("f(x: a)"), false), (1, 1, Some("f(x: any)"), true)]);
+        assert_eq!(choice(&one_stub, &[0, 1], SignatureHelp), "unbound", "one stub is not a set");
+    }
+
+    /// **GM-518, fail-closed 2.** Declarations of a merged interface are not
+    /// consecutive ordinals once a body-carrying or signature-less one sits
+    /// between them.
+    ///
+    /// Control: drop the `consecutive` test in `choose_overload`.
+    #[test]
+    fn stubs_that_are_not_consecutive_ordinals_leave_the_call_unbound() {
+        let gap = set(&[
+            (0, 0, Some("f(x: a)"), false),
+            (1, 1, Some("f(x: b)"), true),
+            (2, 2, Some("f(x: c)"), false),
+        ]);
+        assert_eq!(choice(&gap, &[0, 1, 2], SignatureHelp), "unbound");
+    }
+
+    /// **GM-518, fail-closed 3.** A bodiless declaration with no signature of
+    /// its own (a merged interface or namespace) leaves the call unbound.
+    ///
+    /// Control: drop the `stub.signature.is_some()` test in `choose_overload`.
+    #[test]
+    fn a_stub_with_no_signature_of_its_own_leaves_the_call_unbound() {
+        let merged = set(&[(0, 0, Some("f(x: a)"), false), (1, 1, None, false)]);
+        assert_eq!(choice(&merged, &[0, 1], SignatureHelp), "unbound");
+    }
+
+    /// `Hover` keeps asking hover over every bindable ordinal, signature or
+    /// not: the pyright path is untouched.
+    #[test]
+    fn hover_disambiguation_is_unchanged() {
+        assert_eq!(choice(&generic_set(), &[0, 1, 2], Hover), "hover [0, 1]");
+        let merged = set(&[(0, 0, None, false), (1, 1, None, false)]);
+        assert_eq!(choice(&merged, &[0, 1], Hover), "hover [0, 1]");
+        assert_eq!(choice(&merged, &[0, 1], OverloadDisambiguation::None), "unbound");
+    }
+
+    fn adjacent(source: &str, node: &WireNode, ordinals: &[u32]) -> bool {
+        overloads_adjacent(source, node, ordinals)
+    }
+
+    fn stubs_at(first: (u32, u32), second: (u32, u32)) -> WireNode {
+        let mut node = set(&[(0, first.0, Some("f(x: a)"), false), (1, second.0, Some("f(x: b)"), false)]);
+        let declarations = node.declarations.as_mut().unwrap();
+        declarations[0].end_col = first.1;
+        declarations[1].start_col = second.1;
+        node
+    }
+
+    /// **GM-518, adjacency.** Whitespace (`\r` included), `;`, both comment
+    /// forms and the modifiers a declaration carries outside its own range
+    /// may lie between two overload signatures.
+    #[test]
+    fn overloads_separated_by_space_comments_and_modifiers_are_adjacent() {
+        let node = stubs_at((0, 8), (1, 15));
+        assert!(adjacent("f(x: a);\r\nexport declare f(x: b);\n", &node, &[0, 1]));
+        assert!(adjacent(
+            "f(x: a);\n// a note\n/* and\nanother */ static async f(x: b);\n",
+            &stubs_at((0, 8), (3, 24)),
+            &[0, 1]
+        ));
+        assert!(adjacent(
+            "f(x: a)\n  public abstract override readonly f(x: b)",
+            &stubs_at((0, 7), (1, 36)),
+            &[0, 1]
+        ));
+    }
+
+    /// **GM-518, fail-closed 5 (merged interface / non-adjacent set).** A `}`
+    /// and the next `interface` between two signatures make them two
+    /// declarations of one merged interface, not one overload set.
+    ///
+    /// Control: `overloads_adjacent` returns `true` unconditionally.
+    #[test]
+    fn a_merged_interface_is_not_an_adjacent_set() {
+        let source = "interface M {\n  f(x: a): void\n}\ninterface M {\n  f(x: b): void\n}\n";
+        let mut node = set(&[(0, 1, Some("f(x: a): void"), false), (1, 4, Some("f(x: b): void"), false)]);
+        let declarations = node.declarations.as_mut().unwrap();
+        (declarations[0].start_col, declarations[0].end_col) = (2, 15);
+        (declarations[1].start_col, declarations[1].end_col) = (2, 15);
+        assert!(!adjacent(source, &node, &[0, 1]));
+        // An unknown word between the two is as bad as a brace.
+        assert!(!adjacent("f(x: a)\nconst y = 1\nf(x: b)", &stubs_at((0, 7), (2, 0)), &[0, 1]));
+        // A range outside the text, or reversed, is not adjacent either.
+        assert!(!adjacent("f(x: a)\n", &stubs_at((0, 7), (5, 0)), &[0, 1]));
+        assert!(!adjacent("f(x: a)\nf(x: b)\n", &node_reversed(), &[0, 1]));
+    }
+
+    fn node_reversed() -> WireNode {
+        let mut node = set(&[(0, 1, Some("f(x: a)"), false), (1, 0, Some("f(x: b)"), false)]);
+        node.declarations.as_mut().unwrap()[0].end_col = 7;
+        node
+    }
+
+    /// **GM-518, L2.** `,` is a separator between the members of a type
+    /// literal, so overloads there are adjacent.
+    ///
+    /// Control: drop `|| c == ','` in `overloads_adjacent`.
+    #[test]
+    fn a_comma_between_type_literal_members_keeps_them_adjacent() {
+        let source = "type T = { f(x: string): void, f(x: number): void }";
+        let mut node =
+            set(&[(0, 0, Some("f(x: string): void"), false), (1, 0, Some("f(x: number): void"), false)]);
+        let declarations = node.declarations.as_mut().unwrap();
+        (declarations[0].start_col, declarations[0].end_col) = (11, 29);
+        (declarations[1].start_col, declarations[1].end_col) = (31, 49);
+        assert!(adjacent(source, &node, &[0, 1]));
+    }
+
+    fn paren(source: &str, after: (u32, u32)) -> Option<(u32, u32)> {
+        call_paren_position(source, Position { line: after.0, col: after.1 }).map(|at| (at.line, at.col))
+    }
+
+    /// **GM-518, the `(` finder.** The position is one past the `(`: right
+    /// after the name, after a type-argument list, after whitespace and line
+    /// breaks, and after an optional call's `?.`.
+    ///
+    /// Control: in `call_paren_position`, skip no `<...>` (`gen<number>(3)`
+    /// finds `<` and returns `None`).
+    #[test]
+    fn the_paren_is_found_after_the_name_type_arguments_space_and_optional_chaining() {
+        assert_eq!(paren("wrap(1)", (0, 4)), Some((0, 5)));
+        assert_eq!(paren("gen<number>(3)", (0, 3)), Some((0, 12)));
+        assert_eq!(paren("gen<Map<string, number[]>>(m)", (0, 3)), Some((0, 27)));
+        assert_eq!(paren("gen<(a: number) => void>(f)", (0, 3)), Some((0, 25)), "`=>` closes nothing");
+        assert_eq!(paren("wrap  (1)", (0, 4)), Some((0, 7)));
+        assert_eq!(paren("wrap\n  (1)", (0, 4)), Some((1, 3)));
+        assert_eq!(paren("gen<\n  number\n>(3)", (0, 3)), Some((2, 2)));
+        assert_eq!(paren("obj.wrap?.(1)", (0, 8)), Some((0, 11)));
+        assert_eq!(paren("x\nwrap(1)", (1, 4)), Some((1, 5)), "a call below line 0 maps to its own line");
+        assert_eq!(paren("héllo(1)", (0, 5)), Some((0, 6)), "columns are characters");
+    }
+
+    /// A callee with no `(` after it - a tagged template, JSX, a bare
+    /// reference, a comparison - is not asked.
+    #[test]
+    fn no_paren_after_the_callee_is_no_question() {
+        assert_eq!(paren("tag`x`", (0, 3)), None);
+        assert_eq!(paren("wrap;", (0, 4)), None);
+        assert_eq!(paren("a < b", (0, 1)), None, "an unbalanced `<` is not a type argument list");
+        assert_eq!(paren("wrap", (0, 4)), None);
+    }
+
+    /// **GM-518, L3.** A `(` further than 64 lines from the callee's line is
+    /// not searched for; one exactly inside the bound is.
+    ///
+    /// Control: raise `CALL_SCAN_LINES` to `usize::MAX`.
+    #[test]
+    fn the_paren_search_stops_64_lines_on() {
+        let near = format!("wrap{}(1)", "\n".repeat(63));
+        let far = format!("wrap{}(1)", "\n".repeat(64));
+        assert_eq!(paren(&near, (0, 4)), Some((63, 1)));
+        assert_eq!(paren(&far, (0, 4)), None);
+        // An unbalanced `<` runs to the end of the file in the worst case.
+        let runaway = format!("a <{}\nb)", "\n".repeat(1000));
+        assert_eq!(paren(&runaway, (0, 1)), None);
+    }
+}

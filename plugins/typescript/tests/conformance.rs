@@ -118,6 +118,23 @@ fn semantic() -> PluginCheck {
     base().semantic_command(vtsls())
 }
 
+/// The shipped configuration with TypeScript 7's native server: this crate's
+/// own `tsc`, which the plugin runs as `tsc --lsp --stdio`.
+fn native() -> PluginCheck {
+    base().semantic_command(native_tsc())
+}
+
+/// The same plugin over `conformance-generic`, whose one expectation is a
+/// generic overload imported from another file; the caller picks the server.
+fn generic_base() -> PluginCheck {
+    PluginCheck::from_manifest(
+        MANIFEST,
+        env!("CARGO_BIN_EXE_g-mesh-plugin-typescript"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/conformance-generic/project"),
+    )
+    .manifest_extra(query_tables())
+}
+
 /// No semantic tier: core never asks for one and the structural tier answers
 /// alone.
 fn structural() -> PluginCheck {
@@ -160,6 +177,30 @@ fn vtsls() -> PathBuf {
          with `scripts/test-deps.sh typescript` from the repository root (`npm ci` of the version \
          plugins/typescript/package.json pins, as CI does)."
     )
+}
+
+/// TypeScript 7's `tsc` as `scripts/test-deps.sh typescript` installs it into
+/// this crate's `node_modules/.bin`, proved by `tsc --version` printing a
+/// `Version 7.` line: a TypeScript 5 or 6 `tsc` has no language server.
+/// Spelled here rather than through the plugin's own candidate list, for the
+/// reason [`vtsls`] gives.
+fn native_tsc() -> PathBuf {
+    let tsc = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/node_modules/.bin/tsc"));
+    let version = std::process::Command::new(tsc)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+    match version {
+        Some(version) if version.starts_with("Version 7.") => tsc.to_path_buf(),
+        other => panic!(
+            "these tests drive TypeScript 7's native server and {} printed {other:?}. Install it with \
+             `scripts/test-deps.sh typescript` from the repository root (`npm ci` of the version \
+             plugins/typescript/package.json pins, as CI does).",
+            tsc.display()
+        ),
+    }
 }
 
 /// `(entries, entries tagged tier = "semantic")` in [`EXPECT`], parsed rather
@@ -270,6 +311,63 @@ fn the_linked_index_answers_every_expectation_with_vtsls() {
     assert_eq!(judged.len(), EXPECTATIONS + 1, "every expectation must be reported:\n{}", outcome.stdout);
     for (id, verdict) in judged {
         assert_eq!(verdict, Verdict::Pass, "{id} was not judged and passed:\n{}", outcome.stdout);
+    }
+}
+
+/// **GM-518.** The same acceptance run with TypeScript 7's native server:
+/// every expectation passes, among them the overloaded `format` (two edges,
+/// told apart by `signatureHelp`), `Greetable#greet` through an interface-typed
+/// parameter and `Base#hello` through an imported base class.
+///
+/// Controls: in `prepare`, leave `overload_disambiguation` as the manifest has
+/// it (the `format` tally entry fails); in `Answers::signature_helped`, bind
+/// nothing.
+#[test]
+fn the_linked_index_answers_every_expectation_with_the_native_server() {
+    let outcome = native().expect(EXPECT).run().expect("the conformance kit could not be run");
+    outcome.assert_conformant();
+    assert_report_shape(
+        &outcome,
+        "capabilities.semantic-engine-lazy",
+        "capabilities.semantic-pass-undeclared",
+        Verdict::Pass,
+    );
+
+    let judged = expectation_verdicts(&outcome);
+    assert_eq!(judged.len(), EXPECTATIONS + 1, "every expectation must be reported:\n{}", outcome.stdout);
+    for (id, verdict) in judged {
+        assert_eq!(verdict, Verdict::Pass, "{id} was not judged and passed:\n{}", outcome.stdout);
+    }
+}
+
+/// **GM-518.** A generic overload set imported from another file, called
+/// under both signatures, binds each call to its own signature with either
+/// server: the native one names the whole set at both calls and the plugin
+/// asks `signatureHelp` for the rest, vtsls names one overload.
+///
+/// Controls: as above (the tally reads `src/main.ts:1`, or is absent, when the
+/// calls stay unbound).
+#[test]
+fn a_generic_imported_overload_binds_each_call_with_either_server() {
+    for (server, check) in [
+        ("vtsls", generic_base().semantic_command(vtsls())),
+        ("native", generic_base().semantic_command(native_tsc())),
+    ] {
+        let outcome = check
+            .expect(concat!(env!("CARGO_MANIFEST_DIR"), "/conformance-generic/expect.toml"))
+            .run()
+            .expect("the conformance kit could not be run");
+        outcome.assert_conformant();
+        let judged = expectation_verdicts(&outcome);
+        assert_eq!(judged.len(), 2, "{server}: the one entry and the file:\n{}", outcome.stdout);
+        for (id, verdict) in judged {
+            assert_eq!(
+                verdict,
+                Verdict::Pass,
+                "{server}: {id} was not judged and passed:\n{}",
+                outcome.stdout
+            );
+        }
     }
 }
 

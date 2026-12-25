@@ -75,6 +75,11 @@ struct ScriptedAnswer {
     /// Answer `textDocument/hover` there with this JSON-RPC error instead.
     #[serde(default)]
     hover_error: Option<String>,
+    /// What `textDocument/signatureHelp` answers there: the whole `result`,
+    /// verbatim, so a script spells `signatures` and `activeSignature` (or
+    /// leaves one out) as a real server would. Omitted means `null`.
+    #[serde(default)]
+    signature_help: Option<Value>,
     /// What `textDocument/implementation` answers there.
     #[serde(default)]
     implementation: Vec<Location>,
@@ -284,6 +289,15 @@ struct Script {
     /// so the next question fails to *send* rather than going unanswered.
     #[serde(default)]
     close_input_after_initialized: bool,
+    /// A server that rejects `"params": null`, as tsgo does: `shutdown` and
+    /// `exit` that carry the member are not honoured (an error for the
+    /// request, nothing for the notification), and only a param-less `exit`
+    /// ends it. Each one received is appended to `exitOut` as
+    /// `<method> ok` or `<method> null-params`.
+    #[serde(default)]
+    strict_params: bool,
+    #[serde(default)]
+    exit_out: Option<String>,
     /// Where to append a line per request received, for a test that wants to
     /// count what was asked.
     #[serde(default)]
@@ -457,6 +471,21 @@ fn main() {
                     }
                 }
             }
+            "shutdown" | "exit" if script.strict_params => {
+                let null_params = message.get("params").is_some_and(Value::is_null);
+                mark(
+                    &script.exit_out,
+                    &format!("{method} {}", if null_params { "null-params" } else { "ok" }),
+                );
+                match (method.as_str(), null_params) {
+                    ("shutdown", true) => {
+                        error_response(&mut stdout, id, -32602, "invalid params".to_string())
+                    }
+                    ("shutdown", false) => respond(&mut stdout, id, Value::Null),
+                    ("exit", false) => return,
+                    _ => {}
+                }
+            }
             "shutdown" => respond(&mut stdout, id, Value::Null),
             "exit" => return,
             "textDocument/definition" | "textDocument/implementation" => {
@@ -585,6 +614,19 @@ fn main() {
                             .map(|value| json!({ "contents": { "kind": "markdown", "value": value } }))
                             .unwrap_or(Value::Null);
                         respond(&mut stdout, id, result)
+                    }
+                    None => respond(&mut stdout, id, Value::Null),
+                }
+            }
+            "textDocument/signatureHelp" => {
+                let key = position_of(&params);
+                let answer = script.answers.iter().find(|answer| {
+                    (answer.uri.as_str(), answer.line, answer.character) == (key.0.as_str(), key.1, key.2)
+                });
+                match answer {
+                    Some(answer) if answer.silent => continue,
+                    Some(answer) => {
+                        respond(&mut stdout, id, answer.signature_help.clone().unwrap_or(Value::Null))
                     }
                     None => respond(&mut stdout, id, Value::Null),
                 }

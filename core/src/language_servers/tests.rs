@@ -247,3 +247,91 @@ fn manifest_ids_map_to_languages_and_unknown_ones_to_none() {
 fn ids_with_no_known_server_are_never_reported_missing() {
     assert_eq!(missing_quick(["klingon".to_string(), "toylang".to_string()]), (Vec::new(), Vec::new()));
 }
+
+// ---------------------------------------------------------------------------
+// TypeScript's native server (GM-518)
+
+/// The native server's binary in a managed `tsgo/<version>` directory.
+fn native_binary(root: &Path, version: &str) -> PathBuf {
+    let binary = root.join("tsgo").join(version).join(ts_native_layout());
+    touch(&binary);
+    binary
+}
+
+/// **GM-518.** A managed native server is found in its layout, labelled
+/// `tsgo`, current at the pin and stale below it, and the newest of two
+/// versions wins without pins.
+///
+/// Control: `typescript_presence` skips `managed_version` for `tsgo` (the
+/// answer is the vtsls one, which is `missing` or from `PATH`).
+#[test]
+fn a_managed_native_server_is_found_in_its_layout() {
+    if ts_native_platform().is_none() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let binary = native_binary(root.path(), "7.1.2");
+
+    let found = quick(root.path(), Language::Typescript, Some(&PINS));
+    assert_eq!(found.server, "tsgo");
+    assert_eq!(
+        found.found,
+        Found::Managed { version: "7.1.2".into(), current: Some(true), path: binary.clone() }
+    );
+
+    let stale = tempfile::tempdir().unwrap();
+    native_binary(stale.path(), "7.0.0");
+    native_binary(stale.path(), "7.0.9");
+    let found = quick(stale.path(), Language::Typescript, Some(&PINS));
+    assert!(
+        matches!(&found.found, Found::Managed { version, current: Some(false), .. } if version == "7.0.9"),
+        "{:?}",
+        found.found
+    );
+    let found = quick(stale.path(), Language::Typescript, None);
+    assert!(matches!(&found.found, Found::Managed { version, current: None, .. } if version == "7.0.9"));
+}
+
+/// **GM-518, order.** With both managed, the native server is the one
+/// reported: the plugin tries it first. Neither `PATH` nor the order of
+/// creation can change that, because managed copies are checked before `PATH`.
+///
+/// Control: in `typescript_presence`, return `npm_presence(... VTSLS_LAYOUT ...)`
+/// first (move it to the top).
+#[test]
+fn a_managed_native_server_is_reported_ahead_of_a_managed_vtsls() {
+    if ts_native_platform().is_none() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    touch(&root.path().join("vtsls/0.3.0").join(VTSLS_LAYOUT.script));
+    managed_node(root.path(), "22.24.0");
+    native_binary(root.path(), "7.1.2");
+
+    for probe in [Probe::Quick, Probe::Full] {
+        let found = presence(root.path(), Language::Typescript, probe, Some(&PINS));
+        assert_eq!(found.server, "tsgo", "{probe:?}: {:?}", found.found);
+        assert!(matches!(&found.found, Found::Managed { .. }), "{probe:?}");
+    }
+}
+
+/// A `tsc --version` line is the native port from major 7 on; the
+/// TypeScript 5 and 6 compilers have no language server.
+///
+/// Control: `is_native_tsc_version` accepts every line.
+#[test]
+fn only_a_tsc_of_version_7_or_later_counts_as_the_native_server() {
+    for (line, expected) in [
+        ("Version 7.1.2", true),
+        ("Version 7.0.0-dev.20260601.1", true),
+        ("Version 10.0.0", true),
+        ("7.1.2", true),
+        ("Version 6.0.2", false),
+        ("Version 5.9.3", false),
+        ("Version x", false),
+        ("", false),
+        ("tsc 7.1.2", false),
+    ] {
+        assert_eq!(is_native_tsc_version(line), expected, "{line:?}");
+    }
+}

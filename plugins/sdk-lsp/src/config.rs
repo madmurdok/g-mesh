@@ -593,6 +593,26 @@ mod tests {
         );
     }
 
+    /// **GM-518.** `overload_disambiguation = "signature-help"` is read, and a
+    /// spelling that is none of the three is reported naming all of them.
+    ///
+    /// Control: drop the `"signature-help"` arm of
+    /// `OverloadDisambiguation::parse` (the first assertion fails).
+    #[test]
+    fn signature_help_is_a_manifest_spelling_and_an_unknown_one_names_all_three() {
+        let manifest = |value: &str| {
+            format!("[plugin.semantic]\ncommand = \"toy-server\"\noverload_disambiguation = \"{value}\"\n")
+        };
+        let config =
+            read("sighelp", Some(&manifest("signature-help"))).unwrap().expect("the section is there");
+        assert_eq!(config.overload_disambiguation, OverloadDisambiguation::SignatureHelp);
+
+        let error = read("sighelp-bad", Some(&manifest("signatureHelp"))).unwrap_err().to_string();
+        for spelling in ["\"none\"", "\"hover\"", "\"signature-help\""] {
+            assert!(error.contains(spelling), "{spelling} missing from: {error}");
+        }
+    }
+
     /// **GM-778.** `skip_undeclared_receiver_names` is off when the key is
     /// absent, on when `true`, and a value that is not a boolean is reported
     /// rather than read as off.
