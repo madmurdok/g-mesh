@@ -1,6 +1,6 @@
 //! Which questions a pass asks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use g_mesh_wire::{EdgeKind, NodeKind, Position, TargetKey, TargetScope, WireDeclaration, WireNode};
 use serde_json::Value;
@@ -58,7 +58,7 @@ pub(super) enum Ask {
     /// `signatureHelp` just inside the call's `(`. `pending` indexes
     /// [`Answers::pending`]; `for_file` is the call's file, which is also this
     /// question's own. Asked only when the call has no trailing comma, or the
-    /// server was sent the file with it blanked ([`without_trailing_commas`]).
+    /// server holds the file with it blanked ([`blank_commas`]).
     OverloadSignature { pending: usize, for_file: RelPath },
 }
 
@@ -448,7 +448,7 @@ pub(super) fn name_position(source: &str, node: &WireNode) -> Position {
 /// unbalanced `<`, such as a comparison, would otherwise scan to the end of
 /// the file). Columns are characters, as [`declaration_name_position`]'s are.
 /// The position does not depend on a trailing comma; the answer does, which
-/// [`without_trailing_commas`] takes care of.
+/// [`blank_commas`] takes care of.
 pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Position> {
     let first = after.line as usize;
     let lines: Vec<Vec<char>> =
@@ -504,38 +504,43 @@ pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Posit
 /// searches for the call's `(`.
 const CALL_SCAN_LINES: usize = 64;
 
-/// The byte offset in `source` of the `,` at `at` (line, character column),
-/// or `None` when the character there is anything else or `at` is past the
-/// end of its line or of the file.
-pub(super) fn comma_offset(source: &str, at: Position) -> Option<usize> {
-    let line_start = if at.line == 0 {
-        0
-    } else {
-        source.match_indices('\n').nth(at.line as usize - 1).map(|(newline, _)| newline + 1)?
-    };
-    let line = &source[line_start..];
-    let line = &line[..line.find('\n').unwrap_or(line.len())];
-    let (byte, ch) = line.char_indices().nth(at.col as usize)?;
-    (ch == ',').then_some(line_start + byte)
+/// The trailing commas of `sites` the server is sent blanked under
+/// `signatureHelp` disambiguation: each site's [`OpenSite::trailing_comma`]
+/// whose position (line, character column) holds a `,` in `source`, keyed by
+/// that position, with its byte offset. A position past its line or the file,
+/// or on any other character, is left out, and so its call is never bound
+/// through `signatureHelp` (`Answers::ask_signature`).
+pub(super) fn blankable_commas(source: &str, sites: &[OpenSite]) -> BTreeMap<(u32, u32), usize> {
+    let mut commas = BTreeMap::new();
+    let mut line_starts: Option<Vec<usize>> = None;
+    for at in sites.iter().filter_map(|site| site.trailing_comma) {
+        let starts = line_starts.get_or_insert_with(|| {
+            std::iter::once(0).chain(source.match_indices('\n').map(|(newline, _)| newline + 1)).collect()
+        });
+        let Some(&start) = starts.get(at.line as usize) else { continue };
+        let line = &source[start..];
+        let line = &line[..line.find('\n').unwrap_or(line.len())];
+        if let Some((byte, ',')) = line.char_indices().nth(at.col as usize) {
+            commas.insert((at.line, at.col), start + byte);
+        }
+    }
+    commas
 }
 
-/// `source` as the server is sent it under `signatureHelp` disambiguation:
-/// every site's [`OpenSite::trailing_comma`] that holds a `,` becomes a
-/// space. The text keeps its length and every line its characters, so no
+/// `source` with a space at every byte offset of `commas` (each holds a
+/// `,`). The text keeps its length and every line its characters, so no
 /// position moves, and a TypeScript call means the same with or without a
 /// trailing comma. A server's `signatureHelp` counts that comma as one more
 /// argument and reports a wrong overload, wherever it is asked.
-pub(super) fn without_trailing_commas<'s>(source: &'s str, sites: &[OpenSite]) -> std::borrow::Cow<'s, str> {
-    let mut offsets: Vec<usize> = sites
-        .iter()
-        .filter_map(|site| site.trailing_comma)
-        .filter_map(|at| comma_offset(source, at))
-        .collect();
-    if offsets.is_empty() {
+pub(super) fn blank_commas<'s>(
+    source: &'s str,
+    commas: &BTreeMap<(u32, u32), usize>,
+) -> std::borrow::Cow<'s, str> {
+    if commas.is_empty() {
         return std::borrow::Cow::Borrowed(source);
     }
+    let mut offsets: Vec<usize> = commas.values().copied().collect();
     offsets.sort_unstable();
-    offsets.dedup();
     let mut text = String::with_capacity(source.len());
     let mut from = 0;
     for offset in offsets {

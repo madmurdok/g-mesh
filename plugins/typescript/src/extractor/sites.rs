@@ -32,8 +32,8 @@
 //! `OverloadCall` and `ReceiverCall` sites carry the call's trailing comma
 //! ([`OpenSite::trailing_comma`]): both may be bound through `signatureHelp`,
 //! which counts that comma as one more argument. An argument list with a
-//! syntax error gets [`UNREADABLE_ARGUMENTS`], so such a call is never bound
-//! that way.
+//! syntax error or an empty argument gets [`UNREADABLE_ARGUMENTS`], so such a
+//! call is never bound that way.
 
 use g_mesh_plugin_sdk::ids::edge_id;
 use g_mesh_plugin_sdk::wire::{EdgeKind, Position};
@@ -71,8 +71,10 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
     /// The `,` that ends the argument list of the call whose callee name is
     /// `name`, else `None` (also when `name` is not a call's callee, and for
     /// a tagged template). A comment between the comma and `)` does not hide
-    /// it. An argument list with a syntax error anywhere inside is
-    /// [`UNREADABLE_ARGUMENTS`].
+    /// it. An argument list with a syntax error anywhere inside, or with an
+    /// empty argument (`f(1,,)`, `f(,)`, which tree-sitter accepts and
+    /// TypeScript rejects), is [`UNREADABLE_ARGUMENTS`]: blanking one comma
+    /// would leave the server another.
     fn trailing_comma(&self, name: Node<'t>) -> Option<Position> {
         let arguments = call_of_callee(name)?.child_by_field_name("arguments")?;
         if arguments.kind() != "arguments" {
@@ -84,6 +86,11 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
         let mut cursor = arguments.walk();
         let tokens: Vec<Node<'t>> =
             arguments.children(&mut cursor).filter(|token| !token.is_extra()).collect();
+        let elided =
+            tokens.windows(2).any(|pair| pair[1].kind() == "," && matches!(pair[0].kind(), "," | "("));
+        if elided {
+            return Some(UNREADABLE_ARGUMENTS);
+        }
         let [.., last, close] = tokens.as_slice() else { return None };
         if close.kind() != ")" || last.kind() != "," {
             return None;

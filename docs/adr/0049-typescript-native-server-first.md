@@ -75,10 +75,11 @@ merged across statements, whose signatures come back in another order.
   extractor records where that comma is on each call site; under
   `signature-help` the bridge sends `didOpen`/`didChange` with each such `,`
   replaced by a space: same length, so no position moves, and the same
-  meaning. The change detection hashes the index text, so this alone never
-  re-sends a file. A recorded position that holds no `,` (an argument list
-  with a syntax error, or an index and a text that disagree) leaves the call
-  unbound. Rejected: refusing every such call without blanking (most
+  meaning. A file is re-sent when its text or the set of commas to blank
+  changed, and binding trusts only the commas recorded as blanked in the
+  copy the server holds. A call whose comma the server may still see (an
+  argument list with a syntax error or an empty argument, a recorded
+  position that holds no `,`) is left unbound. Rejected: refusing every such call without blanking (most
   multi-line overloaded calls in prettier-formatted code would lose their
   declaration, which vtsls binds), and cross-checking the active signature's
   arity (the failure candidate often accepts the arguments written).

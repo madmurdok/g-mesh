@@ -543,10 +543,16 @@ pub struct LspBridge {
     unforwarded: BTreeSet<RelPath>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct OpenDocument {
     version: i64,
+    /// The hash of the index text the server's copy was made from.
     text_hash: u64,
+    /// The trailing commas blanked in the server's copy, by (line, character
+    /// column), with their byte offsets. The copy equals the index text with
+    /// exactly these bytes made spaces; a comma not in here is one the server
+    /// still sees.
+    blanked: BTreeMap<(u32, u32), usize>,
 }
 
 impl LspBridge {
@@ -723,9 +729,11 @@ impl LspBridge {
     ///
     /// Under [`OverloadDisambiguation::SignatureHelp`] the server's copy
     /// differs from the index text in one way: each call site's trailing comma
-    /// is a space ([`questions::without_trailing_commas`]). Same length, same
-    /// positions; `text_hash` stays the hash of the index text, so an
-    /// unchanged file is not re-sent.
+    /// is a space ([`questions::blank_commas`]). Same length, same positions.
+    /// A file is re-sent when its text changed or when the commas to blank
+    /// did: the open sites can change while the text does not (a resolution
+    /// change re-extracts unchanged files), and a comma the server still sees
+    /// skews its `signatureHelp`.
     ///
     /// Only files this pass will actually *ask about*, which on a whole-project
     /// pass is materially fewer than the files in scope. An open document is
@@ -761,15 +769,16 @@ impl LspBridge {
             let Some(entry) = index.entry(path) else { continue };
             let hash = hash_of(&entry.source);
             let uri = file_uri(&path.to_absolute(root));
-            let text = match disambiguation {
+            let blanked = match disambiguation {
                 OverloadDisambiguation::SignatureHelp => {
-                    questions::without_trailing_commas(&entry.source, index.open_sites(path))
+                    questions::blankable_commas(&entry.source, index.open_sites(path))
                 }
-                _ => std::borrow::Cow::Borrowed(entry.source.as_str()),
+                _ => BTreeMap::new(),
             };
-            match opened.get(path).copied() {
-                Some(document) if document.text_hash == hash => {}
+            match opened.get(path) {
+                Some(document) if document.text_hash == hash && document.blanked == blanked => {}
                 Some(document) => {
+                    let text = questions::blank_commas(&entry.source, &blanked);
                     let version = document.version + 1;
                     let _ = client.notify(
                         "textDocument/didChange",
@@ -785,9 +794,10 @@ impl LspBridge {
                     // GM-309: the server has not necessarily reacted to this
                     // edit yet - see `LspClient::mark_edited`.
                     client.mark_edited();
-                    opened.insert(path.clone(), OpenDocument { version, text_hash: hash });
+                    opened.insert(path.clone(), OpenDocument { version, text_hash: hash, blanked });
                 }
                 None => {
+                    let text = questions::blank_commas(&entry.source, &blanked);
                     let _ = client.notify(
                         "textDocument/didOpen",
                         json!({
@@ -803,7 +813,7 @@ impl LspBridge {
                     // has never seen is at least as likely to start it
                     // reanalysing as an edit to one it already had open.
                     client.mark_edited();
-                    opened.insert(path.clone(), OpenDocument { version: 1, text_hash: hash });
+                    opened.insert(path.clone(), OpenDocument { version: 1, text_hash: hash, blanked });
                 }
             }
         }
