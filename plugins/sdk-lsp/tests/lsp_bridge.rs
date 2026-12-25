@@ -3111,8 +3111,21 @@ fn overload_fixture(scratch: &Scratch, sites: &[OSite]) -> Overloads {
 /// [`overload_fixture`] with the text of `o.toy` and whether its declarations
 /// carry signatures chosen.
 fn overload_fixture_with(scratch: &Scratch, sites: &[OSite], o_toy: &str, signed: bool) -> Overloads {
+    overload_fixture_in(scratch, sites, o_toy, signed, C_TOY, &[])
+}
+
+/// [`overload_fixture_with`] over `c_toy`, whose sites in `commas` record the
+/// position of their call's trailing comma.
+fn overload_fixture_in(
+    scratch: &Scratch,
+    sites: &[OSite],
+    o_toy: &str,
+    signed: bool,
+    c_toy: &str,
+    commas: &[(OSite, Position)],
+) -> Overloads {
     scratch.write("src/o.toy", o_toy);
-    scratch.write("src/c.toy", C_TOY);
+    scratch.write("src/c.toy", c_toy);
     let mut index = SdkIndex::new();
 
     let o = RelPath::new("src/o.toy");
@@ -3173,7 +3186,7 @@ fn overload_fixture_with(scratch: &Scratch, sites: &[OSite], o_toy: &str, signed
         };
         let (line, col) = site.at();
         builder.open_site(OpenSite {
-            trailing_comma: None,
+            trailing_comma: commas.iter().find(|(at, _)| at == site).map(|(_, comma)| *comma),
             from_id: caller.clone(),
             position: Position { line, col },
             name: name.to_string(),
@@ -3183,7 +3196,7 @@ fn overload_fixture_with(scratch: &Scratch, sites: &[OSite], o_toy: &str, signed
             replaces,
         });
     }
-    index.insert(c, C_TOY.to_string(), builder.finish());
+    index.insert(c, c_toy.to_string(), builder.finish());
     assert_ne!(e_f, e_x, "a Name key and a QualifiedName key are two placeholders");
     Overloads { index, caller, e_f, e_g, e_x }
 }
@@ -5281,4 +5294,305 @@ fn shutdown_and_exit_are_sent_without_params() {
     drop(bridge);
     let received = std::fs::read_to_string(&exits).unwrap_or_default();
     assert_eq!(received, "shutdown ok\nexit ok\n");
+}
+
+// --- trailing commas and signatureHelp (GM-518) -----------------------------
+//
+// A server that counts the `,` of `f(a,)` as one more argument answers
+// `signatureHelp` with `activeSignature` 0. The fake models it
+// (`commaSkewsSignature`: it answers 0 when the call, in the text it holds,
+// ends in a comma), so a bound ordinal other than 0 proves the copy the
+// server held had no comma.
+
+/// `C_TOY` with a trailing comma in the `f(1,)` and `x.m(s,)` calls.
+const C_COMMA_TOY: &str = "fn caller\n  f(1,)\n  f(s)\n  g()\n  x.m(s,)\n  x.f()\n";
+/// Where those two commas are written.
+const F1_COMMA: Position = Position { line: 1, col: 5 };
+const M_COMMA: Position = Position { line: 4, col: 7 };
+
+fn comma_fixture(scratch: &Scratch, sites: &[OSite], commas: &[(OSite, Position)]) -> Overloads {
+    overload_fixture_in(scratch, sites, O_TOY, true, C_COMMA_TOY, commas)
+}
+
+/// A bridge over a fake server that skews on trailing commas, logging the
+/// text of every document it is sent to `texts` and every request to `log`.
+fn comma_bridge(
+    scratch: &Scratch,
+    answers: Vec<Value>,
+    disambiguation: g_mesh_plugin_sdk_lsp::OverloadDisambiguation,
+    extra: Value,
+) -> (LspBridge, PathBuf, PathBuf) {
+    let log = scratch.path().join("asked.log");
+    let texts = scratch.path().join("texts.log");
+    let mut script = json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": answers,
+        "log": log.to_string_lossy(),
+        "textsOut": texts.to_string_lossy(),
+        "commaSkewsSignature": true,
+    });
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        script[key] = value.clone();
+    }
+    let mut config = scratch.server(script);
+    config.overload_disambiguation = disambiguation;
+    let mut budgets = budgets();
+    budgets.concurrency = 1;
+    (LspBridge::with_budgets("toy", scratch.path(), config, budgets), log, texts)
+}
+
+/// `(method, text)` of what the server was sent for `relative`, in order.
+fn texts_of(scratch: &Scratch, texts: &Path, relative: &str) -> Vec<(String, String)> {
+    let uri = scratch.uri(relative);
+    std::fs::read_to_string(texts)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a line of the texts log is JSON"))
+        .filter(|entry| entry["uri"] == json!(uri))
+        .map(|entry| {
+            (entry["method"].as_str().unwrap().to_string(), entry["text"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// **GM-518 F1 + F2 (behaviours 9, 10, 11, 13).** An imported call with a
+/// trailing comma is told apart by `signatureHelp` against a copy of the file
+/// with that comma a space: the server is sent the index text with that one
+/// byte changed (same length), and the call binds the overload the server
+/// reports (1), where a copy that kept the comma would report 0. A call in
+/// the same file without a comma is asked as before.
+///
+/// Controls: in `sync_documents`, send `entry.source` unblanked (the
+/// text-equality assertion fails, and the call binds 0); make
+/// `blankable_commas` return an empty map (same).
+#[test]
+fn a_call_with_a_trailing_comma_binds_through_a_copy_without_it() {
+    let scratch = Scratch::new("gm518-comma-bind");
+    let fixture = comma_fixture(&scratch, &[OSite::F1, OSite::Fs], &[(OSite::F1, F1_COMMA)]);
+    let answers = vec![
+        at_site(&scratch, OSite::F1, &[0, 1, 2], None),
+        at_site(&scratch, OSite::Fs, &[0, 1, 2], None),
+        signature_at(&scratch, OSite::F1, signatures(2, Some(1))),
+        signature_at(&scratch, OSite::Fs, signatures(2, Some(0))),
+    ];
+    let (mut bridge, log, texts) = comma_bridge(&scratch, answers, BySignature, json!({}));
+
+    let answer = pass(&mut bridge, &fixture.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(
+        bound(&answer),
+        vec![(fixture.caller.clone(), 0), (fixture.caller.clone(), 1)],
+        "{:#?}",
+        answer.diff
+    );
+    assert_eq!(asked(&log, "textDocument/signatureHelp"), 2);
+    let sent = texts_of(&scratch, &texts, "src/c.toy");
+    let blanked = C_COMMA_TOY.replacen("f(1,)", "f(1 )", 1);
+    assert_eq!(sent, vec![("textDocument/didOpen".to_string(), blanked.clone())]);
+    assert_eq!(blanked.len(), C_COMMA_TOY.len());
+}
+
+/// **GM-518 F1 + F2, receiver call (behaviour 8).** An untyped receiver call
+/// with a trailing comma is bound through the same blanked copy.
+///
+/// Control: in `Declarer::add_site`'s counterpart on the bridge side,
+/// `sync_documents`'s blanking (shared with the first test) is what binds
+/// this call to 1; the receiver-specific control is in the extractor test
+/// `receiver_calls_carry_the_comma_and_reference_sites_never_do`.
+#[test]
+fn a_receiver_call_with_a_trailing_comma_binds_through_a_copy_without_it() {
+    let scratch = Scratch::new("gm518-comma-receiver");
+    let fixture = comma_fixture(&scratch, &[OSite::M], &[(OSite::M, M_COMMA)]);
+    let answers = vec![
+        at_site(&scratch, OSite::M, &[4, 5, 6], None),
+        signature_at(&scratch, OSite::M, signatures(2, Some(1))),
+    ];
+    let (mut bridge, _, texts) = comma_bridge(&scratch, answers, BySignature, json!({}));
+
+    let answer = pass(&mut bridge, &fixture.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(bound(&answer), vec![(fixture.caller.clone(), 1)], "{:#?}", answer.diff);
+    let sent = texts_of(&scratch, &texts, "src/c.toy");
+    assert_eq!(
+        sent,
+        vec![("textDocument/didOpen".to_string(), C_COMMA_TOY.replacen("x.m(s,)", "x.m(s )", 1))]
+    );
+}
+
+/// **GM-518 F2 (behaviour 12, 19).** Under `none` and `hover`, the server is
+/// sent the index text as it is (the comma stays), and a call with a
+/// trailing comma binds as it did before: through the definition alone, no
+/// `signatureHelp` asked. Under `signatureHelp` the binding is the same and
+/// only the text differs.
+///
+/// Control: in `sync_documents`, compute `blanked` for every disambiguation
+/// (the `none` and `hover` copies lose the comma).
+#[test]
+fn a_server_not_asked_for_signature_help_gets_the_text_unchanged() {
+    for (case, disambiguation, blanked) in
+        [("none", NoHover, false), ("hover", ByHover, false), ("signatureHelp", BySignature, true)]
+    {
+        let scratch = Scratch::new("gm518-comma-profiles");
+        let fixture = comma_fixture(&scratch, &[OSite::F1], &[(OSite::F1, F1_COMMA)]);
+        let answers = vec![at_site(&scratch, OSite::F1, &[1], None)];
+        let (mut bridge, log, texts) = comma_bridge(&scratch, answers, disambiguation, json!({}));
+
+        let answer = pass(&mut bridge, &fixture.index);
+        assert!(answer.complete, "{case}: {:?}", answer.reason);
+        assert_eq!(bound(&answer), vec![(fixture.caller.clone(), 1)], "{case}: {:#?}", answer.diff);
+        assert_eq!(asked(&log, "textDocument/signatureHelp"), 0, "{case}");
+        let expected =
+            if blanked { C_COMMA_TOY.replacen("f(1,)", "f(1 )", 1) } else { C_COMMA_TOY.to_string() };
+        assert_eq!(
+            texts_of(&scratch, &texts, "src/c.toy"),
+            vec![("textDocument/didOpen".to_string(), expected)],
+            "{case}"
+        );
+    }
+}
+
+/// **GM-518 F1 (behaviours 9, 14, 21).** A call whose recorded comma cannot
+/// be blanked is never asked and never bound, least of all to ordinal 0: the
+/// unreadable marker, a position on a character that is no `,`, one past its
+/// line, one past the file. The call keeps its structural edge, and the
+/// server's copy is left as it was.
+///
+/// Controls: in `Answers::ask_signature`, treat `Some(_)` as hidden (the
+/// call is asked and, the server answering 0 for these, binds 0); in
+/// `blankable_commas`, take any position without checking for `,` (the copy
+/// loses the character at (1, 4)).
+#[test]
+fn a_call_whose_comma_cannot_be_blanked_is_left_unbound() {
+    let unreadable = Position { line: u32::MAX, col: u32::MAX };
+    for (case, at) in [
+        ("unreadable marker", unreadable),
+        ("a character that is no comma", Position { line: 1, col: 4 }),
+        ("past the end of the line", Position { line: 1, col: 99 }),
+        ("past the end of the file", Position { line: 99, col: 0 }),
+    ] {
+        let scratch = Scratch::new("gm518-comma-refused");
+        let fixture = comma_fixture(&scratch, &[OSite::F1], &[(OSite::F1, at)]);
+        let answers = vec![
+            at_site(&scratch, OSite::F1, &[0, 1, 2], None),
+            signature_at(&scratch, OSite::F1, signatures(2, Some(0))),
+        ];
+        let (mut bridge, log, texts) = comma_bridge(&scratch, answers, BySignature, json!({}));
+
+        let answer = pass(&mut bridge, &fixture.index);
+        assert!(answer.complete, "{case}: {:?}", answer.reason);
+        assert!(bound(&answer).is_empty(), "{case}: {:#?}", answer.diff);
+        kept(&answer, &fixture.e_f, case);
+        assert_eq!(asked(&log, "textDocument/signatureHelp"), 0, "{case}");
+        assert_eq!(
+            texts_of(&scratch, &texts, "src/c.toy"),
+            vec![("textDocument/didOpen".to_string(), C_COMMA_TOY.to_string())],
+            "{case}: nothing was blanked"
+        );
+    }
+}
+
+/// **GM-518 F2 (behaviour 17, review finding M1).** The open sites can
+/// change while the file's text does not (a resolution change re-extracts an
+/// unchanged file). The server holds the file unblanked from a first pass
+/// whose site had no comma; the second pass's site records one, over the
+/// same text. The file is re-sent with the comma blanked, and the call binds
+/// the overload the server reports (1) rather than the 0 a copy still
+/// holding the comma gives.
+///
+/// Controls: in `sync_documents`, re-send only when `text_hash` differs
+/// (the second pass sends nothing and the call binds 0); in
+/// `Answers::ask_signature`, judge the comma by the index text instead of
+/// `Answers::blanked` (same).
+#[test]
+fn a_comma_recorded_over_unchanged_text_re_sends_the_file_blanked() {
+    let scratch = Scratch::new("gm518-comma-resend");
+    let answers = vec![
+        at_site(&scratch, OSite::F1, &[0, 1, 2], None),
+        at_site(&scratch, OSite::Fs, &[0, 1, 2], None),
+        signature_at(&scratch, OSite::F1, signatures(2, Some(1))),
+        signature_at(&scratch, OSite::Fs, signatures(2, Some(0))),
+    ];
+    let (mut bridge, _, texts) = comma_bridge(
+        &scratch,
+        answers,
+        BySignature,
+        json!({ "fileEventsLog": scratch.path().join("events.log").to_string_lossy() }),
+    );
+
+    let first = comma_fixture(&scratch, &[OSite::Fs], &[]);
+    assert!(pass(&mut bridge, &first.index).complete);
+    assert_eq!(
+        texts_of(&scratch, &texts, "src/c.toy"),
+        vec![("textDocument/didOpen".to_string(), C_COMMA_TOY.to_string())],
+        "the first pass has no comma to blank"
+    );
+
+    let second = comma_fixture(&scratch, &[OSite::F1], &[(OSite::F1, F1_COMMA)]);
+    let answer = pass(&mut bridge, &second.index);
+    assert!(answer.complete, "{:?}", answer.reason);
+    assert_eq!(bound(&answer), vec![(second.caller.clone(), 1)], "{:#?}", answer.diff);
+    let sent = texts_of(&scratch, &texts, "src/c.toy");
+    assert_eq!(
+        sent,
+        vec![
+            ("textDocument/didOpen".to_string(), C_COMMA_TOY.to_string()),
+            ("textDocument/didChange".to_string(), C_COMMA_TOY.replacen("f(1,)", "f(1 )", 1)),
+        ]
+    );
+}
+
+/// **GM-518 F2 (behaviour 17, other half).** A file whose text and set of
+/// commas to blank are both unchanged is not sent again.
+///
+/// Control: in `sync_documents`, take the `didChange` arm for every open
+/// document (a second, identical `didChange` is logged).
+#[test]
+fn an_unchanged_file_with_unchanged_commas_is_not_sent_again() {
+    let scratch = Scratch::new("gm518-comma-stable");
+    let fixture = comma_fixture(&scratch, &[OSite::F1], &[(OSite::F1, F1_COMMA)]);
+    let answers = vec![
+        at_site(&scratch, OSite::F1, &[0, 1, 2], None),
+        signature_at(&scratch, OSite::F1, signatures(2, Some(1))),
+    ];
+    let (mut bridge, _, texts) = comma_bridge(&scratch, answers, BySignature, json!({}));
+
+    for round in 1..=2 {
+        let answer = pass(&mut bridge, &fixture.index);
+        assert_eq!(bound(&answer), vec![(fixture.caller.clone(), 1)], "pass {round}: {:#?}", answer.diff);
+    }
+    assert_eq!(
+        texts_of(&scratch, &texts, "src/c.toy"),
+        vec![("textDocument/didOpen".to_string(), C_COMMA_TOY.replacen("f(1,)", "f(1 )", 1))]
+    );
+}
+
+/// **GM-518 F2 (behaviour 20).** A server that crashed and was started again
+/// holds no document: the file is opened on it again, comma blanked again.
+/// The first server answers one question and dies with the second
+/// outstanding.
+///
+/// Control: remove `opened.clear()` after the restart in `answer` (pass.rs):
+/// the new server is sent nothing, and `c.toy` has one `didOpen`, not two.
+#[test]
+fn a_restarted_server_gets_every_file_again_with_its_commas_blanked() {
+    let scratch = Scratch::new("gm518-comma-restart");
+    let fixture = comma_fixture(&scratch, &[OSite::F1, OSite::Fs], &[(OSite::F1, F1_COMMA)]);
+    let answers = vec![at_site(&scratch, OSite::F1, &[1], None), at_site(&scratch, OSite::Fs, &[1], None)];
+    let (mut bridge, _, texts) =
+        comma_bridge(&scratch, answers, BySignature, json!({ "crashAfterRequests": 1 }));
+
+    let first = pass(&mut bridge, &fixture.index);
+    assert!(!first.complete, "the first server died with a question outstanding");
+    // The second server is a new process (it dies after its first answer too).
+    pass(&mut bridge, &fixture.index);
+
+    let blanked = C_COMMA_TOY.replacen("f(1,)", "f(1 )", 1);
+    assert_eq!(
+        texts_of(&scratch, &texts, "src/c.toy"),
+        vec![
+            ("textDocument/didOpen".to_string(), blanked.clone()),
+            ("textDocument/didOpen".to_string(), blanked),
+        ]
+    );
 }

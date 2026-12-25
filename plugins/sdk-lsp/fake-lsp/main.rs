@@ -345,6 +345,17 @@ struct Script {
     /// the version a document was opened at.
     #[serde(default)]
     open_versions_log: Option<String>,
+    /// Where to append one JSON line per `didOpen`/`didChange`:
+    /// `{"method", "uri", "text"}` with the text exactly as received, so a
+    /// test can assert what the server was told its documents contain.
+    #[serde(default)]
+    texts_out: Option<String>,
+    /// Model a server that counts a trailing comma as one more argument: a
+    /// `signatureHelp` whose call, in the text this server holds for the
+    /// document (the last `didOpen`/`didChange`), ends in `,` before its
+    /// `)` answers `activeSignature` 0 whatever the script says.
+    #[serde(default)]
+    comma_skews_signature: bool,
     /// Hold the nth definition/implementation answer (1-based, counted per
     /// server process, in the order the requests arrive) for `holdMs[n-1]`
     /// milliseconds, on its own thread, while this server goes on reading -
@@ -400,6 +411,8 @@ fn main() {
     let mut errors_sent: Vec<u32> = vec![0; script.answers.len()];
     // Whether the client's `initialize` asked for `experimental/serverStatus`.
     let mut status_asked = false;
+    // The text each document holds, by URI, for `commaSkewsSignature`.
+    let mut documents: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     while let Some(message) = read_frame(&mut reader) {
         let method = message.get("method").and_then(Value::as_str).unwrap_or("").to_string();
@@ -411,6 +424,9 @@ fn main() {
             log_open_version(&script, &params);
         }
         log_file_events(&script, &method, &params);
+        if matches!(method.as_str(), "textDocument/didOpen" | "textDocument/didChange") {
+            record_text(&script, &mut documents, &method, &params);
+        }
 
         match method.as_str() {
             "initialize" => {
@@ -626,7 +642,15 @@ fn main() {
                 match answer {
                     Some(answer) if answer.silent => continue,
                     Some(answer) => {
-                        respond(&mut stdout, id, answer.signature_help.clone().unwrap_or(Value::Null))
+                        let mut result = answer.signature_help.clone().unwrap_or(Value::Null);
+                        let held = documents.get(&key.0).map(String::as_str).unwrap_or("");
+                        if script.comma_skews_signature
+                            && result.get("activeSignature").is_some()
+                            && ends_in_comma(held, key.1, key.2)
+                        {
+                            result["activeSignature"] = json!(0);
+                        }
+                        respond(&mut stdout, id, result)
                     }
                     None => respond(&mut stdout, id, Value::Null),
                 }
@@ -867,6 +891,59 @@ fn log_opened(script: &Script, params: &Value) {
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(line.as_bytes());
     }
+}
+
+/// Remembers the text a `didOpen`/`didChange` gives a document (full sync),
+/// and appends it to `textsOut` if the script names one.
+fn record_text(
+    script: &Script,
+    documents: &mut std::collections::HashMap<String, String>,
+    method: &str,
+    params: &Value,
+) {
+    let uri = params["textDocument"]["uri"].as_str().unwrap_or("").to_string();
+    let text = if method == "textDocument/didOpen" {
+        params["textDocument"]["text"].as_str()
+    } else {
+        params["contentChanges"][0]["text"].as_str()
+    }
+    .unwrap_or("")
+    .to_string();
+    if let Some(path) = &script.texts_out {
+        let line = json!({ "method": method, "uri": uri, "text": text });
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+    documents.insert(uri, text);
+}
+
+/// Whether the call whose `(` ends just before (`line`, `character`) in
+/// `text` has a `,` as its last token before the matching `)`. Strings and
+/// comments are not understood: the fixtures that use this have none.
+fn ends_in_comma(text: &str, line: u32, character: u32) -> bool {
+    let mut offset = 0;
+    for (number, row) in text.split('\n').enumerate() {
+        if number as u32 == line {
+            offset += row.chars().take(character as usize).map(char::len_utf8).sum::<usize>();
+            break;
+        }
+        offset += row.len() + 1;
+    }
+    let mut depth = 0i32;
+    let mut last = ' ';
+    for c in text[offset.min(text.len())..].chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return last == ',',
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = c;
+        }
+    }
+    false
 }
 
 fn log_open_version(script: &Script, params: &Value) {

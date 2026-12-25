@@ -193,6 +193,246 @@ fn receiver_calls_are_folded_into_their_callers_untyped_calls() {
     assert_eq!(untyped, vec![(file_name, vec!["top".to_string()]), ("g", vec!["m".to_string()])]);
 }
 
+// --- trailing commas (GM-518) ---------------------------------------------------
+
+/// What an argument list the extractor cannot vouch for records: a position
+/// no file reaches, so no bridge can find a `,` there.
+const UNREADABLE: Position = Position { line: u32::MAX, col: u32::MAX };
+
+/// Where the `,` ending `needle` is written: the last `,` of the first
+/// occurrence of `needle`, in characters.
+fn comma_in(source: &str, needle: &str) -> Position {
+    let (start, _) = source.match_indices(needle).next().unwrap_or_else(|| panic!("{needle:?}"));
+    let comma = start + needle.rfind(',').unwrap_or_else(|| panic!("no comma in {needle:?}"));
+    let before = &source[..comma];
+    Position {
+        line: before.matches('\n').count() as u32,
+        col: before.rsplit('\n').next().unwrap().chars().count() as u32,
+    }
+}
+
+/// `(name, trailing comma)` of every overload-call and receiver-call site, in
+/// source order.
+fn commas(graph: &Graph) -> Vec<(String, Option<Position>)> {
+    let mut sites: Vec<_> = graph
+        .sites(OverloadCall)
+        .into_iter()
+        .chain(graph.sites(ReceiverCall))
+        .map(|site| (site.position, site.name.clone(), site.trailing_comma))
+        .collect();
+    sites.sort_by_key(|(position, _, _)| (position.line, position.col));
+    sites.into_iter().map(|(_, name, comma)| (name, comma)).collect()
+}
+
+fn named(name: &str, comma: Option<Position>) -> (String, Option<Position>) {
+    (name.to_string(), comma)
+}
+
+/// **GM-518, behaviour 1.** The `,` that ends an argument list is recorded on
+/// the call's site, on one line and across several; a call of an in-file
+/// overload set and one of an imported function alike.
+///
+/// Control: `Declarer::trailing_comma` returns `None`.
+#[test]
+fn a_comma_after_the_last_argument_is_recorded_on_the_calls_site() {
+    let source = "import { m } from \"./b\";\n\
+                  function o(a: string): void;\n\
+                  function o(a: number): void;\n\
+                  function o(a: any) {}\n\
+                  function g() {\n\
+                  \x20 m(1, 2,);\n\
+                  \x20 o(1,);\n\
+                  \x20 m(\n\
+                  \x20   1,\n\
+                  \x20   2,\n\
+                  \x20 );\n\
+                  }\n";
+    let graph = with_b(source);
+    assert_eq!(
+        commas(&graph),
+        vec![
+            named("m", Some(comma_in(source, "2,);"))),
+            named("o", Some(comma_in(source, "1,);"))),
+            named("m", Some(comma_in(source, "2,\n  );"))),
+        ]
+    );
+}
+
+/// **GM-518, behaviour 1.** Columns are characters: a `\r` before the newline
+/// and non-ASCII text before the comma do not move it.
+///
+/// Control: record the tree-sitter byte column instead of `self.columns.at`.
+#[test]
+fn the_comma_position_is_in_characters_across_crlf_and_non_ascii_text() {
+    let source = "import { m } from \"./b\";\r\n\
+                  function g() {\r\n\
+                  \x20 const s = \"h\u{e9}llo\u{1f980}\"; m(s, \"\u{e9}\",);\r\n\
+                  \x20 m(\r\n\
+                  \x20   1,\r\n\
+                  \x20   \"\u{1f980}\",\r\n\
+                  \x20 );\r\n\
+                  }\r\n";
+    let graph = with_b(source);
+    let first = comma_in(source, "\"\u{e9}\",);");
+    let second = comma_in(source, "\"\u{1f980}\",\r\n");
+    assert_eq!(first.line, 2);
+    assert_eq!(second, Position { line: 5, col: 7 });
+    assert_eq!(commas(&graph), vec![named("m", Some(first)), named("m", Some(second))]);
+}
+
+/// **GM-518, behaviour 2.** A comment between the last argument's comma and
+/// the `)` does not hide the comma.
+///
+/// Control: do not skip extras (`is_extra`) when taking the argument list's
+/// last two tokens.
+#[test]
+fn a_comment_between_the_comma_and_the_paren_does_not_hide_it() {
+    let source = "import { m } from \"./b\";\n\
+                  function g() {\n\
+                  \x20 m(1, // last\n\
+                  \x20 );\n\
+                  \x20 m(2, /* last */);\n\
+                  }\n";
+    let graph = with_b(source);
+    assert_eq!(
+        commas(&graph),
+        vec![named("m", Some(comma_in(source, "1,"))), named("m", Some(comma_in(source, "2,")))]
+    );
+}
+
+/// **GM-518, behaviour 3.** No trailing comma, no record: an ordinary list,
+/// an empty one, a `,` inside a string or a template, and a tagged template.
+///
+/// Control: record the position of the last `,` token anywhere in the
+/// arguments rather than the one directly before `)`.
+#[test]
+fn a_call_without_a_trailing_comma_records_none() {
+    let source = "import { m } from \"./b\";\n\
+                  function g(x) {\n\
+                  \x20 m(1, 2);\n\
+                  \x20 m();\n\
+                  \x20 m(\",)\");\n\
+                  \x20 m(`${x},`);\n\
+                  \x20 m(1, [2,], { a: 1, });\n\
+                  \x20 m`a,`;\n\
+                  \x20 unknown.u(1, 2);\n\
+                  }\n";
+    let graph = with_b(source);
+    let found = commas(&graph);
+    assert!(found.len() >= 6, "every real call has a site: {found:?}");
+    assert!(found.iter().all(|(_, comma)| comma.is_none()), "{found:?}");
+}
+
+/// **GM-518, behaviour 4.** In a nested call each site gets its own list's
+/// comma: only the call whose callee is the site's name counts.
+///
+/// Control: take the first call expression above the name that has a comma
+/// before its `)`, instead of `call_of_callee`'s callee test.
+#[test]
+fn a_nested_call_records_its_own_lists_comma_only() {
+    let source = "import { m } from \"./b\";\n\
+                  function o(a: string): void;\n\
+                  function o(a: number): void;\n\
+                  function o(a: any) {}\n\
+                  function g() {\n\
+                  \x20 m(o(1,), 2);\n\
+                  \x20 m(o(1), 2,);\n\
+                  }\n";
+    let graph = with_b(source);
+    assert_eq!(
+        commas(&graph),
+        vec![
+            named("m", None),
+            named("o", Some(comma_in(source, "1,)"))),
+            named("m", Some(comma_in(source, "2,)"))),
+            named("o", None),
+        ]
+    );
+}
+
+/// **GM-518, behaviour 5.** A callee spelled with type arguments is still the
+/// call, and so is an optional chain or a nested member. (The extractor
+/// records no site for a `!`- or parenthesis-wrapped callee, so those arms of
+/// `call_of_callee` are not reachable from a site.) A name that is the
+/// object of a member callee (`m.x(1,)`: `m` is no callee, `x` is) or the
+/// class of a `new` expression records none.
+///
+/// Controls: `call_of_callee` returns `None` for a `function` child that is
+/// followed by type arguments (`m<number>` loses its comma); it treats the
+/// object of a member callee as the callee (`m.x(6,)` gives `m` a record, and
+/// `new` too).
+#[test]
+fn a_callee_with_type_arguments_or_a_member_chain_still_finds_its_call() {
+    let source = "import { m } from \"./b\";\n\
+                  class K { constructor(a) {} }\n\
+                  function g(a) {\n\
+                  \x20 m<number>(1,);\n\
+                                                      \x20 a?.u(4,);\n\
+                  \x20 a.b.u(5,);\n\
+                  \x20 m.x(6,);\n\
+                  \x20 new K(7,);\n\
+                  \x20 new m(8,);\n\
+                  }\n";
+    let graph = with_b(source);
+    assert_eq!(
+        commas(&graph),
+        vec![
+            named("m", Some(comma_in(source, "1,)"))),
+            named("u", Some(comma_in(source, "4,)"))),
+            named("u", Some(comma_in(source, "5,)"))),
+            named("x", Some(comma_in(source, "6,)"))),
+        ]
+    );
+}
+
+/// **GM-518, behaviour 6 and 21.** An argument list with a syntax error, or
+/// with an empty argument that tree-sitter accepts (`f(1,,)`, `f(,)`,
+/// `f(,1)`), records the unreadable marker: the call is never bound by
+/// `signatureHelp`.
+///
+/// Controls: drop the `has_error` return (the first case); drop the `elided`
+/// return (the other three).
+#[test]
+fn an_unreadable_argument_list_records_the_unreadable_marker() {
+    for (case, call) in [
+        ("a syntax error", "m(1, 2 3,);"),
+        ("a second comma", "m(1,,);"),
+        ("only a comma", "m(,);"),
+        ("a leading comma", "m(,1);"),
+    ] {
+        let source = format!("import {{ m }} from \"./b\";\nfunction g() {{\n  {call}\n}}\n");
+        let graph = with_b(&source);
+        let found = commas(&graph);
+        assert_eq!(found, vec![named("m", Some(UNREADABLE))], "{case}: {found:?}");
+    }
+}
+
+/// **GM-518, behaviour 7 and 8.** A receiver call carries its comma too;
+/// namespace member uses (`Reference` sites) never do.
+///
+/// Controls: pass `None` for `ReceiverCall` in `add_site`; record the comma
+/// on `Reference` sites.
+#[test]
+fn receiver_calls_carry_the_comma_and_reference_sites_never_do() {
+    let source = "import * as ns from \"./b\";\n\
+                  function g(x) {\n\
+                  \x20 x.m(1,);\n\
+                  \x20 unknown.u(\n\
+                  \x20   1,\n\
+                  \x20 );\n\
+                  \x20 ns.m(1,);\n\
+                  \x20 ns.top(2,);\n\
+                  }\n";
+    let graph = with_b(source);
+    assert_eq!(
+        graph.sites(ReceiverCall).iter().map(|site| site.trailing_comma).collect::<Vec<_>>(),
+        vec![Some(comma_in(source, "1,);")), Some(comma_in(source, "1,\n  );"))]
+    );
+    let references = graph.sites(Reference);
+    assert_eq!(references.len(), 2, "{:?}", graph.site_summary(Reference));
+    assert!(references.iter().all(|site| site.trailing_comma.is_none()));
+}
+
 // --- NUL -------------------------------------------------------------------------
 
 #[test]
