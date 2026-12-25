@@ -261,6 +261,9 @@ The rule therefore fails closed unless all of these hold:
    skipping whitespace, one balanced `<…>` type-argument list and `?.`.
    No `(` (a tagged template, JSX, a decorator without arguments) means
    unbound.
+6. the call has no trailing comma (`f(a, b,)`), or the server was sent the
+   file with it replaced by a space (§11, F1+F2). A recorded comma position
+   that holds no `,` (an argument list with a syntax error) means unbound.
 
 Other requests tried, none of which names the bound overload:
 

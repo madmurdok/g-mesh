@@ -63,9 +63,25 @@ merged across statements, whose signatures come back in another order.
   ordinals, each with a signature of its own, with nothing between them in
   the source but whitespace, comments, `;` and declaration modifiers (which
   excludes merged interfaces and namespaces); the signature count equals
-  their count; `activeSignature` is in range; and the call's `(` is found
+  their count; `activeSignature` is in range; the call's `(` is found
   after the callee name (skipping whitespace, one `<…>` type-argument list
-  and `?.`).
+  and `?.`); and the call has no trailing comma, or the server holds the
+  file with it blanked.
+- **The server's copy of a file has its call sites' trailing commas
+  blanked.** In signature-help mode TypeScript counts the `,` of `f(a, b,)`
+  as one more argument, whatever position the request names, so a call
+  formatted the prettier way reports a wrong overload (25 of 36 traced
+  calls in excalidraw, design note `docs/design/GM-518-tsgo.md` §11). The
+  extractor records where that comma is on each call site; under
+  `signature-help` the bridge sends `didOpen`/`didChange` with each such `,`
+  replaced by a space: same length, so no position moves, and the same
+  meaning. The change detection hashes the index text, so this alone never
+  re-sends a file. A recorded position that holds no `,` (an argument list
+  with a syntax error, or an index and a text that disagree) leaves the call
+  unbound. Rejected: refusing every such call without blanking (most
+  multi-line overloaded calls in prettier-formatted code would lose their
+  declaration, which vtsls binds), and cross-checking the active signature's
+  arity (the failure candidate often accepts the arguments written).
 - **`params` is omitted when it is null**, on every request and
   notification, for every language. JSON-RPC allows it and every server
   traced accepts it.

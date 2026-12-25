@@ -57,7 +57,8 @@ pub(super) enum Ask {
     /// [`OverloadDisambiguation::SignatureHelp`](super::super::config::OverloadDisambiguation::SignatureHelp):
     /// `signatureHelp` just inside the call's `(`. `pending` indexes
     /// [`Answers::pending`]; `for_file` is the call's file, which is also this
-    /// question's own.
+    /// question's own. Asked only when the call has no trailing comma, or the
+    /// server was sent the file with it blanked ([`without_trailing_commas`]).
     OverloadSignature { pending: usize, for_file: RelPath },
 }
 
@@ -446,6 +447,8 @@ pub(super) fn name_position(source: &str, node: &WireNode) -> Position {
 /// unbound, and so is a `(` more than [`CALL_SCAN_LINES`] lines on (an
 /// unbalanced `<`, such as a comparison, would otherwise scan to the end of
 /// the file). Columns are characters, as [`declaration_name_position`]'s are.
+/// The position does not depend on a trailing comma; the answer does, which
+/// [`without_trailing_commas`] takes care of.
 pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Position> {
     let first = after.line as usize;
     let lines: Vec<Vec<char>> =
@@ -500,6 +503,49 @@ pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Posit
 /// How many lines, from the callee name's own, [`call_paren_position`]
 /// searches for the call's `(`.
 const CALL_SCAN_LINES: usize = 64;
+
+/// The byte offset in `source` of the `,` at `at` (line, character column),
+/// or `None` when the character there is anything else or `at` is past the
+/// end of its line or of the file.
+pub(super) fn comma_offset(source: &str, at: Position) -> Option<usize> {
+    let line_start = if at.line == 0 {
+        0
+    } else {
+        source.match_indices('\n').nth(at.line as usize - 1).map(|(newline, _)| newline + 1)?
+    };
+    let line = &source[line_start..];
+    let line = &line[..line.find('\n').unwrap_or(line.len())];
+    let (byte, ch) = line.char_indices().nth(at.col as usize)?;
+    (ch == ',').then_some(line_start + byte)
+}
+
+/// `source` as the server is sent it under `signatureHelp` disambiguation:
+/// every site's [`OpenSite::trailing_comma`] that holds a `,` becomes a
+/// space. The text keeps its length and every line its characters, so no
+/// position moves, and a TypeScript call means the same with or without a
+/// trailing comma. A server's `signatureHelp` counts that comma as one more
+/// argument and reports a wrong overload, wherever it is asked.
+pub(super) fn without_trailing_commas<'s>(source: &'s str, sites: &[OpenSite]) -> std::borrow::Cow<'s, str> {
+    let mut offsets: Vec<usize> = sites
+        .iter()
+        .filter_map(|site| site.trailing_comma)
+        .filter_map(|at| comma_offset(source, at))
+        .collect();
+    if offsets.is_empty() {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut text = String::with_capacity(source.len());
+    let mut from = 0;
+    for offset in offsets {
+        text.push_str(&source[from..offset]);
+        text.push(' ');
+        from = offset + 1;
+    }
+    text.push_str(&source[from..]);
+    std::borrow::Cow::Owned(text)
+}
 
 /// Where `name` is written inside one of an overload set's declarations, for
 /// a `hover` that has to land on it.

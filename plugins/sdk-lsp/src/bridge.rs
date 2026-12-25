@@ -10,7 +10,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use super::client::{LspClient, Poll};
-use super::config::SemanticConfig;
+use super::config::{OverloadDisambiguation, SemanticConfig};
 use super::position::{file_uri, without_verbatim_prefix};
 use super::profile::ServerProfile;
 use g_mesh_plugin_sdk::RelPath;
@@ -721,6 +721,12 @@ impl LspBridge {
     /// definition mapped onto whatever declaration has since drifted into that
     /// line.
     ///
+    /// Under [`OverloadDisambiguation::SignatureHelp`] the server's copy
+    /// differs from the index text in one way: each call site's trailing comma
+    /// is a space ([`questions::without_trailing_commas`]). Same length, same
+    /// positions; `text_hash` stays the hash of the index text, so an
+    /// unchanged file is not re-sent.
+    ///
     /// Only files this pass will actually *ask about*, which on a whole-project
     /// pass is materially fewer than the files in scope. An open document is
     /// text the server holds in memory on the plugin's behalf, and the plugin
@@ -740,6 +746,7 @@ impl LspBridge {
     /// per-file passes that follow every edit are exactly where that would be
     /// paid over and over. It would also undo the GM-624 fix: a closed file
     /// goes back to the server reading it from disk, asynchronously.
+    #[allow(clippy::too_many_arguments)]
     fn sync_documents(
         client: &mut LspClient,
         opened: &mut BTreeMap<RelPath, OpenDocument>,
@@ -748,11 +755,18 @@ impl LspBridge {
         scope: &BTreeSet<RelPath>,
         language: &str,
         language_ids: &[(&str, &str)],
+        disambiguation: OverloadDisambiguation,
     ) {
         for path in scope {
             let Some(entry) = index.entry(path) else { continue };
             let hash = hash_of(&entry.source);
             let uri = file_uri(&path.to_absolute(root));
+            let text = match disambiguation {
+                OverloadDisambiguation::SignatureHelp => {
+                    questions::without_trailing_commas(&entry.source, index.open_sites(path))
+                }
+                _ => std::borrow::Cow::Borrowed(entry.source.as_str()),
+            };
             match opened.get(path).copied() {
                 Some(document) if document.text_hash == hash => {}
                 Some(document) => {
@@ -765,7 +779,7 @@ impl LspBridge {
                             // this side has the whole file and no diff, and
                             // `TextDocumentSyncKind.Full` is what every server
                             // supports.
-                            "contentChanges": [{ "text": entry.source }],
+                            "contentChanges": [{ "text": text }],
                         }),
                     );
                     // GM-309: the server has not necessarily reacted to this
@@ -781,7 +795,7 @@ impl LspBridge {
                                 "uri": uri,
                                 "languageId": language_id(path, language, language_ids),
                                 "version": 1,
-                                "text": entry.source,
+                                "text": text,
                             }
                         }),
                     );

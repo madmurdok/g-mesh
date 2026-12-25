@@ -12,7 +12,7 @@ use super::super::config::OverloadDisambiguation;
 use super::{
     hover::hover_matches,
     landing::{choose_overload, overloads_adjacent, Choice},
-    questions::{call_paren_position, declaration_name_position, Ask, Hovered, Question},
+    questions::{call_paren_position, comma_offset, declaration_name_position, Ask, Hovered, Question},
 };
 use g_mesh_plugin_sdk::RelPath;
 use g_mesh_plugin_sdk::SdkIndex;
@@ -558,7 +558,10 @@ impl Answers {
 
     /// The `signatureHelp` hop of [`Answers::bind_overload`]: one question
     /// just inside the call's `(`, or the call left unbound when the set's
-    /// declarations are not adjacent in their file or the `(` is not found.
+    /// declarations are not adjacent in their file, the `(` is not found, or
+    /// the call's trailing comma was not blanked in the text the server holds
+    /// (its recorded position does not hold a `,`; see
+    /// [`without_trailing_commas`](super::questions::without_trailing_commas)).
     fn ask_signature(
         &mut self,
         index: &SdkIndex,
@@ -568,10 +571,13 @@ impl Answers {
         candidates: Vec<u32>,
     ) -> Vec<Question> {
         let declared = index.source(node_file).unwrap_or_default();
-        let position = overloads_adjacent(declared, node, &candidates)
-            .then(|| {
-                index.source(&landing.file).and_then(|source| call_paren_position(source, landing.range.end))
-            })
+        let source = index.source(&landing.file);
+        let comma_blanked = match landing.site.trailing_comma {
+            None => true,
+            Some(at) => source.and_then(|source| comma_offset(source, at)).is_some(),
+        };
+        let position = (comma_blanked && overloads_adjacent(declared, node, &candidates))
+            .then(|| source.and_then(|source| call_paren_position(source, landing.range.end)))
             .flatten();
         let Some(position) = position else {
             self.conclude(landing, None);

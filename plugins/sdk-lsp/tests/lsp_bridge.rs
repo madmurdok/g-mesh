@@ -262,6 +262,7 @@ fn fixture_with_structural_edge(scratch: &Scratch, structural: bool) -> (SdkInde
         builder.placeholder_edge(EdgeKind::Calls, &caller, &placeholder)
     });
     builder.open_site(OpenSite {
+        trailing_comma: None,
         from_id: caller.clone(),
         position: Position { line: 1, col: SITE_CHAR_COL },
         name: "add".to_string(),
@@ -1242,6 +1243,7 @@ fn a_server_that_crashes_mid_pass_keeps_its_answers_and_the_bridge_recovers() {
         (entry.source.clone(), entry.graph.clone())
     };
     graph.open_sites.push(OpenSite {
+        trailing_comma: None,
         from_id: caller,
         position: Position { line: 1, col: 12 },
         name: "add".to_string(),
@@ -1294,6 +1296,7 @@ fn a_server_that_dies_before_the_next_question_is_reported_as_exited_not_as_a_br
         (entry.source.clone(), entry.graph.clone())
     };
     graph.open_sites.push(OpenSite {
+        trailing_comma: None,
         from_id: caller,
         position: Position { line: 1, col: 12 },
         name: "add".to_string(),
@@ -1591,6 +1594,7 @@ fn crowd_file(scratch: &Scratch, index: &mut SdkIndex, relative: &str, sites: us
                 .public(),
         );
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: caller,
             position: Position { line, col: 5 },
             name: "m".to_string(),
@@ -2045,6 +2049,7 @@ fn untyped_caller(
     );
     for (name, line) in sites {
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: caller.clone(),
             position: Position { line: *line, col: 4 },
             name: name.to_string(),
@@ -2305,6 +2310,7 @@ fn typed_site_fixture(
         typed.iter().map(|line| (*line, Some(x.clone()))).chain(untyped.iter().map(|line| (*line, None)));
     for (line, replaces) in sites {
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: caller.clone(),
             position: Position { line, col: 4 },
             name: "add".to_string(),
@@ -3167,6 +3173,7 @@ fn overload_fixture_with(scratch: &Scratch, sites: &[OSite], o_toy: &str, signed
         };
         let (line, col) = site.at();
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: caller.clone(),
             position: Position { line, col },
             name: name.to_string(),
@@ -3706,6 +3713,7 @@ fn fixture_with_a_second_site(scratch: &Scratch) -> SdkIndex {
         (entry.source.clone(), entry.graph.clone())
     };
     graph.open_sites.push(OpenSite {
+        trailing_comma: None,
         from_id: caller,
         position: Position { line: 1, col: 12 },
         name: "add".to_string(),
@@ -4814,6 +4822,7 @@ fn answered_range(tag: &str, line: &str, asked: u32, written: &str) -> Range {
             .public(),
     );
     builder.open_site(OpenSite {
+        trailing_comma: None,
         from_id: caller,
         position: Position { line: 1, col: asked },
         name: written.to_string(),

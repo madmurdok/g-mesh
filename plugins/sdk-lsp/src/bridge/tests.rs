@@ -284,6 +284,7 @@ fn a_placeholder_is_named_after_the_declaration_it_waits_on() {
         file: asking.clone(),
         position: Position { line: 140, col: 28 },
         ask: Ask::Definition(OpenSite {
+            trailing_comma: None,
             from_id: "caller".to_string(),
             position: Position { line: 140, col: 28 },
             name: "SearchMode::Count".to_string(),
@@ -426,6 +427,7 @@ fn untyped_index() -> (SdkIndex, String) {
         (5, "fld", OpenSiteKind::ReceiverField, None),
     ] {
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: caller.clone(),
             position: Position { line, col: 4 },
             name: name.to_string(),
@@ -687,6 +689,7 @@ fn hop_answered(edge_kind: EdgeKind, link: Option<&str>, found: Value) -> (Answe
     let placeholder = builder.add_placeholder(PlaceholderKind::PendingSymbol, "tick", target, line_range(1));
     let structural = builder.placeholder_edge(edge_kind, &run, &placeholder);
     let site = OpenSite {
+        trailing_comma: None,
         from_id: run.clone(),
         position: Position { line: 1, col: 2 },
         name: "tick".to_string(),
@@ -1373,6 +1376,7 @@ fn using_file_by(
     let edge = builder.placeholder_edge(edge_kind, &f, &placeholder);
     for (site_kind, replaces, line) in sites {
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: f.clone(),
             position: Position { line: *line, col: 2 },
             name: "n".to_string(),
@@ -1835,6 +1839,7 @@ fn receivers_in(index: &mut SdkIndex, path: &str, sites: &[(&str, OpenSiteKind, 
     );
     for (line, (name, kind, replaces)) in sites.iter().enumerate() {
         builder.open_site(OpenSite {
+            trailing_comma: None,
             from_id: f.clone(),
             position: Position { line: line as u32 + 1, col: 2 },
             name: name.to_string(),

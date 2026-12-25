@@ -871,7 +871,16 @@ impl SemanticEngine for LspBridge {
                     let mut synced =
                         Self::forward_watched(client, &mut unforwarded, &mut opened, &root, index);
                     synced.extend(asked_about.iter().cloned());
-                    Self::sync_documents(client, &mut opened, &root, index, &synced, &language, language_ids);
+                    Self::sync_documents(
+                        client,
+                        &mut opened,
+                        &root,
+                        index,
+                        &synced,
+                        &language,
+                        language_ids,
+                        disambiguation,
+                    );
                     g_mesh_plugin_sdk::log_timing!("lsp_synced language={language} files={}", synced.len());
                     let ready_started = Instant::now();
                     let ready = Self::wait_ready(client, &budgets, deadline, &language);

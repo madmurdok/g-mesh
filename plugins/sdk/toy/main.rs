@@ -159,6 +159,7 @@ impl Extractor for ToyExtractor {
                     // Nothing was emitted for this site, so there is nothing
                     // for an answer to replace.
                     replaces: None,
+                    trailing_comma: None,
                 });
             } else {
                 has_syntax_errors = true;
