@@ -431,7 +431,7 @@ TypeScript 7's native server (`tsc --lsp`) first and `vtsls` otherwise, the
 first that answers of: the managed native server, `tsc` (TypeScript 7 or
 later; an older `tsc` is passed over) or `tsgo` on `PATH`, the managed vtsls,
 `vtsls` on `PATH`. `g-mesh servers install typescript` downloads the managed
-ones; `npm install -g typescript@7` is the recommended `PATH` install (the
+ones (the native server is one ~12 MB package for this machine's OS and CPU); `npm install -g typescript@7` is the recommended `PATH` install (the
 native server needs no Node.js to run; vtsls,
 `npm install -g @vtsls/language-server`, does). Never the indexed project's
 own `node_modules/.bin`, never `npx`, and never the project's own TypeScript
