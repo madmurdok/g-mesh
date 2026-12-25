@@ -742,3 +742,165 @@ as a new control because it reuses `obtain`.
    - *Wait for Microsoft's fix before switching (no fix a).* Benefit: the
      least code in g-mesh. Risk: unknown wait (weeks to months, or never),
      with generic overload calls losing detail meanwhile.
+
+## 11. S18 diagnosis: wrong overload ordinals on excalidraw
+
+### 11.1 Cause
+
+**A trailing comma in the call's argument list.** In signature-help mode the
+checker counts a trailing comma as one more argument
+(`tsc/internal/checker/checker.go`, `resolveCall`:
+`signatureHelpTrailingComma = checkMode&CheckModeIsForSignatureHelp != 0 &&
+ast.IsCallExpression(node) && node.ArgumentList().HasTrailingComma()`; then
+`hasCorrectArity`: `argCount = len(args) + 1`). That exists so that `f(a, |`
+offers overloads that take another argument, but the flag comes from the
+syntax tree, not from the cursor. So for a call formatted the prettier way:
+
+- `addEventListener(document, EVENT.KEYDOWN, (event) => …, { capture: true },)`
+  is checked as 5 arguments. No overload takes 5, so resolution fails, the
+  resolved signature is the failure candidate, which is not one of the
+  candidates, and `createSignatureHelpItems` keeps `selectedItemIndex = 0`.
+  `activeSignature: 0` is window+K.
+- `pointFrom(viewportCoordsToSceneCoords(…),)` is checked as 2 arguments.
+  Only the `(x, y)` overload passes the arity check, so it is reported:
+  `activeSignature: 0`.
+
+The answer does not depend on where the question is asked. The bridge asks
+at the right place and maps the index correctly: ordinal = k-th bodiless
+declaration holds on every call here once the trailing comma is gone. Nor is
+this tsgo-specific: vtsls 0.3.0 (TypeScript 5.9) gives the same
+`activeSignature` on 36 of 36 calls. vtsls binds through `definition`, which
+uses the normal resolution, not signature help. The §3.4.1 traces passed
+because none of their calls ended in a trailing comma.
+
+**Case 3 is mis-bound, not unbound.** The native arm bound all 25 affected
+calls in `App#addEventListeners` to ordinal 0. It keeps one edge per
+`(caller, target, ordinal)` (S17 db: `addEventListeners` → ordinals {0, 2}
+native, {0, 2, 3, 4, 5} vtsls), so these mis-bindings merged into the
+correct ordinal-0 edge that the `window` calls already produced. The 3
+"missing" edges are what is left of 25 wrong calls. **S17's edge diff
+undercounts**: per call, the native arm is wrong on 25 of the 36
+`addEventListener` calls in that method. A re-measure must compare call by
+call (the S18 probe, or the bridge's decisions per site), not edge rows.
+
+### 11.2 Evidence (stdio probe, excalidraw @1acf66ed, native 7.1.2 and vtsls 0.3.0)
+
+Probe: `s18/probe.mjs` in this session's scratchpad (not durable). It opens
+each file with the bridge's capabilities and asks `definition` and `hover`
+at the callee, and `signatureHelp` at: just inside `(` (the bridge's
+position), the same with `context` `triggerKind` 1 and 2 (`"("`), the first
+argument, after the last comma and just before `)`. The calls are
+`LibraryMenu.tsx:275`, `App.tsx:1530` and `App.tsx:1539`, plus all 33
+`addEventListener` calls in `App#addEventListeners` (36 calls).
+
+| Call | bridge `activeSignature` (all 6 positions/contexts, both servers) | same, trailing comma removed in the opened text (native) | `hover` at the callee (native: the checker's own resolution) |
+|---|---|---|---|
+| `LibraryMenu.tsx:275` `addEventListener(document, KEYDOWN, …, {capture},)` | 0 / 6 | **2** | `addEventListener<EVENT.KEYDOWN>(target: Document, …` |
+| `App.tsx:1530` `pointFrom(viewportCoordsToSceneCoords(…),)` | 0 / 3 | **1** | `pointFrom<GlobalCoord>(coords: GlobalCoord): GlobalPoint` |
+| `App.tsx:3852` `addEventListener(document.fonts, "loadingdone", …,)` | 0 / 6 | **4** | `…(target: FontFaceSet, …` |
+| `App.tsx:3882` `addEventListener(this.excalidrawContainerRef.current, WHEEL, …,)` | 0 / 6 | **5** | `…(target: Document \| (Window & …) \| HTMLElement \| …` |
+| `App.tsx:3905` `addEventListener(document, GESTURE_START, … as any, false,)` | 0 / 6 | **3** | `…(target: Document, type: string` |
+| `App.tsx:3848` `addEventListener(document, POINTER_UP, …, {` (no trailing comma) | 2 / 6 | 2 | `…(target: Document, …` |
+
+Raw shape (native, `LibraryMenu.tsx:275`, bridge position line 274, character 28, zero-based):
+`{"activeSignature":0,"activeParameter":0,"signatures":[{"label":"addEventListener(target: Window & typeof globalThis, type: EVENT.KEYDOWN, …"},{"label":"addEventListener(target: Window & typeof globalThis, type: string, …"},{"label":"addEventListener<K extends keyof DocumentEventMap>(target: Document, …"},…]}`.
+Only the active label is instantiated; the others print their declared
+generics. `activeParameter` just before `)` is 4 on a 4-argument call with a
+trailing comma (the cursor sits in the phantom 5th argument), 3 without one.
+
+Totals over the 36 calls:
+
+- 28 end in a trailing comma. Native is wrong on 25 of them; the other 3 are
+  calls whose correct answer is 0.
+- Removing the comma in memory (`didOpen` text only, nothing on disk) makes
+  `activeSignature` equal the hover's resolution on 36/36.
+- The upstream `definition` fix of §3.4.2 (`pkg-patched`, 7.2.0-dev) returns
+  one declaration, the correct one, on 36/36. It uses the normal resolution.
+- Definition at the callee: native returns all 7 declarations, vtsls 1.
+
+### 11.3 What does not fix it
+
+- **Another position or `context`.** Six variants give the same answer on
+  every call.
+- **An arity cross-check on the active signature** (its parameters must fit
+  the written argument count). It catches `pointFrom` (2 required, 1 given).
+  It misses `addEventListener`: the failure candidate, window+K, accepts the
+  4 arguments written.
+- **Comparing `hover` with the active label.** It only detects the mismatch:
+  the other labels are uninstantiated, so the hover's signature cannot be
+  matched to them (the §3.4.1 objection to hover).
+
+### 11.4 Fix proposal
+
+The syntactic fact the server mis-handles is exact and cheap to know at
+extraction time: the TypeScript extractor has the tree-sitter `arguments`
+node of every call.
+
+- **F1 (fail-closed, required).** An `OverloadCall` site carries the position
+  of its argument list's trailing comma. `ask_signature` leaves a call that
+  has one unbound, so its structural edge stands. Exact, small. Cost: on
+  prettier-formatted code most multi-line overloaded calls lose their
+  ordinal (28 of the 36 here; vtsls binds them all).
+- **F2 (recover, on top of F1).** `sync_documents` sends the server the text
+  with each such comma replaced by a space: same length, so every position
+  is unchanged and it is TypeScript with identical meaning (the 36/36 probe
+  row). The text hash stays over the original, so no spurious `didChange`.
+  F1's refusal then applies only when the character at the recorded
+  position is not `,` (the index and the text disagree). Parity with vtsls
+  on these calls, with no upstream change.
+- **F3 (upstream, longer term).** The §3.4.2 `definition` fix removes the
+  `signatureHelp` hop altogether, and is verified here on 36/36. A second
+  upstream report: signature help should count the trailing comma only when
+  the cursor is past it.
+
+### 11.5 Edit map
+
+| File | Function / item | Lines (tip 8238e6cb) | Change |
+|---|---|---|---|
+| `plugins/sdk/src/graph.rs` | `OpenSite` | 148-200 | new field `trailing_comma: Option<Position>`: the `,` that ends a call's argument list, wire columns; `None` for no comma and for every non-call site |
+| `plugins/sdk/src/graph.rs`, `plugins/sdk/toy/main.rs`, `plugins/python/src/extractor/bodies.rs`, `plugins/rust/src/extractor/bodies.rs`, `plugins/sdk-lsp/src/bridge/tests.rs`, `plugins/sdk-lsp/tests/lsp_bridge.rs`, `plugins/typescript/src/extractor/sites.rs` | the 25 `OpenSite { … }` literals | - | `trailing_comma: None`, except the TS `OverloadCall` one |
+| `plugins/typescript/src/extractor/model.rs` | `CallSite` | 119-124 | field `trailing_comma: Option<Position>` |
+| `plugins/typescript/src/extractor/sites.rs` | `record_call_site` | 46-57 | from `at` (the callee name) up to the `call_expression` whose `function` contains it; its `arguments` node's last token before `)` is `,` → that position via `self.columns.at`. An `arguments` node with an `ERROR` child → treat as a trailing comma at an impossible position (F2's `,` check then fails, so unbound) |
+| `plugins/typescript/src/extractor/sites.rs` | `record_overload_call_sites` | 63-82 | copy it onto the `OpenSite` |
+| `plugins/sdk-lsp/src/bridge/answers.rs` | `ask_signature` | 559-588 | F1: a site with `trailing_comma` and no blanked comma (F2's check) → `conclude(landing, None)` |
+| `plugins/sdk-lsp/src/bridge.rs` | `sync_documents` | 743-797 | F2: when the profile's disambiguation is `SignatureHelp`, the `text` of `didOpen`/`didChange` is the source with every `OverloadCall` site's trailing comma (in that file's open sites) replaced by `' '`, only where that character is `,`; hash unchanged |
+| `plugins/sdk-lsp/src/bridge/questions.rs` | doc of `Ask::OverloadSignature`, `call_paren_position` | 57-61, 438-449 | doc only: the trailing-comma rule |
+| `docs/design/GM-518-tsgo.md` §3.4.1 | the five conditions | 254-264 | add condition 6 (trailing comma: F1/F2) |
+
+### 11.6 Behaviours to pin
+
+1. The extractor records the trailing comma exactly:
+   - `f(a, b,)` and `f(a, // c` + newline + `)` have one;
+   - `f(a, b)`, `f(",)")` and `` f(`${x},`) `` have none;
+   - nested `f(g(a,), b)`: the inner call has one, the outer none;
+   - a call with a syntax error in its arguments is never bindable.
+2. F1: a multi-line call with a trailing comma to an overload set whose
+   arity n+1 fails (the `addEventListener(document, K, fn, opts,)` shape) is
+   unbound, never ordinal 0. Control: drop the F1 check, and the bridge test
+   with a scripted `activeSignature: 0` binds 0.
+3. F2: the server receives the text with a space at the comma's offset and
+   the same length; a later question's position is unchanged; an unchanged
+   file sends no `didChange`.
+4. F2 end to end on the native server (fixture, real tsgo):
+   - `addEventListener(document, …,)` binds the document overload;
+   - `pointFrom(coords,)` binds the one-argument overload, not `(x, y)`.
+
+   Control: revert the blanking, and both bind ordinal 0.
+5. The recorded position does not hold a `,` (index and text disagree): no
+   blanking, and the call is unbound.
+6. The re-measure (S17 repeat) compares the decision per call site on
+   excalidraw. Target: 0 calls where native and vtsls bind different
+   declarations.
+
+### 11.7 Owner decision
+
+Whether 4.42.0 ships F1 alone or F1+F2:
+
+- F1 alone is the smaller change. It leaves most multi-line overloaded calls
+  in prettier-formatted projects without their exact signature, an edge
+  without `toDeclaration`, until F3 lands upstream.
+- F2 restores parity with vtsls. It costs one more function (`sync_documents`)
+  and the extra principle that the server's copy of a file may differ from
+  the index by whitespace-equivalent bytes.
+
+Recommendation: F1+F2.
