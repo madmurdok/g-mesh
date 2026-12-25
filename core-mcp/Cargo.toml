@@ -1,6 +1,6 @@
 [package]
 name = "g-mesh-mcp"
-version = "4.41.0"
+version = "4.42.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The MCP layer of g-mesh: the tool handlers, their response shaping and the per-connection server"
