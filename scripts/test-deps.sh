@@ -13,7 +13,7 @@
 #   scripts/test-deps.sh               all three, in this order: rust-analyzer, pyright, typescript
 #   scripts/test-deps.sh rust-analyzer the rustup component plugins/rust tests drive
 #   scripts/test-deps.sh pyright       npm ci for plugins/python (pyright, its test dependency)
-#   scripts/test-deps.sh typescript    npm ci for plugins/typescript (vtsls, its test dependency)
+#   scripts/test-deps.sh typescript    npm ci for plugins/typescript (vtsls and the native `tsc` 7, its test dependencies)
 #
 # pyright's version is pinned: an exact version in plugins/python/package.json,
 # locked in the committed package-lock.json, installed with `npm ci`. Bumping it is a
@@ -55,6 +55,8 @@ install_pyright() {
 # Same shape as install_pyright: `npm ci` against plugins/typescript's
 # package-lock.json, then `vtsls --version` (which prints the bare version)
 # compared with the pin in package.json, read from there so it has one home.
+# The `typescript` pin installs the native `tsc` (a TypeScript 7 language
+# server for the conformance arm's PATH) with its platform package.
 install_typescript() {
     echo "== npm ci (plugins/typescript)"
     npm ci --prefix plugins/typescript
@@ -64,6 +66,13 @@ install_typescript() {
     echo "$reported"
     if [ "$reported" != "$expected" ]; then
         echo "expected vtsls ${expected} (plugins/typescript/package.json), got: ${reported}" >&2
+        exit 1
+    fi
+    expected="$(node -p 'require("./plugins/typescript/package.json").devDependencies.typescript')"
+    reported="$(plugins/typescript/node_modules/.bin/tsc --version)"
+    echo "$reported"
+    if [ "$reported" != "Version ${expected}" ]; then
+        echo "expected tsc Version ${expected} (plugins/typescript/package.json), got: ${reported}" >&2
         exit 1
     fi
 }
