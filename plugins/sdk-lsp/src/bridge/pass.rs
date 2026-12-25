@@ -335,7 +335,7 @@ pub(super) struct PassTiming {
 /// whatever it still has to be asked.
 ///
 /// The returned questions are the second hop of an implementation answer, or
-/// the `hover` hop of an overload answer, and nothing else - see
+/// the `hover` or `signatureHelp` hop of an overload answer, and nothing else - see
 /// [`LspBridge`]'s doc. Neither second hop returns any, which is what makes
 /// the recursion one hop deep by construction rather than by a counter.
 #[must_use]
@@ -538,6 +538,10 @@ pub(super) fn record_answer(
         }
         Ask::OverloadHover { pending, at, .. } => {
             answers.hovered(*pending, at, hover_text(result));
+            Vec::new()
+        }
+        Ask::OverloadSignature { pending, .. } => {
+            answers.signature_helped(*pending, result);
             Vec::new()
         }
     }

@@ -53,6 +53,12 @@ pub(super) enum Ask {
     /// is not covered just because a call elsewhere asked about one of its
     /// names.
     OverloadHover { pending: usize, at: Hovered, for_file: RelPath },
+    /// The second hop of an overload answer under
+    /// [`OverloadDisambiguation::SignatureHelp`](super::super::config::OverloadDisambiguation::SignatureHelp):
+    /// `signatureHelp` just inside the call's `(`. `pending` indexes
+    /// [`Answers::pending`]; `for_file` is the call's file, which is also this
+    /// question's own.
+    OverloadSignature { pending: usize, for_file: RelPath },
 }
 
 /// Where an [`Ask::OverloadHover`] is asked.
@@ -71,6 +77,7 @@ impl Question {
             Ask::Definition(_) | Ask::Implementor { .. } | Ask::Overload(_) => "textDocument/definition",
             Ask::Implementation { .. } => "textDocument/implementation",
             Ask::OverloadHover { .. } => "textDocument/hover",
+            Ask::OverloadSignature { .. } => "textDocument/signatureHelp",
         }
     }
 
@@ -80,7 +87,7 @@ impl Question {
     /// [`Ask::OverloadHover`].
     pub(super) fn accounted_to(&self) -> &RelPath {
         match &self.ask {
-            Ask::OverloadHover { for_file, .. } => for_file,
+            Ask::OverloadHover { for_file, .. } | Ask::OverloadSignature { for_file, .. } => for_file,
             _ => &self.file,
         }
     }
@@ -90,6 +97,10 @@ impl Question {
     pub(super) fn is_empty_answer(&self, result: &Value) -> bool {
         match self.ask {
             Ask::OverloadHover { .. } => hover_text(result).is_none(),
+            Ask::OverloadSignature { .. } => result
+                .get("signatures")
+                .and_then(Value::as_array)
+                .is_none_or(|signatures| signatures.is_empty()),
             _ => locations(result).is_empty(),
         }
     }
@@ -422,6 +433,64 @@ pub(super) fn name_position(source: &str, node: &WireNode) -> Position {
         }
     }
     node.range.start
+}
+
+/// Where a `signatureHelp` for the call whose callee name ends at `after`
+/// is asked: just inside the call's `(`.
+///
+/// From `after` the search skips whitespace (line breaks included), one
+/// balanced `<…>` type-argument list (a function type's `=>` inside it
+/// included) and an optional-call `?.`, in that
+/// order; the next character must be `(`. Anything else - a tagged template,
+/// JSX, a decorator without arguments - is `None`, which leaves the call
+/// unbound. Columns are characters, as [`declaration_name_position`]'s are.
+pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Position> {
+    let lines: Vec<Vec<char>> = source.split('\n').map(|line| line.chars().collect()).collect();
+    let mut line = after.line as usize;
+    let mut col = after.col as usize;
+    let at = |line: usize, col: usize| lines.get(line).and_then(|chars| chars.get(col)).copied();
+    let skip_space = |line: &mut usize, col: &mut usize| loop {
+        match at(*line, *col) {
+            Some(c) if c.is_whitespace() => *col += 1,
+            None if *line + 1 < lines.len() => {
+                *line += 1;
+                *col = 0;
+            }
+            _ => return,
+        }
+    };
+    skip_space(&mut line, &mut col);
+    if at(line, col) == Some('<') {
+        let mut depth = 0usize;
+        loop {
+            match at(line, col) {
+                Some('<') => depth += 1,
+                // The `>` of a function type's `=>` closes nothing.
+                Some('>') if col > 0 && at(line, col - 1) == Some('=') => {}
+                Some('>') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        col += 1;
+                        break;
+                    }
+                }
+                Some(_) => {}
+                None if line + 1 < lines.len() => {
+                    line += 1;
+                    col = 0;
+                    continue;
+                }
+                None => return None,
+            }
+            col += 1;
+        }
+        skip_space(&mut line, &mut col);
+    }
+    if at(line, col) == Some('?') && at(line, col + 1) == Some('.') {
+        col += 2;
+        skip_space(&mut line, &mut col);
+    }
+    (at(line, col) == Some('(')).then(|| Position { line: line as u32, col: col as u32 + 1 })
 }
 
 /// Where `name` is written inside one of an overload set's declarations, for

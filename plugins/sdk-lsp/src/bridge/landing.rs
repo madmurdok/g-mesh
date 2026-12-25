@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use g_mesh_wire::{Position, TargetKey, WireNode};
+use g_mesh_wire::{Position, TargetKey, WireDeclaration, WireNode};
 use serde_json::Value;
 
 use super::super::config::OverloadDisambiguation;
@@ -231,10 +231,18 @@ pub(super) enum Choice {
     Unbound,
     /// Ask `hover` at the call and at each of these.
     Hover(Vec<u32>),
+    /// Ask `signatureHelp` at the call; its `activeSignature` indexes these,
+    /// the set's bodiless ordinals in source order.
+    SignatureHelp(Vec<u32>),
 }
 
-/// Steps 2-4: exactly one bindable ordinal binds; several go to `hover` when
-/// the manifest allows it and stay unbound otherwise. A declaration with a
+/// Steps 2-4: exactly one bindable ordinal binds; several go to `hover` or
+/// `signatureHelp` when the manifest allows it and stay unbound otherwise.
+/// `signatureHelp` is chosen only when the answer names every bodiless
+/// declaration, they are consecutive ordinals, and each has a signature of
+/// its own: the shape of a function or method overload set, never of a merged
+/// interface or namespace, whose signature order the server does not keep
+/// (see [`overloads_adjacent`] for the source check). A declaration with a
 /// body is never bindable in a set that has bodiless ones: no call binds an
 /// implementation, so a server pointing there is answering "the function",
 /// not "the overload".
@@ -270,8 +278,94 @@ pub(super) fn choose_overload(
                 Choice::Hover(candidates)
             }
         }
+        _ if disambiguation == OverloadDisambiguation::SignatureHelp => {
+            let stubs: Vec<&WireDeclaration> =
+                declarations.iter().filter(|declaration| !declaration.has_body).collect();
+            let consecutive = stubs.windows(2).all(|pair| pair[1].ordinal == pair[0].ordinal + 1);
+            let shaped = stubs.len() >= 2
+                && consecutive
+                && stubs.iter().all(|stub| stub.signature.is_some() && ordinals.contains(&stub.ordinal));
+            if shaped {
+                Choice::SignatureHelp(stubs.iter().map(|stub| stub.ordinal).collect())
+            } else {
+                Choice::Unbound
+            }
+        }
         _ => Choice::Unbound,
     }
+}
+
+/// Whether the declarations `ordinals` of `node` follow one another in
+/// `source` with nothing between them but whitespace, comments, `;` and the
+/// modifiers a declaration may carry outside its own range. Two overload
+/// signatures of one function or method always do; two members of an
+/// interface merged across statements never do (a `}` and the next
+/// `interface` lie between them).
+pub(super) fn overloads_adjacent(source: &str, node: &WireNode, ordinals: &[u32]) -> bool {
+    const MODIFIERS: [&str; 11] = [
+        "export",
+        "declare",
+        "default",
+        "public",
+        "private",
+        "protected",
+        "static",
+        "override",
+        "abstract",
+        "async",
+        "readonly",
+    ];
+    let Some(declarations) = &node.declarations else { return false };
+    let find = |ordinal: u32| declarations.iter().find(|declaration| declaration.ordinal == ordinal);
+    let lines: Vec<&str> = source.split('\n').collect();
+    ordinals.windows(2).all(|pair| {
+        let (Some(before), Some(after)) = (find(pair[0]), find(pair[1])) else { return false };
+        let Some(gap) =
+            text_between(&lines, (before.end_line, before.end_col), (after.start_line, after.start_col))
+        else {
+            return false;
+        };
+        let mut rest = gap.as_str();
+        loop {
+            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(after_slashes) = rest.strip_prefix("//") {
+                rest = after_slashes.find('\n').map_or("", |at| &after_slashes[at..]);
+            } else if let Some(open) = rest.strip_prefix("/*") {
+                let Some(close) = open.find("*/") else { return false };
+                rest = &open[close + 2..];
+            } else {
+                let word_len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+                if word_len == 0 || !MODIFIERS.contains(&&rest[..word_len]) {
+                    return false;
+                }
+                rest = &rest[word_len..];
+            }
+        }
+    })
+}
+
+/// The text of `lines` from `from` up to `to`, both `(line, character
+/// column)`. `None` when `to` precedes `from` or lies outside the text.
+fn text_between(lines: &[&str], from: (u32, u32), to: (u32, u32)) -> Option<String> {
+    if to < from {
+        return None;
+    }
+    let column =
+        |line: &str, col: u32| line.char_indices().nth(col as usize).map_or(line.len(), |(at, _)| at);
+    let mut text = String::new();
+    for line in from.0..=to.0 {
+        let full = *lines.get(line as usize)?;
+        let start = if line == from.0 { column(full, from.1) } else { 0 };
+        let end = if line == to.0 { column(full, to.1) } else { full.len() };
+        text.push_str(full.get(start..end.max(start))?);
+        if line != to.0 {
+            text.push('\n');
+        }
+    }
+    Some(text)
 }
 
 /// Whether an overload answer agrees with the structural edge its site
