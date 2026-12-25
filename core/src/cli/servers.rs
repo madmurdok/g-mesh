@@ -21,6 +21,7 @@
 //! ```text
 //! <root>/pyright/<version>/node_modules/pyright/langserver.index.js
 //! <root>/vtsls/<version>/node_modules/@vtsls/language-server/bin/vtsls.js
+//! <root>/tsgo/<version>/node_modules/@typescript/typescript-<platform>/lib/tsc   (tsc.exe on Windows)
 //! <root>/node/<version>/bin/node            (bin/node.exe on Windows)
 //! <root>/rust-analyzer/<release>/bin/rust-analyzer   (.exe on Windows)
 //! ```
@@ -43,7 +44,7 @@ use clap::Args;
 use crate::cli::model::{self, HashAlgo};
 use crate::language_servers::{
     exe, install_lines, installed_versions, on_path, path_node, rustup_command, rustup_rust_analyzer,
-    rustup_toolchain, version_line, Pins, Probe, MIN_NODE_MAJOR,
+    rustup_toolchain, ts_native_platform, version_line, Pins, Probe, MIN_NODE_MAJOR,
 };
 pub use crate::language_servers::{servers_dir, Language};
 
@@ -51,6 +52,7 @@ pub use crate::language_servers::{servers_dir, Language};
 pub const PINS: Pins = Pins {
     pyright: pins::PYRIGHT_VERSION,
     vtsls: pins::VTSLS_VERSION,
+    ts_native: pins::TS_NATIVE_VERSION,
     rust_analyzer: pins::RUST_ANALYZER_RELEASE,
 };
 
@@ -62,6 +64,7 @@ mod zip;
 mod tests;
 
 /// One npm tarball of a server's `node_modules` tree.
+#[derive(Clone, Copy)]
 pub(super) struct NpmPackage {
     /// Where it unpacks, relative to the version directory: the
     /// `package-lock.json` key, e.g. `node_modules/@vtsls/language-server`.
@@ -184,8 +187,12 @@ fn install_language(
             install_npm(root, "pyright", pins::PYRIGHT_VERSION, pins::PYRIGHT_PACKAGES, from, out)
         }
         Language::Typescript => {
-            ensure_node(root, from, out)?;
-            install_npm(root, "vtsls", pins::VTSLS_VERSION, pins::VTSLS_PACKAGES, from, out)
+            let vtsls = ensure_node(root, from, out).and_then(|()| {
+                install_npm(root, "vtsls", pins::VTSLS_VERSION, pins::VTSLS_PACKAGES, from, out)
+            });
+            // The native server needs no Node, so it is installed even when vtsls could not be.
+            let native = install_ts_native(root, from, out);
+            vtsls.and(native)
         }
         Language::Rust => install_rust_analyzer(root, from, out),
         Language::Go => {
@@ -425,6 +432,20 @@ fn install_npm(
     from: Option<&Path>,
     out: &mut impl Write,
 ) -> Result<()> {
+    install_npm_staged(root, server, version, packages, from, out, |_| Ok(()))
+}
+
+/// [`install_npm`], with `stage` run on the unpacked tree (the directory that
+/// becomes the version directory) before it is moved into place.
+fn install_npm_staged(
+    root: &Path,
+    server: &str,
+    version: &str,
+    packages: &[NpmPackage],
+    from: Option<&Path>,
+    out: &mut impl Write,
+    stage: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let server_dir = root.join(server);
     let final_dir = server_dir.join(version);
     if final_dir.is_dir() {
@@ -445,6 +466,7 @@ fn install_npm(
         unpack_npm(&tarball, &tree.join(package.path))?;
         let _ = fs::remove_file(&tarball);
     }
+    stage(&tree)?;
     place(&staging, &final_dir, server, out)
 }
 
@@ -500,6 +522,25 @@ fn strip_top_level(path: &Path, archive: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok((!rest.as_os_str().is_empty()).then_some(rest))
+}
+
+// ---------------------------------------------------------------------------
+// Native TypeScript server
+
+/// The platform package of this host into `<root>/tsgo/<version>`: a
+/// self-contained binary, so no Node is needed. A host without a package is
+/// told so; that is not a failed install.
+fn install_ts_native(root: &Path, from: Option<&Path>, out: &mut impl Write) -> Result<()> {
+    let package = ts_native_platform()
+        .and_then(|platform| pins::TS_NATIVE_PACKAGES.iter().find(|(target, _)| *target == platform));
+    let Some((platform, package)) = package else {
+        writeln!(out, "tsgo: the native TypeScript server is not available for this platform")?;
+        return Ok(());
+    };
+    install_npm_staged(root, "tsgo", pins::TS_NATIVE_VERSION, &[*package], from, out, |tree| {
+        make_executable(&tree.join(package.path).join("lib").join(exe("tsc")))
+            .with_context(|| format!("the {platform} package has no lib/{}", exe("tsc")))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -713,7 +754,7 @@ fn status_of(root: &Path, languages: &[Language], out: &mut impl Write) -> Resul
 
 /// The directories under `root` that g-mesh writes (staging directories sit
 /// inside them).
-const OWNED_DIRS: [&str; 4] = ["pyright", "vtsls", "node", "rust-analyzer"];
+const OWNED_DIRS: [&str; 5] = ["pyright", "vtsls", "tsgo", "node", "rust-analyzer"];
 
 /// Deletes the managed servers of `languages`, or every one of them when none
 /// is named. The managed Node goes once neither pyright nor vtsls is left.
@@ -739,7 +780,10 @@ fn remove_from(root: &Path, languages: &[Language], out: &mut impl Write) -> Res
     for &language in languages {
         let server = match language {
             Language::Python => "pyright",
-            Language::Typescript => "vtsls",
+            Language::Typescript => {
+                remove_server(root, "vtsls", out)?;
+                "tsgo"
+            }
             Language::Rust => "rust-analyzer",
             Language::Go => {
                 writeln!(out, "go: nothing managed (g-mesh uses your Go toolchain)")?;

@@ -5,8 +5,13 @@
 #
 #   - pyright and vtsls: each npm tarball's URL and sha512 `integrity`, from
 #     plugins/python/package-lock.json and plugins/typescript/package-lock.json
-#     (the same lockfiles the test suite installs with `npm ci`). Optional
-#     packages (pyright's macOS-only `fsevents`) are left out.
+#     (the same lockfiles the test suite installs with `npm ci`). Only the
+#     packages the server itself depends on are pinned (its dependency
+#     closure); optional packages (pyright's macOS-only `fsevents`) and the
+#     lockfile's other top-level dependencies are left out.
+#   - the native TypeScript server: the `@typescript/typescript-<os>-<cpu>`
+#     platform package of each supported target, from the same TypeScript
+#     lockfile (optional packages of the `typescript` dependency).
 #   - Node.js: the sha256 of each platform's archive (or `node.exe` on
 #     Windows), from nodejs.org's SHASUMS256.txt for the pinned release.
 #   - rust-analyzer: the sha256 GitHub publishes for each release asset
@@ -35,7 +40,7 @@ case "${1:-}" in
 "") ;;
 --check) mode=check ;;
 -h | --help)
-	sed -n '2,28p' "$0"
+	sed -n '2,32p' "$0"
 	exit 0
 	;;
 *)
@@ -105,6 +110,47 @@ BEGIN = "// BEGIN npm pins"
 END = "// END npm pins"
 
 
+NATIVE_TARGETS = [
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-arm",
+    "linux-arm64",
+    "linux-x64",
+    "win32-arm64",
+    "win32-x64",
+]
+
+
+def closure(packages, top):
+    """The lockfile paths `top` needs at run time: its `dependencies`, resolved
+    the way Node does (nested `node_modules` first, then each parent's)."""
+    seen = set()
+    todo = [top]
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for name in packages[path].get("dependencies", {}):
+            scope = path
+            while True:
+                candidate = f"{scope}/node_modules/{name}" if scope else f"node_modules/{name}"
+                if candidate in packages:
+                    todo.append(candidate)
+                    break
+                if not scope:
+                    sys.exit(f"server-pins: {path} depends on {name}, which the lockfile does not hold")
+                scope = scope.rsplit("/node_modules/", 1)[0] if "/node_modules/" in scope else ""
+    return sorted(seen)
+
+
+def package_line(lock, path, meta):
+    integrity = meta["integrity"]
+    if not integrity.startswith("sha512-"):
+        sys.exit(f"server-pins: {lock} {path} has no sha512 integrity: {integrity}")
+    return f'NpmPackage {{ path: "{path}", url: "{meta["resolved"]}", integrity: "{integrity}" }}'
+
+
 def npm_section():
     out = [BEGIN + " (from plugins/*/package-lock.json; `scripts/server-pins.sh --check` compares them)"]
     for const, lock, top in (
@@ -114,16 +160,19 @@ def npm_section():
         packages = json.load(open(os.path.join(root, lock)))["packages"]
         out.append(f'pub(super) const {const}_VERSION: &str = "{packages[top]["version"]}";')
         out.append(f"pub(super) const {const}_PACKAGES: &[NpmPackage] = &[")
-        for path, meta in sorted(packages.items()):
-            if not path or meta.get("optional"):
-                continue
-            integrity = meta["integrity"]
-            if not integrity.startswith("sha512-"):
-                sys.exit(f"server-pins: {lock} {path} has no sha512 integrity: {integrity}")
-            out.append(
-                f'    NpmPackage {{ path: "{path}", url: "{meta["resolved"]}", integrity: "{integrity}" }},'
-            )
+        for path in closure(packages, top):
+            out.append("    " + package_line(lock, path, packages[path]) + ",")
         out.append("];")
+    lock = "plugins/typescript/package-lock.json"
+    packages = json.load(open(os.path.join(root, lock)))["packages"]
+    out.append(f'pub(super) const TS_NATIVE_VERSION: &str = "{packages["node_modules/typescript"]["version"]}";')
+    out.append("pub(super) const TS_NATIVE_PACKAGES: &[(&str, NpmPackage)] = &[")
+    for target in NATIVE_TARGETS:
+        path = f"node_modules/@typescript/typescript-{target}"
+        if path not in packages:
+            sys.exit(f"server-pins: {lock} has no {path}")
+        out.append(f'    ("{target}", ' + package_line(lock, path, packages[path]) + "),")
+    out.append("];")
     out.append(END)
     return "\n".join(out)
 

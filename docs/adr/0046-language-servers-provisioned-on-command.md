@@ -7,7 +7,9 @@ Amends [`plugin-distribution.md`](../architecture/plugin-distribution.md) and
 [ADR 0032](0032-semantic-tiers-execute-no-project-code.md) (D4, D7). ADR 0033
 is unchanged. Amended 2026-12-20 (GM-773, owner: "Always download our own
 Node (Recommended)"): the managed Node is installed with every npm server,
-not only when no Node is on `PATH`.
+not only when no Node is on `PATH`. Amended 2026-12-25 (GM-518, owner: "Да,
+скачивать"): `g-mesh servers install typescript` also downloads the native
+TypeScript server (D5).
 
 ## Context
 plugin-distribution.md (C + S2) made every semantic tier resolve an external
@@ -37,6 +39,16 @@ missing for three weeks; the owner asked that g-mesh install what it needs.
 - D4. A missing server is reported at install time, in `g-mesh status`,
   and in the MCP instructions at cold start, each with the command that
   fixes it.
+- D5. The TypeScript install adds the native server beside vtsls:
+  `@typescript/typescript-<os>-<cpu>` of the pinned `typescript` release
+  (7 targets, one package per host, 29-32 MB unpacked, about 12 MB
+  downloaded) into `tsgo/<version>/`. It is a self-contained binary, so it
+  needs no Node. Its URL and sha512 integrity come from
+  `plugins/typescript/package-lock.json` through `scripts/server-pins.sh`,
+  like every other npm pin, and the same staging, `--from` and prune rules
+  apply. A host with no package prints "not available for this platform"
+  and the install still succeeds. The plugin resolves it after vtsls, as
+  D3's managed directory.
 
 ## Consequences
 g-mesh bumps three upstream pins per release by script; a managed Node

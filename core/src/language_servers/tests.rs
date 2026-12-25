@@ -7,7 +7,8 @@ use std::cmp::Ordering;
 
 use super::*;
 
-const PINS: Pins = Pins { pyright: "1.1.414", vtsls: "0.3.0", rust_analyzer: "2026-12-14" };
+const PINS: Pins =
+    Pins { pyright: "1.1.414", vtsls: "0.3.0", ts_native: "7.1.2", rust_analyzer: "2026-12-14" };
 
 fn touch(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
