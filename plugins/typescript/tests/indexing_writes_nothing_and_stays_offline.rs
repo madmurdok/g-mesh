@@ -18,9 +18,12 @@
 //! its type, size and content hash - must be unchanged and the sink must
 //! have seen no connection.
 //!
-//! `semantic_runs_no_project_code.rs` holds the controls (C3 and C4 fail this
-//! test too). Unix only, like that file. One test in this binary, because it
-//! rewrites the process environment.
+//! It runs twice: with only vtsls on `PATH`, and with only TypeScript 7's
+//! `tsc` (the native server, which the plugin tries first).
+//!
+//! `semantic_runs_no_project_code.rs` holds the controls (C3 and C4 fail the
+//! vtsls test here too). Unix only, like that file. The tests rewrite the
+//! process environment, so they hold one lock.
 
 #![cfg(unix)]
 
@@ -29,22 +32,32 @@ mod no_project_code;
 use std::path::PathBuf;
 
 use no_project_code::{
-    absolute, assert_npm_reaches, assert_the_tsconfig_was_in_force, changes, index, installed_bin, pass,
-    route_npm_to, set_environment, snapshot, write_fx, Scratch, Sink, ATA_WINDOW,
+    absolute, assert_npm_reaches, assert_the_tsconfig_was_in_force, changes, index, pass, route_npm_to,
+    set_environment, snapshot, write_fx, Arm, Scratch, Sink, ATA_WINDOW, ENVIRONMENT,
 };
 
 #[test]
 fn indexing_reaches_no_network_and_writes_nothing_under_the_root() {
-    let installed = installed_bin();
+    indexing_stays_offline_and_writes_nothing(Arm::Vtsls);
+}
+
+#[test]
+fn indexing_with_the_native_server_reaches_no_network_and_writes_nothing_under_the_root() {
+    indexing_stays_offline_and_writes_nothing(Arm::Native);
+}
+
+fn indexing_stays_offline_and_writes_nothing(arm: Arm) {
+    let _guard = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let node = absolute("node");
     let node_dir = node.parent().unwrap().to_path_buf();
     let scratch = Scratch::new("offline");
     let root = scratch.0.join("project");
     let sink = Sink::start();
     write_fx(&root);
+    let server_dir = arm.path_dir(&scratch.0);
 
     set_environment(
-        &[installed, node_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+        &[server_dir, node_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
         &root,
         &scratch.0,
     );
@@ -56,7 +69,7 @@ fn indexing_reaches_no_network_and_writes_nothing_under_the_root() {
     let before = snapshot(&root);
     let index = index(&root);
     let (engine, answer) = pass(&root, &index);
-    assert_the_tsconfig_was_in_force(&index, &answer);
+    assert_the_tsconfig_was_in_force(&index, &answer, arm);
     let attempts = sink.take_within(ATA_WINDOW);
     drop(engine);
 

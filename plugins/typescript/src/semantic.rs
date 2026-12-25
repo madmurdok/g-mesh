@@ -40,6 +40,9 @@
 //! never `npx`, which run with the project as cwd executes the project's
 //! own package
 //! ([ADR 0032](../../../docs/adr/0032-semantic-tiers-execute-no-project-code.md)).
+//! A `PATH` search skips every file under the indexed root, so a project
+//! `node_modules/.bin` the daemon's `PATH` happens to hold is never probed
+//! or run ([`outside_root`]).
 //!
 //! Neither server runs the project's own `typescript` or a tsconfig
 //! `plugins` package, and neither runs `npm`: vtsls's settings are pinned in
@@ -182,7 +185,7 @@ pub fn engine(root: &Path) -> Result<Box<dyn SemanticEngine>> {
                  server to run - see plugins/typescript/plugin.toml"
             )
         })?;
-    let server = prepare(&mut config)?;
+    let server = prepare(&mut config, root)?;
     Ok(Box::new(bridge(root, config, server)))
 }
 
@@ -200,9 +203,9 @@ fn bridge(root: &Path, config: SemanticConfig, server: Server) -> LspBridge {
 /// Turns the manifest's `config` into the one the server runs with, and
 /// says which server that is: the resolved command, then for vtsls the
 /// manifest's own args after any the candidate needs first, and for the
-/// native server [`configure_native`].
-fn prepare(config: &mut SemanticConfig) -> Result<Server> {
-    let (resolved, server) = resolve(&config.command, HOST_SCRIPT_EXTENSIONS)?;
+/// native server [`configure_native`]. `root` is the indexed project.
+fn prepare(config: &mut SemanticConfig, root: &Path) -> Result<Server> {
+    let (resolved, server) = resolve(&config.command, HOST_SCRIPT_EXTENSIONS, root)?;
     let mut args = resolved.prefix_args;
     match server {
         Server::Vtsls => args.extend(config.args.iter().cloned()),
@@ -244,8 +247,57 @@ fn configure_native(config: &mut SemanticConfig) {
 ///
 /// `script_extensions` is [`HOST_SCRIPT_EXTENSIONS`] in production; it is a
 /// parameter so tests can exercise the Windows spellings from any host.
-fn resolve(command: &Path, script_extensions: &[&str]) -> Result<(Resolved, Server)> {
-    resolve_among(candidates(command, script_extensions, lsp::servers_dir().as_deref()), PROBE_BUDGET)
+/// `root` is the indexed project: see [`outside_root`].
+fn resolve(command: &Path, script_extensions: &[&str], root: &Path) -> Result<(Resolved, Server)> {
+    let search = std::env::var_os("PATH");
+    let candidates = candidates(command, script_extensions, lsp::servers_dir().as_deref())
+        .into_iter()
+        .filter_map(|candidate| outside_root(candidate, root, search.as_deref()))
+        .collect();
+    resolve_among(candidates, PROBE_BUDGET)
+}
+
+/// `candidate`, with a bare command searched for on `PATH` (`search`)
+/// replaced by the absolute path of the first file found outside `root`;
+/// `None` when no such file exists. Any other candidate is returned as is.
+///
+/// Invariant (ADR 0032): no file under the indexed project root is probed
+/// or run, even when the daemon's `PATH` holds the project's own
+/// `node_modules/.bin` (an `npm run` script, direnv, an IDE terminal), whose
+/// `tsc` is the project's own `typescript`. So a `PATH` entry is skipped when
+/// it, or the file found in it, resolves under `root`, and a relative entry
+/// is always skipped: it resolves against whatever directory the server is
+/// started in, which can be the project. The command becomes absolute so
+/// the spawn cannot search `PATH` again and land in a skipped entry.
+fn outside_root(candidate: Candidate, root: &Path, search: Option<&std::ffi::OsStr>) -> Option<Candidate> {
+    if !lsp::is_bare(&candidate.command) {
+        return Some(candidate);
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut name = candidate.command.clone().into_os_string();
+    if candidate.command.extension().is_none() {
+        name.push(std::env::consts::EXE_SUFFIX);
+    }
+    let found = std::env::split_paths(search?).find_map(|dir| {
+        if !dir.is_absolute() {
+            return None;
+        }
+        let file = dir.join(&name);
+        if !file.is_file() {
+            return None;
+        }
+        let under_root = |path: &Path| path.canonicalize().is_ok_and(|real| real.starts_with(&root));
+        (!under_root(&dir) && !under_root(&file)).then_some(file)
+    })?;
+    let probe = if candidate.probe.0 == candidate.command {
+        found.clone()
+    } else if lsp::is_bare(&candidate.probe.0) {
+        // A bare probe of another name would search `PATH` unchecked.
+        return None;
+    } else {
+        candidate.probe.0
+    };
+    Some(Candidate { probe: (probe, candidate.probe.1), command: found, ..candidate })
 }
 
 /// The first of `candidates` whose probe answers within `budget` and
@@ -422,8 +474,8 @@ mod tests {
     /// (`typescript@7` first), and where to point the plugin instead.
     #[test]
     fn nothing_usable_names_the_servers_and_the_remedy() {
-        let err =
-            resolve(Path::new("/nonexistent/vtsls"), HOST_SCRIPT_EXTENSIONS).expect_err("must not resolve");
+        let err = resolve(Path::new("/nonexistent/vtsls"), HOST_SCRIPT_EXTENSIONS, Path::new("/nonexistent"))
+            .expect_err("must not resolve");
         let message = format!("{err:#}");
         assert!(message.contains("no usable TypeScript language server"), "{message}");
         assert!(message.contains("npm install -g typescript@7"), "{message}");

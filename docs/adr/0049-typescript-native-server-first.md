@@ -37,6 +37,12 @@ merged across statements, whose signatures come back in another order.
   order is: the managed native server, `tsc` on `PATH`, `tsgo` on `PATH`,
   the managed vtsls, `vtsls` on `PATH`. A `command` that is a path or
   another name is the only candidate.
+- **A `PATH` search skips the indexed project.** `tsc` is the bin of
+  nearly every project's own `typescript`, and a daemon started from an
+  `npm run` script, direnv or an IDE terminal can have the project's
+  `node_modules/.bin` on `PATH`. A `PATH` entry that is relative, or that
+  (or whose file) resolves under the indexed root, is skipped, and the
+  command found is run by its absolute path (ADR 0032).
 - **The probe decides which server a candidate is.** `--version` printing
   `Version <major>.…` with a major of 7 or more is the native server; an
   older `Version` is a compiler without a language server and is refused,

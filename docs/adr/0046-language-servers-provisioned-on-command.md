@@ -47,8 +47,9 @@ missing for three weeks; the owner asked that g-mesh install what it needs.
   `plugins/typescript/package-lock.json` through `scripts/server-pins.sh`,
   like every other npm pin, and the same staging, `--from` and prune rules
   apply. A host with no package prints "not available for this platform"
-  and the install still succeeds. The plugin resolves it after vtsls, as
-  D3's managed directory.
+  and the install still succeeds. The plugin resolves it first, in the
+  order of ADR 0049: the managed native server, TypeScript 7's `tsc` on
+  `PATH`, `tsgo` on `PATH`, the managed vtsls, `vtsls` on `PATH`.
 
 ## Consequences
 g-mesh bumps three upstream pins per release by script; a managed Node

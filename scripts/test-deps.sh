@@ -56,7 +56,7 @@ install_pyright() {
 # package-lock.json, then `vtsls --version` (which prints the bare version)
 # compared with the pin in package.json, read from there so it has one home.
 # The `typescript` pin installs the native `tsc` (a TypeScript 7 language
-# server for the conformance arm's PATH) with its platform package.
+# server, for the guard tests' native arm) with its platform package.
 install_typescript() {
     echo "== npm ci (plugins/typescript)"
     npm ci --prefix plugins/typescript

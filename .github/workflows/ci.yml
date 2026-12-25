@@ -670,8 +670,9 @@ jobs:
       # installed the way pyright is above (GM-325): `npm ci` against the
       # committed package.json and lock through `scripts/test-deps.sh`, with
       # the `.bin` directory put on `PATH` (native spelling on Windows, so the
-      # `.cmd` shims are found by `Command::new`). The `tsc` there is what the
-      # conformance arm's native-server run resolves from `PATH`.
+      # `.cmd` shims are found by `Command::new`). The ADR 0032/0033 guard
+      # tests build their own `PATH` from that directory: one arm with only
+      # its `vtsls`, one with only its `tsc`.
       - name: Install vtsls and the native tsc
         working-directory: plugins/typescript
         shell: bash

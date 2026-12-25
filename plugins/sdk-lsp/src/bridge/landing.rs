@@ -296,8 +296,9 @@ pub(super) fn choose_overload(
 }
 
 /// Whether the declarations `ordinals` of `node` follow one another in
-/// `source` with nothing between them but whitespace, comments, `;` and the
-/// modifiers a declaration may carry outside its own range. Two overload
+/// `source` with nothing between them but whitespace, comments, `;`, `,`
+/// (between the members of a type literal) and the modifiers a declaration
+/// may carry outside its own range. Two overload
 /// signatures of one function or method always do; two members of an
 /// interface merged across statements never do (a `}` and the next
 /// `interface` lie between them).
@@ -327,7 +328,7 @@ pub(super) fn overloads_adjacent(source: &str, node: &WireNode, ordinals: &[u32]
         };
         let mut rest = gap.as_str();
         loop {
-            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
+            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';' || c == ',');
             if rest.is_empty() {
                 return true;
             }

@@ -346,7 +346,7 @@ fn the_semantic_tier_is_what_the_semantic_entries_need() {
 /// whole-project pass is a session failure in the kit; the lazy check still
 /// passes, since nothing was started before the first `semanticPass`.
 #[test]
-fn a_missing_vtsls_is_reported_once_and_degrades_to_structural() {
+fn a_missing_server_is_reported_once_and_degrades_to_structural() {
     let outcome = missing_toolchain().run().expect("the conformance kit could not be run");
 
     assert_eq!(
@@ -372,8 +372,9 @@ fn a_missing_vtsls_is_reported_once_and_degrades_to_structural() {
         .collect();
     assert_eq!(reports.len(), 1, "exactly one report, not one per pass:\n{}", outcome.stderr);
     let report = reports[0];
-    assert!(report.contains("no usable vtsls"), "{report}");
-    assert!(report.contains("npm install -g @vtsls/language-server"), "the remedy is named: {report}");
+    assert!(report.contains("no usable TypeScript language server"), "{report}");
+    assert!(report.contains("npm install -g typescript@7"), "the recommended remedy is named: {report}");
+    assert!(report.contains("npm install -g @vtsls/language-server"), "and the vtsls one: {report}");
     assert!(report.contains("plugins/typescript/plugin.toml"), "and where to point it: {report}");
 
     assert!(

@@ -443,10 +443,14 @@ pub(super) fn name_position(source: &str, node: &WireNode) -> Position {
 /// included) and an optional-call `?.`, in that
 /// order; the next character must be `(`. Anything else - a tagged template,
 /// JSX, a decorator without arguments - is `None`, which leaves the call
-/// unbound. Columns are characters, as [`declaration_name_position`]'s are.
+/// unbound, and so is a `(` more than [`CALL_SCAN_LINES`] lines on (an
+/// unbalanced `<`, such as a comparison, would otherwise scan to the end of
+/// the file). Columns are characters, as [`declaration_name_position`]'s are.
 pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Position> {
-    let lines: Vec<Vec<char>> = source.split('\n').map(|line| line.chars().collect()).collect();
-    let mut line = after.line as usize;
+    let first = after.line as usize;
+    let lines: Vec<Vec<char>> =
+        source.split('\n').skip(first).take(CALL_SCAN_LINES).map(|line| line.chars().collect()).collect();
+    let mut line = 0usize;
     let mut col = after.col as usize;
     let at = |line: usize, col: usize| lines.get(line).and_then(|chars| chars.get(col)).copied();
     let skip_space = |line: &mut usize, col: &mut usize| loop {
@@ -490,8 +494,12 @@ pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Posit
         col += 2;
         skip_space(&mut line, &mut col);
     }
-    (at(line, col) == Some('(')).then(|| Position { line: line as u32, col: col as u32 + 1 })
+    (at(line, col) == Some('(')).then(|| Position { line: (first + line) as u32, col: col as u32 + 1 })
 }
+
+/// How many lines, from the callee name's own, [`call_paren_position`]
+/// searches for the call's `(`.
+const CALL_SCAN_LINES: usize = 64;
 
 /// Where `name` is written inside one of an overload set's declarations, for
 /// a `hover` that has to land on it.

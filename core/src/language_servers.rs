@@ -317,28 +317,20 @@ pub fn presence(root: &Path, language: Language, probe: Probe, pins: Option<&Pin
     }
 }
 
-/// The TypeScript plugin's server in the order it resolves them: vtsls
-/// (managed, then `PATH`), then the native server (managed, then `tsgo` or a
-/// version 7 `tsc` on `PATH`). The vtsls answer stands when neither is there.
+/// The TypeScript plugin's server in the order it resolves them: the native
+/// server (managed, then a version 7 `tsc` on `PATH`, then `tsgo` on
+/// `PATH`), then vtsls (managed, then `PATH`). The vtsls answer stands when
+/// none is there. A `tsc` on `PATH` counts only under [`Probe::Full`]: most
+/// are TypeScript 5 or 6, which the plugin refuses, and only `--version`
+/// tells them apart.
 fn typescript_presence(root: &Path, probe: Probe, pins: Option<&Pins>) -> Presence {
     let language = Language::Typescript;
-    let vtsls = npm_presence(root, language, &VTSLS_LAYOUT, probe, pins.map(|p| p.vtsls));
-    if vtsls.usable() {
-        return vtsls;
-    }
     let native = ts_native_layout();
     let presence = |found, version| Presence { language, server: "tsgo", found, version };
     if let Some((version, current, path)) =
         managed_version(&root.join("tsgo"), pins.map(|p| p.ts_native), Path::new(&native))
     {
         return presence(Found::Managed { version, current, path }, None);
-    }
-    if let Some(path) = on_path("tsgo") {
-        let version = match probe {
-            Probe::Quick => None,
-            Probe::Full => version_line(&path),
-        };
-        return presence(Found::Path { path }, version);
     }
     if probe == Probe::Full {
         if let Some(path) = on_path("tsc") {
@@ -348,7 +340,14 @@ fn typescript_presence(root: &Path, probe: Probe, pins: Option<&Pins>) -> Presen
             }
         }
     }
-    vtsls
+    if let Some(path) = on_path("tsgo") {
+        let version = match probe {
+            Probe::Quick => None,
+            Probe::Full => version_line(&path),
+        };
+        return presence(Found::Path { path }, version);
+    }
+    npm_presence(root, language, &VTSLS_LAYOUT, probe, pins.map(|p| p.vtsls))
 }
 
 /// Whether a `tsc --version` line (`Version 7.1.2`) is the native port: a

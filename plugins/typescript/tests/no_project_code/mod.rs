@@ -70,6 +70,49 @@ pub fn installed_bin() -> PathBuf {
     bin.to_path_buf()
 }
 
+/// Which server a test's `PATH` offers the plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arm {
+    /// Only `vtsls`: its `[plugin.semantic.settings.""]` guarantees.
+    Vtsls,
+    /// Only TypeScript 7's `tsc`: the native server, tried before vtsls.
+    Native,
+}
+
+impl Arm {
+    /// The bin this arm's `PATH` directory holds.
+    pub fn bin(self) -> &'static str {
+        match self {
+            Arm::Vtsls => "vtsls",
+            Arm::Native => "tsc",
+        }
+    }
+
+    /// The `engine` label of the server's semantic edges.
+    pub fn engine(self) -> &'static str {
+        match self {
+            Arm::Vtsls => "vtsls",
+            Arm::Native => "tsgo",
+        }
+    }
+
+    /// A directory under `scratch` holding only this arm's bin, a symlink to
+    /// this crate's install ([`installed_bin`]), so the `PATH` it goes on
+    /// offers exactly one server.
+    pub fn path_dir(self, scratch: &Path) -> PathBuf {
+        let installed = installed_bin().join(self.bin());
+        assert!(
+            installed.is_file(),
+            "{} is missing: install it with `scripts/test-deps.sh typescript`",
+            installed.display()
+        );
+        let dir = scratch.join(format!("path-{}", self.bin()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(installed.canonicalize().unwrap(), dir.join(self.bin())).unwrap();
+        dir
+    }
+}
+
 /// The `PATH` this process started with, read before any test rewrites it.
 static ORIGINAL_PATH: OnceLock<OsString> = OnceLock::new();
 
@@ -140,11 +183,12 @@ pub fn written(logs: &[PathBuf]) -> Vec<String> {
 
 /// `PATH`, the shipped manifest, the working directory, and a `HOME`, npm
 /// cache and typings cache inside `scratch` - so no npm or tsserver cache of
-/// the user's answers in place of the network, and nothing is written to
-/// their home. Every npm network variable is cleared; [`route_npm_to`]
-/// sets them.
+/// the user's answers in place of the network, nothing is written to their
+/// home, and no managed server of theirs is found. Every npm network
+/// variable is cleared; [`route_npm_to`] sets them.
 pub fn set_environment(path: &[PathBuf], cwd: &Path, scratch: &Path) {
     std::env::set_var("PATH", std::env::join_paths(path).unwrap());
+    std::env::remove_var("G_MESH_SERVERS_DIR");
     std::env::set_var(MANIFEST_PATH_ENV, concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml"));
     for name in std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| {
         let lower = name.to_ascii_lowercase();
@@ -222,10 +266,11 @@ impl Sink {
 
 /// Writes `fx` under `root`: the `paths` tsconfig naming the tsconfig plugin
 /// `evil-ts-plugin`, that plugin's package (it writes `MARK_plugin` at the
-/// root when `require`d), a project `typescript` - a copy of this crate's
-/// own, whose `tsserver.js`, `_tsserver.js` and `typescript.js` each write
-/// `MARK_ts_<file>` at the root when loaded - and `loose.js` with a
-/// `package.json` that depends on `lodash`.
+/// root when `require`d), a project `typescript` - a copy of the TypeScript
+/// 5 vtsls bundles (the `typescript` at this crate's top level is 7, which
+/// has no `tsserver.js`), whose `tsserver.js`, `_tsserver.js` and
+/// `typescript.js` each write `MARK_ts_<file>` at the root when loaded - and
+/// `loose.js` with a `package.json` that depends on `lodash`.
 pub fn write_fx(root: &Path) {
     write(&root.join("tsconfig.json"), TSCONFIG);
     write(&root.join("src/a.ts"), A_TS);
@@ -246,17 +291,23 @@ pub fn write_fx(root: &Path) {
          module.exports = function init() { return { create: (info) => info.languageService }; };\n",
     );
     let typescript = root.join("node_modules/typescript");
-    let output = Command::new("cp")
-        .arg("-R")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/node_modules/typescript"))
-        .arg(&typescript)
-        .output()
-        .unwrap();
+    let installed = Path::new(env!("CARGO_MANIFEST_DIR")).join("node_modules");
+    let source =
+        [installed.join("@vtsls/language-service/node_modules/typescript"), installed.join("typescript")]
+            .into_iter()
+            .find(|candidate| candidate.join("lib/tsserver.js").is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "no TypeScript with lib/tsserver.js under {}: run `scripts/test-deps.sh typescript`",
+                    installed.display()
+                )
+            });
+    let output = Command::new("cp").arg("-R").arg(&source).arg(&typescript).output().unwrap();
     assert!(output.status.success(), "copying typescript: {}", String::from_utf8_lossy(&output.stderr));
     for file in ["tsserver.js", "_tsserver.js", "typescript.js"] {
         let path = typescript.join("lib").join(file);
         let original = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("this crate's typescript has lib/{file}: {err}"));
+            .unwrap_or_else(|err| panic!("{} has lib/{file}: {err}", source.display()));
         std::fs::write(
             &path,
             format!(
@@ -296,15 +347,15 @@ pub fn index(root: &Path) -> SdkIndex {
 /// A whole-project pass through the plugin's own engine, with the server
 /// still running when it returns.
 pub fn pass(root: &Path, index: &SdkIndex) -> (Box<dyn SemanticEngine>, SemanticAnswer) {
-    let mut engine = semantic::engine(root).expect("the engine resolves a vtsls");
+    let mut engine = semantic::engine(root).expect("the engine resolves a server");
     let answer = engine.answer(&[], index).expect("the engine answers");
     (engine, answer)
 }
 
-/// Sanity: the server answered, and through this project's tsconfig - the
-/// semantic edge from `useIt` reaches `method`, which only resolves through
-/// the `@lib/*` alias.
-pub fn assert_the_tsconfig_was_in_force(index: &SdkIndex, answer: &SemanticAnswer) {
+/// Sanity: `arm`'s server answered, and through this project's tsconfig -
+/// the semantic edge from `useIt` reaches `method`, which only resolves
+/// through the `@lib/*` alias, and carries `arm`'s engine label.
+pub fn assert_the_tsconfig_was_in_force(index: &SdkIndex, answer: &SemanticAnswer, arm: Arm) {
     let from = index
         .files()
         .flat_map(|(_, entry)| entry.graph.nodes.iter())
@@ -316,13 +367,15 @@ pub fn assert_the_tsconfig_was_in_force(index: &SdkIndex, answer: &SemanticAnswe
         .diff
         .upsert_edges
         .iter()
-        .filter(|edge| edge.from_id == from && edge.source == SourceTier::Semantic)
+        .filter(|edge| {
+            edge.from_id == from && edge.source == SourceTier::Semantic && edge.engine == arm.engine()
+        })
         .filter_map(|edge| answer.diff.upsert_nodes.iter().find(|node| node.id == edge.to_id))
         .map(|node| node.name.as_str())
         .collect();
     assert!(
         resolved.contains(&"method"),
-        "sanity: vtsls did not resolve `made.method()` through the tsconfig's `@lib/*` alias (complete: {}, \
+        "sanity: {arm:?} did not resolve `made.method()` through the tsconfig's `@lib/*` alias (complete: {}, \
          reason: {:?}): {:#?}",
         answer.complete,
         answer.reason,
