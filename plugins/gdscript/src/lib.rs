@@ -11,3 +11,6 @@ pub const LANGUAGE: &str = "gdscript";
 
 /// The structural engine's label, on every edge this plugin emits.
 pub const ENGINE: &str = "tree-sitter";
+
+#[cfg(test)]
+mod testing;

@@ -436,3 +436,6 @@ fn folds_case(root: &Path) -> bool {
             .collect();
     swapped != name && parent.join(swapped).exists()
 }
+
+#[cfg(test)]
+mod tests;

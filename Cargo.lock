@@ -857,6 +857,8 @@ dependencies = [
  "g-mesh-plugin-sdk",
  "serde",
  "serde_json",
+ "tempfile",
+ "toml",
  "tree-sitter",
  "tree-sitter-gdscript",
 ]

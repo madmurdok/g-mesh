@@ -945,6 +945,42 @@ fn plugins_of_a_kind_split_the_plugin_list_by_how_each_is_built() {
     }
 }
 
+/// An optional plugin is still a plugin of its build kind: `--plugins cargo`
+/// lists `gdscript`, which `--bundled` does not, because the build kind is the
+/// second field of a `PLUGINS` entry and the delivery the third.
+///
+/// Control: make `plugins_of_kind` read the last field as the kind - `--plugins
+/// cargo` then lists nothing and this fails.
+#[test]
+fn an_optional_plugin_is_listed_by_its_build_kind_but_not_as_bundled() {
+    assert!(build_targets_query(&["--plugins", "cargo"]).contains(&"gdscript".to_string()));
+    assert!(!build_targets_query(&["--plugins", "go"]).contains(&"gdscript".to_string()));
+    assert!(!build_targets_query(&["--bundled"]).contains(&"gdscript".to_string()));
+    assert!(build_targets_query(&["--bundled"]).contains(&"python".to_string()));
+}
+
+/// A `PLUGINS` entry without a delivery is refused at load, for every flag,
+/// naming the entry.
+///
+/// Control: drop the `*)` arm of the delivery `case` - the entry is accepted
+/// as not bundled and this fails.
+#[test]
+fn a_plugins_entry_without_a_delivery_is_refused() {
+    let root = build_targets_root();
+    let script = root.path().join("scripts/build-targets.sh");
+    let text = fs::read_to_string(&script).unwrap();
+    assert!(text.contains("\tgdscript:cargo:optional\n"), "the PLUGINS entry this test edits moved");
+    fs::write(&script, text.replace("\tgdscript:cargo:optional\n", "\tgdscript:cargo\n")).unwrap();
+    let output = Command::new("bash").arg(&script).arg("--bundled").output().expect("failed to run bash");
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert!(
+        stderr_of(&output).contains("PLUGINS entry 'gdscript:cargo' has no delivery"),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(stdout_of(&output), "", "{}", describe(&output));
+}
+
 /// A kind that is neither `cargo` nor `go` is refused, printing no language.
 ///
 /// Control: drop the kind `case` in `plugins_of_kind` - an unknown kind prints
@@ -1168,6 +1204,29 @@ fn prepare_release_assets_refuses_a_plugin_asset_not_identical_to_the_main_archi
     assert_prepare_refuses(
         dist.path(),
         &format!("{} and plugins/rust/ in {archive} hold different files", plugin_asset_name("rust", HOST)),
+    );
+}
+
+/// An optional plugin ships only as its own asset: a main archive that also
+/// carries `plugins/gdscript/` is refused, naming the asset.
+///
+/// Control: replace the `die` on an existing `plugins/$lang` of an optional
+/// plugin with `true` - the release is blessed and this fails.
+#[test]
+fn prepare_release_assets_refuses_an_optional_plugin_in_the_main_archive() {
+    let dist = fake_release_dist();
+    let archive = main_archive_name(HOST);
+    let scratch = tempfile::tempdir().unwrap();
+    untar_gz(&dist.path().join(&archive), scratch.path());
+    write_fake_plugin(&scratch.path().join(main_stem(HOST)).join("plugins"), "gdscript", HOST);
+    tar_gz(&dist.path().join(&archive), scratch.path(), &main_stem(HOST));
+    write_sha256(dist.path(), &archive);
+    assert_prepare_refuses(
+        dist.path(),
+        &format!(
+            "{archive} carries plugins/gdscript/, but gdscript is an optional plugin shipped only as {}",
+            plugin_asset_name("gdscript", HOST)
+        ),
     );
 }
 
