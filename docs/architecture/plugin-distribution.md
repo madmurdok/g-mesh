@@ -425,14 +425,26 @@ filesystem-based discovery.
 
 #### Per-plugin release assets (GM-353)
 
-Each bundled plugin is also published on its own, so it can be installed
-without re-downloading the main archive (which keeps all four plugins):
+Every published plugin (`scripts/build-targets.sh --plugins`) has its own
+asset. Each `PLUGINS` entry there carries a delivery:
+
+- **bundled** (`--bundled`: typescript, go, rust, python): in the main archive
+  and also published on its own, so it can be installed without
+  re-downloading the main archive; the asset is byte for byte the main
+  archive's `plugins/<lang>/`.
+- **optional** (gdscript): published only as its asset, never in the main
+  archive. A person adds it with `g-mesh plugins install <lang>`. The
+  installer replaces the whole install directory, so an upgrade removes it
+  and it is installed again by hand (GM-755, Q6).
+
+For both:
 
 - **Naming:** `g-mesh-plugin-<lang>-v<ver>-<target>.tar.gz` plus a sibling
   `<asset>.sha256` (`<hex>  <basename>`); every asset and its `.sha256` is also
   listed in `SHA256SUMS`. `.tar.gz` on every platform, Windows included.
 - **Layout:** a single top-level `<lang>/` directory containing `plugin.toml`
-  and the plugin binary, byte for byte what the main archive carries.
+  and the plugin binary, byte for byte what the main archive carries for a
+  bundled plugin.
 - **Install location:** `<exe dir>/plugins`, so a plugin is version-locked to
   the core that fetched it and replaced by the next `install.sh`.
 - **Manual install:** download the asset and its `.sha256` from the release;

@@ -231,7 +231,7 @@ dir_checked=0
 failures=()
 
 # Every language this checkout bundles, plus any other the install carries.
-bundled="$(bash "$BUILD_TARGETS" --plugins)" || die "verification failed: could not read the bundled plugin languages"
+bundled="$(bash "$BUILD_TARGETS" --bundled)" || die "verification failed: could not read the bundled plugin languages"
 languages="$(
 	{
 		printf '%s\n' "$bundled"

@@ -180,7 +180,7 @@ fn the_local_run_scripts_run_every_section_narrowed_or_not() {
 
 #[test]
 fn a_plugin_change_runs_that_plugins_section_and_every_core_section_but_no_other_plugin() {
-    for plugin in ["typescript", "rust", "python"] {
+    for plugin in ["typescript", "rust", "python", "gdscript"] {
         let expected = core_plus(&[&format!("plugin-{plugin}")]);
         assert_each(
             &[&format!("plugins/{plugin}/src/x.rs"), &format!("plugins/{plugin}/plugin.toml")],
@@ -201,7 +201,7 @@ fn two_plugin_changes_run_both_plugin_sections_in_list_order() {
 /// that start each plugin. The SDK itself (`plugins/sdk/`) stays `full`.
 #[test]
 fn an_sdk_lsp_change_runs_its_section_and_every_plugin_section() {
-    let plugins = ["sdk-lsp", "plugin-typescript", "plugin-rust", "plugin-python"];
+    let plugins = ["sdk-lsp", "plugin-typescript", "plugin-rust", "plugin-python", "plugin-gdscript"];
     let wide = core_plus(&plugins);
     let paths = [
         "plugins/sdk-lsp/src/bridge/hover.rs",
@@ -214,7 +214,7 @@ fn an_sdk_lsp_change_runs_its_section_and_every_plugin_section() {
     let spawns = plugins
         .iter()
         .copied()
-        .chain(["core-spawns-typescript", "core-spawns-rust", "core-spawns-python"])
+        .chain(["core-spawns-typescript", "core-spawns-rust", "core-spawns-python", "core-spawns-gdscript"])
         .collect::<Vec<_>>()
         .join(" ");
     for path in &paths[..4] {
@@ -326,7 +326,7 @@ fn go_query_narrowed(paths: &[&str]) -> String {
 /// core tests that start it (`core-spawns-<plugin>`), not every core section.
 #[test]
 fn a_narrowed_plugin_source_change_runs_that_plugin_and_the_core_tests_that_start_it() {
-    for plugin in ["typescript", "rust", "python"] {
+    for plugin in ["typescript", "rust", "python", "gdscript"] {
         let expected = format!("plugin-{plugin} core-spawns-{plugin}");
         for path in [format!("plugins/{plugin}/src/x.rs"), format!("plugins/{plugin}/README.md")] {
             assert_eq!(narrowed(&[&path]), expected, "path {path}");
@@ -342,7 +342,7 @@ fn a_narrowed_plugin_source_change_runs_that_plugin_and_the_core_tests_that_star
 /// plugin, and CI never narrows: those keep today's answer.
 #[test]
 fn a_narrowed_manifest_change_and_every_unnarrowed_plugin_change_stay_wide() {
-    for plugin in ["typescript", "rust", "python"] {
+    for plugin in ["typescript", "rust", "python", "gdscript"] {
         let expected = core_plus(&[&format!("plugin-{plugin}")]);
         for file in ["plugin.toml", "Cargo.toml", "src/x.rs"] {
             let path = format!("plugins/{plugin}/{file}");
@@ -407,7 +407,8 @@ fn a_scripts_row_in_the_map_keeps_the_selectors_until_core_scripts_runs() {
 }
 
 /// The plugin list of build-targets.sh as it stands in `PLUGINS=( ... )`.
-const PLUGIN_LIST: &str = "PLUGINS=(\n\ttypescript:cargo\n\tgo:go\n\trust:cargo\n\tpython:cargo\n)\n";
+const PLUGIN_LIST: &str =
+    "PLUGINS=(\n\ttypescript:cargo:bundled\n\tgo:go:bundled\n\trust:cargo:bundled\n\tpython:cargo:bundled\n\tgdscript:cargo:optional\n)\n";
 
 /// The `core-spawns-*` selectors are printed in `build-targets.sh --plugins`
 /// order, cargo plugins first, and only for listed plugins: reordering the
@@ -432,14 +433,17 @@ fn core_spawns_selectors_follow_the_plugin_list_of_build_targets() {
         "plugins/rust/src/c.rs",
     ];
 
-    let root = with_plugins("PLUGINS=(\n\tgo:go\n\tpython:cargo\n\trust:cargo\n\ttypescript:cargo\n)\n");
+    let root = with_plugins(
+        "PLUGINS=(\n\tgo:go:bundled\n\tpython:cargo:bundled\n\trust:cargo:bundled\n\ttypescript:cargo:bundled\n)\n",
+    );
     assert_eq!(
         narrowed_in(root.path(), &paths),
         "plugin-typescript plugin-rust plugin-python \
          core-spawns-python core-spawns-rust core-spawns-typescript core-spawns-go"
     );
 
-    let root = with_plugins("PLUGINS=(\n\ttypescript:cargo\n\tgo:go\n\tpython:cargo\n)\n");
+    let root =
+        with_plugins("PLUGINS=(\n\ttypescript:cargo:bundled\n\tgo:go:bundled\n\tpython:cargo:bundled\n)\n");
     assert_eq!(
         narrowed_in(root.path(), &paths),
         "plugin-typescript plugin-rust plugin-python core-spawns-typescript core-spawns-python core-spawns-go"
@@ -837,7 +841,7 @@ fn run_full_runs_the_same_sections_as_run_all() {
     assert!(full.status.success(), "{}", describe(&full));
     let (all, all_calls) = recording_run(&["all"]);
     assert!(all.status.success(), "{}", describe(&all));
-    assert_eq!(run_calls(&full_calls).len(), 13, "{full_calls}");
+    assert_eq!(run_calls(&full_calls).len(), 14, "{full_calls}");
     assert_eq!(run_calls(&full_calls), run_calls(&all_calls));
 }
 

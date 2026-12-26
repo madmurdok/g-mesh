@@ -1,0 +1,41 @@
+# The GDScript plugin's manifest. Schema: docs/architecture/multi-language-plugins.md
+# ("Interfaces > `plugin.toml` additions"); `language` equals this directory's
+# name. `command` points into the workspace's `target/<profile>/`
+# (`${G_MESH_BIN_DIR}` is the running g-mesh's directory); a release archive
+# rewrites it (scripts/bundle-cargo-plugin.sh).
+
+[plugin]
+language = "gdscript"
+protocol_version = 2
+# Equals this crate's `Cargo.toml` `version`; scripts/cut-release.sh enforces it.
+plugin_version = "4.43.0"
+
+[plugin.spawn]
+command = "${G_MESH_BIN_DIR}/g-mesh-plugin-gdscript"
+
+[plugin.languages]
+extensions = [".gd"]
+
+[plugin.capabilities]
+semantic_pass = false
+receiver_calls = "unresolved"
+receiver_calls_structural = "unresolved"
+member_overrides = "by_name"
+# The model's class table needs a script's source, which a presence event
+# does not carry; a created script's own `source_changed` selects its
+# importers.
+files_created = false
+resolution_delta = true
+
+[plugin.workspace]
+# A `.gdignore` hides its directory's scripts from Godot.
+watch_files = ["project.godot", ".gdignore"]
+# Godot's editor cache. `addons/` is project source and is indexed.
+exclude_dirs = [".godot"]
+entry_points = []
+
+[plugin.non_symbol_queries]
+# Godot resource paths: no GDScript identifier starts with `res://` or
+# `uid://` or contains `/`.
+starts_with = ["res://", "uid://"]
+contains = ["/"]

@@ -62,6 +62,7 @@ SECTIONS=(
 	plugin-typescript
 	plugin-rust
 	plugin-python
+	plugin-gdscript
 	wire
 )
 
@@ -138,6 +139,7 @@ section_filter() {
 	plugin-typescript) echo 'package(g-mesh-plugin-typescript)' ;;
 	plugin-rust) echo 'package(g-mesh-plugin-rust)' ;;
 	plugin-python) echo 'package(g-mesh-plugin-python)' ;;
+	plugin-gdscript) echo 'package(g-mesh-plugin-gdscript)' ;;
 	wire) echo 'package(g-mesh-wire) | package(g-mesh-walk) | package(g-mesh-manifest)' ;;
 	*) return 1 ;;
 	esac
