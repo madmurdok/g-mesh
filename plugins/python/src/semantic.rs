@@ -1288,8 +1288,7 @@ def run(loader: SafeLoader) -> None:
     /// A pyright found only in a `PATH` entry under the indexed root leaves no
     /// candidate: it is neither probed nor run.
     ///
-    /// Control: `resolve` does not filter by `outside_root`, or `outside_root`
-    /// returns the candidate unchanged.
+    /// Control: `outside_root` returns the candidate unchanged.
     #[test]
     fn a_pyright_found_only_under_the_root_is_not_a_candidate() {
         let guard = tempfile::tempdir().unwrap();
