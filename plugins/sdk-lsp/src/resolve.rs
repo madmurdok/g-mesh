@@ -144,6 +144,61 @@ pub fn npm_candidates_on_path(command: &Path, npm: &NpmServer, extensions: &[&st
         .collect()
 }
 
+/// `candidate`, with a bare command searched for on `PATH` (`search`)
+/// replaced by the absolute path of the first file found outside `root`;
+/// `None` when no such file exists. Any other candidate is returned as is.
+///
+/// Invariant ([ADR 0032](../../../../docs/adr/0032-semantic-tiers-execute-no-project-code.md)):
+/// no file under the indexed project root is probed or run, even when the daemon's `PATH` holds the project's own
+/// `node_modules/.bin` (an `npm run` script, direnv, an IDE terminal), whose
+/// `tsc` is the project's own `typescript`. So a `PATH` entry is skipped when
+/// it, or the file found in it, resolves under `root`, and a relative entry
+/// is always skipped: it resolves against whatever directory the server is
+/// started in, which can be the project. The command becomes absolute so
+/// the spawn cannot search `PATH` again and land in a skipped entry. A bare
+/// probe of another name (a CLI twin) is the file of that name in the same
+/// directory, or no candidate.
+pub fn outside_root(
+    candidate: Candidate,
+    root: &Path,
+    search: Option<&std::ffi::OsStr>,
+) -> Option<Candidate> {
+    if !is_bare(&candidate.command) {
+        return Some(candidate);
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut name = candidate.command.clone().into_os_string();
+    if candidate.command.extension().is_none() {
+        name.push(std::env::consts::EXE_SUFFIX);
+    }
+    let under_root = |path: &Path| path.canonicalize().is_ok_and(|real| real.starts_with(&root));
+    let in_dir = |dir: &Path, name: &std::ffi::OsStr| {
+        let file = dir.join(name);
+        (file.is_file() && !under_root(dir) && !under_root(&file)).then_some(file)
+    };
+    let (dir, found) = std::env::split_paths(search?).find_map(|dir| {
+        if !dir.is_absolute() {
+            return None;
+        }
+        let file = in_dir(&dir, &name)?;
+        Some((dir, file))
+    })?;
+    let probe = if candidate.probe.0 == candidate.command {
+        found.clone()
+    } else if is_bare(&candidate.probe.0) {
+        // A bare probe of another name (a CLI twin) is the file of that name
+        // beside the command, never a second `PATH` search.
+        let mut twin = candidate.probe.0.clone().into_os_string();
+        if candidate.probe.0.extension().is_none() {
+            twin.push(std::env::consts::EXE_SUFFIX);
+        }
+        in_dir(&dir, &twin)?
+    } else {
+        candidate.probe.0
+    };
+    Some(Candidate { probe: (probe, candidate.probe.1), command: found, ..candidate })
+}
+
 /// The environment variable that moves the managed servers directory, the
 /// one `g-mesh servers install` fills.
 pub const SERVERS_DIR_VAR: &str = "G_MESH_SERVERS_DIR";
@@ -676,6 +731,84 @@ mod tests {
         assert!(message[..at].ends_with("; "), "failures are joined with `; `: {message}");
         assert!(message[at..].contains("refused"), "{message}");
         assert!(message.ends_with("). Install a widget."), "{message}");
+    }
+
+    /// A file named `name` (with the host's executable suffix) in `dir`.
+    fn touch(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&file, "").unwrap();
+        file
+    }
+
+    /// A bare command probed through a bare twin of another name, the shape
+    /// pyright's candidates have.
+    fn bare_with_twin(command: &str, twin: &str) -> Candidate {
+        Candidate {
+            command: PathBuf::from(command),
+            prefix_args: Vec::new(),
+            probe: (PathBuf::from(twin), Vec::new()),
+            origin: "PATH",
+        }
+    }
+
+    fn search(dirs: &[&Path]) -> std::ffi::OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    /// A bare probe of another name is the file of that name in the same
+    /// directory as the command, as an absolute path.
+    #[test]
+    fn outside_root_probes_the_twin_beside_the_command() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("project");
+        let global = scratch.path().join("global");
+        let command = touch(&global, "some-langserver");
+        let twin = touch(&global, "some");
+
+        let found = outside_root(bare_with_twin("some-langserver", "some"), &root, Some(&search(&[&global])))
+            .expect("the global one");
+
+        assert_eq!(found.command, command);
+        assert_eq!(found.probe, (twin, Vec::new()));
+    }
+
+    /// A twin that is not beside the command is not searched for on a later
+    /// `PATH` entry: there is no candidate.
+    ///
+    /// Control: resolve the twin with a `PATH` search of its own.
+    #[test]
+    fn outside_root_has_no_candidate_when_the_twin_is_not_beside_the_command() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("project");
+        let first = scratch.path().join("first");
+        let second = scratch.path().join("second");
+        touch(&first, "some-langserver");
+        touch(&second, "some");
+
+        let found =
+            outside_root(bare_with_twin("some-langserver", "some"), &root, Some(&search(&[&first, &second])));
+
+        assert!(found.is_none(), "{found:?}");
+    }
+
+    /// A twin beside the command whose symlink target lies under the root is
+    /// not a candidate either.
+    ///
+    /// Control: skip the `under_root` test of the file in `in_dir` for the twin.
+    #[cfg(unix)]
+    #[test]
+    fn outside_root_skips_a_twin_that_links_into_the_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("project");
+        let global = scratch.path().join("global");
+        touch(&global, "some-langserver");
+        let inside = touch(&root.join("bin"), "some");
+        std::os::unix::fs::symlink(&inside, global.join("some")).unwrap();
+
+        let found = outside_root(bare_with_twin("some-langserver", "some"), &root, Some(&search(&[&global])));
+
+        assert!(found.is_none(), "{found:?}");
     }
 }
 
