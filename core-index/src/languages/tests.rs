@@ -54,9 +54,9 @@ fn real_manifest_extensions() -> BTreeMap<String, (Vec<String>, Vec<String>)> {
 }
 
 #[test]
-fn the_catalogue_names_exactly_the_four_bundled_languages_in_order() {
+fn the_catalogue_names_exactly_the_five_published_languages_in_order() {
     let ids: Vec<&str> = CATALOGUE.iter().map(|entry| entry.language).collect();
-    assert_eq!(ids, ["typescript", "python", "rust", "go"]);
+    assert_eq!(ids, ["typescript", "python", "rust", "go", "gdscript"]);
 }
 
 /// The catalogue's extensions and exclude_dirs are copied from the plugins'
@@ -89,6 +89,7 @@ fn install_command_is_the_exact_plugins_install_command_for_each_language() {
             "g-mesh plugins install python",
             "g-mesh plugins install rust",
             "g-mesh plugins install go",
+            "g-mesh plugins install gdscript",
         ]
     );
 }
@@ -123,13 +124,13 @@ fn entry_for_path_is_none_with_no_extension_or_an_unknown_one() {
 #[test]
 fn missing_returns_only_languages_with_no_manifest_in_catalogue_order() {
     let found = discovered(&[("python", &[".py"]), ("rust", &[".something-else"])]);
-    assert_eq!(languages(&missing(&found)), ["typescript", "go"]);
+    assert_eq!(languages(&missing(&found)), ["typescript", "go", "gdscript"]);
 }
 
 #[test]
 fn missing_returns_the_whole_catalogue_when_nothing_is_discovered() {
     let found = discovered(&[]);
-    assert_eq!(languages(&missing(&found)), ["typescript", "python", "rust", "go"]);
+    assert_eq!(languages(&missing(&found)), ["typescript", "python", "rust", "go", "gdscript"]);
 }
 
 /// A non-catalogue plugin claiming a catalogued extension routes that file;
@@ -167,11 +168,11 @@ fn absent_for_path_is_none_for_a_path_no_catalogue_entry_claims() {
 }
 
 /// Adding a language is one entry. The lookups are the same
-/// table-driven functions the public API delegates to; a fifth entry appended
+/// table-driven functions the public API delegates to; one more entry appended
 /// to the real catalogue works through every one of them, with nothing else
 /// written for it.
 #[test]
-fn a_fifth_language_works_through_every_lookup_as_one_more_entry() {
+fn one_more_language_works_through_every_lookup_as_one_more_entry() {
     let table: Vec<CatalogueEntry> = CATALOGUE
         .iter()
         .copied()
@@ -180,10 +181,10 @@ fn a_fifth_language_works_through_every_lookup_as_one_more_entry() {
 
     assert_eq!(entry_in(&table, "zig").map(|e| e.language), Some("zig"));
     assert_eq!(entry_for_path_in(&table, "src/Main.ZIG").map(|e| e.language), Some("zig"));
-    assert_eq!(table[4].install_command(), "g-mesh plugins install zig");
+    assert_eq!(table[CATALOGUE.len()].install_command(), "g-mesh plugins install zig");
 
     let found = discovered(&[("python", &[".py", ".pyi"])]);
-    assert_eq!(languages(&missing_in(&table, &found)), ["typescript", "rust", "go", "zig"]);
+    assert_eq!(languages(&missing_in(&table, &found)), ["typescript", "rust", "go", "gdscript", "zig"]);
     assert_eq!(absent_for_path_in(&table, &found, "src/main.zig").map(|e| e.language), Some("zig"));
 
     // Once zig's plugin is discovered, the manifest wins for it too.
@@ -319,8 +320,11 @@ fn the_walk_prunes_only_directories_every_absent_language_excludes() {
         "src/lib.rs",
         "main.go",
     ]);
-    let discovered =
-        discovered_with_excludes(&[("rust", &[".rs"], &["target"]), ("go", &[".go"], &["vendor"])]);
+    let discovered = discovered_with_excludes(&[
+        ("rust", &[".rs"], &["target"]),
+        ("go", &[".go"], &["vendor"]),
+        ("gdscript", &[".gd"], &[".godot"]),
+    ]);
     let absent: Vec<&str> = missing(&discovered).iter().map(|entry| entry.language).collect();
     assert_eq!(absent, ["typescript", "python"], "the fixture needs exactly these two absent");
 
