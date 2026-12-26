@@ -155,7 +155,8 @@ pub enum ServerReadiness {
     ///   further settle of silence.
     /// - **An empty answer is judged against the edit clock, not the progress
     ///   set** (`LspClient::may_be_stale`). `LspBridge::sync_documents` calls
-    ///   `LspClient::mark_edited` after every `didOpen`/`didChange`; an empty
+    ///   `LspClient::mark_edited` after every `didOpen`/`didChange` (and
+    ///   `forward_watched` after a `workspace/didChangeWatchedFiles`); an empty
     ///   answer that arrives within one `Budgets::settle` of the last one is
     ///   re-asked once, after a settle has passed since that edit, whether or
     ///   not a `$/progress` token is open. An empty answer after that is

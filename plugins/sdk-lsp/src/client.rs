@@ -170,8 +170,9 @@ pub(crate) struct LspClient {
     /// starts at the client's own birth so that a server which never reports
     /// progress becomes quiet purely by the clock.
     idle_since: Option<Instant>,
-    /// When a document was last sent a `didOpen`/`didChange`, whatever was in
-    /// flight at the time; `None` until the first one. An on-demand server's
+    /// When the server was last told of an edit (a `didOpen`/`didChange`, or
+    /// a `workspace/didChangeWatchedFiles`), whatever was in flight at the
+    /// time; `None` until the first one. An on-demand server's
     /// empty answers are judged against this clock alone - see
     /// [`LspClient::may_be_stale`].
     edited_at: Option<Instant>,
@@ -392,7 +393,7 @@ impl LspClient {
     /// For an indexed server: it has not been quiet for a whole `settle`
     /// ([`quiet_for`](LspClient::quiet_for)), since its `$/progress` gates its
     /// answers. For an on-demand server: less than `settle` has passed since
-    /// the last `didOpen`/`didChange` ([`mark_edited`](LspClient::mark_edited)),
+    /// the last edit ([`mark_edited`](LspClient::mark_edited)),
     /// whether or not a progress token is open, since its progress is
     /// background work that does not change its answers. `settle` must stay
     /// above the server's didOpen-to-progress gap (traced for pyright at
@@ -407,8 +408,10 @@ impl LspClient {
         }
     }
 
-    /// Tells this client that a document was just sent a `didOpen`/`didChange`
-    /// it has not yet reacted to: it restarts the edit clock
+    /// Tells this client that the server was just told of an edit it has not
+    /// yet reacted to - a `didOpen`/`didChange`, or a
+    /// `workspace/didChangeWatchedFiles` (the server reanalyses the changed
+    /// files just the same): it restarts the edit clock
     /// [`may_be_stale`](LspClient::may_be_stale) reads for an on-demand
     /// server, and [`quiet_for`](LspClient::quiet_for) stops reporting a
     /// quiet period that predates the edit.
@@ -422,9 +425,9 @@ impl LspClient {
     /// (`docs/architecture/multi-language-plugins.md`, "Readiness, measured,
     /// and deliberately not changed") that gap is ~0.6s. A question answered
     /// empty inside it is answered by a server that has not yet noticed the
-    /// edit, and [`super::bridge`]'s per-answer deferral - "an empty answer
-    /// while the server is indexing is re-asked once" - only catches that
-    /// when `idle_since` is fresh enough to say so.
+    /// edit, and [`super::bridge`]'s per-answer deferral of an indexed
+    /// server - "an empty answer while the server is indexing is re-asked
+    /// once" - only catches that when `idle_since` is fresh enough to say so.
     ///
     /// The edit clock is set unconditionally. `idle_since` is reset only
     /// when the client is not already busy: if a

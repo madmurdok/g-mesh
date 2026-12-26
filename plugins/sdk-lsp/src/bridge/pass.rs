@@ -49,13 +49,20 @@ pub(super) fn run_pass(
     answers.disambiguation = disambiguation;
     answers.blanked = blanked;
     let mut queue: Vec<Question> = asking.into_iter().rev().collect();
-    // Questions whose empty answer arrived while the server was indexing. They
-    // are *not* put straight back on the queue: re-asking a busy server
-    // immediately gets the same empty answer, and doing that in a loop is a
-    // spin rather than a retry. They wait until the server says it has
-    // finished and are asked once more then - see `LspBridge`'s readiness
-    // rules. `re_asked` is what keeps "once more" from being "forever".
+    // Questions whose empty answer may be stale (`LspClient::may_be_stale`).
+    // They are *not* put straight back on the queue: re-asking at once gets
+    // the same empty answer, and doing that in a loop is a spin rather than a
+    // retry. They are asked once more when the answer can no longer be stale
+    // - see `LspBridge`'s readiness rules. `re_asked` is what keeps "once
+    // more" from being "forever".
     let mut deferred: Vec<Question> = Vec::new();
+    // Questions answered `ContentModified`. They wait for the server to be
+    // quiet for a whole settle on every server, on-demand included: the error
+    // says the server's state is moving, and the edit clock does not see a
+    // move the server started itself (a project reload), so releasing them by
+    // `may_be_stale` would re-ask at once into the same move, and the second
+    // `ContentModified` is a refusal. They share `re_asked` with `deferred`.
+    let mut modified: Vec<Question> = Vec::new();
     let mut re_asked: HashSet<(RelPath, u32, u32, &'static str)> = HashSet::new();
     let mut in_flight: BTreeMap<i64, (Question, Instant)> = BTreeMap::new();
     let mut failed_files: BTreeSet<RelPath> = BTreeSet::new();
@@ -84,6 +91,9 @@ pub(super) fn run_pass(
         // since the last edit, open progress or not.
         if !deferred.is_empty() && !client.may_be_stale(budgets.settle) {
             queue.append(&mut deferred);
+        }
+        if !modified.is_empty() && client.quiet_for(budgets.settle) {
+            queue.append(&mut modified);
         }
         // Fill the pipeline - to one question while the server's warm-up is
         // owed (see `Budgets::warm_up`), to `concurrency` after.
@@ -143,7 +153,7 @@ pub(super) fn run_pass(
                 }
             }
         }
-        if in_flight.is_empty() && deferred.is_empty() {
+        if in_flight.is_empty() && deferred.is_empty() && modified.is_empty() {
             break;
         }
 
@@ -153,18 +163,18 @@ pub(super) fn run_pass(
                 "[{language}] the semantic pass ran out of its budget with {} question(s) \
                  outstanding and {} unasked",
                 in_flight.len(),
-                queue.len() + deferred.len()
+                queue.len() + deferred.len() + modified.len()
             );
             fail(format!(
                 "the pass ran out of its budget with {} question(s) outstanding and {} unasked",
                 in_flight.len(),
-                queue.len() + deferred.len()
+                queue.len() + deferred.len() + modified.len()
             ));
             for (id, (question, _)) in std::mem::take(&mut in_flight) {
                 client.cancel(id);
                 failed_files.insert(question.accounted_to().clone());
             }
-            for question in queue.drain(..).chain(deferred.drain(..)) {
+            for question in queue.drain(..).chain(deferred.drain(..)).chain(modified.drain(..)) {
                 failed_files.insert(question.accounted_to().clone());
             }
             break;
@@ -172,9 +182,9 @@ pub(super) fn run_pass(
 
         if in_flight.is_empty() {
             // Only deferred questions left: nothing to time out, and nothing
-            // to do but wait for the server to stop indexing.
+            // to do but wait until they may be asked again.
             if matches!(client.poll(Duration::from_millis(25)), Poll::Closed) {
-                for question in deferred.drain(..) {
+                for question in deferred.drain(..).chain(modified.drain(..)) {
                     failed_files.insert(question.accounted_to().clone());
                 }
                 fail(exited(client.exit_status(EXIT_GRACE)));
@@ -224,9 +234,9 @@ pub(super) fn run_pass(
                 client.mark_warmed_up();
                 // `ContentModified` is not a refusal: the server's state moved
                 // under the question (rust-analyzer switching crate graphs,
-                // GM-433), so it is asked again once the server is quiet -
-                // the same deferral, under the same once-only `re_asked`
-                // rule, as an empty answer from a busy server. A second
+                // GM-433), so it is asked again once the server has been
+                // quiet for a settle (`modified`), under the same once-only
+                // `re_asked` rule as an empty answer. A second
                 // `ContentModified` for the same site falls through to the
                 // refusal below, so "again" cannot become "forever".
                 if code == Some(CONTENT_MODIFIED) {
@@ -237,7 +247,7 @@ pub(super) fn run_pass(
                         question.method(),
                     );
                     if re_asked.insert(key) {
-                        deferred.push(question);
+                        modified.push(question);
                         continue;
                     }
                 }
@@ -261,7 +271,7 @@ pub(super) fn run_pass(
                 for (question, _) in std::mem::take(&mut in_flight).into_values() {
                     failed_files.insert(question.accounted_to().clone());
                 }
-                for question in queue.drain(..) {
+                for question in queue.drain(..).chain(deferred.drain(..)).chain(modified.drain(..)) {
                     failed_files.insert(question.accounted_to().clone());
                 }
                 fail(exited(client.exit_status(EXIT_GRACE)));

@@ -735,16 +735,17 @@ fn a_didchange_race_is_not_recorded_as_no_target() {
 /// "there is no such symbol": one missing edge bought with two seconds, which
 /// this design refuses to trade.
 ///
-/// What makes it safe instead is the rule that was already there and is
-/// deliberately left alone. `run_pass` defers an empty answer that arrives
-/// while the client has *not* been continuously quiet for a whole
-/// `budgets.settle`, and a deferred question returns to the queue only when
-/// that same continuous quiet arrives. A server mid-sequence cannot supply it:
-/// the gaps between its phases are shorter than the settle (traced on
-/// rust-analyzer 1.97.1 at 157-182ms against a 2s settle), and its own next
-/// `begin` clears the clock. So the early `null` is not believed, the site is
-/// re-asked after the sequence really ends, and the edge is the one the
-/// server's truthful answer produces.
+/// What makes it safe instead is the edit window. `run_pass` defers an empty
+/// answer from an on-demand server that arrives within `budgets.settle` of the
+/// last `didOpen`/`didChange` (`LspClient::may_be_stale`), and the deferred
+/// question returns to the queue once that settle has passed since the edit.
+/// Here the whole scripted sequence (300 + 60 + 60 + 60 ms) ends well inside
+/// the 2s window, so the early `null` is not believed, the site is re-asked
+/// after the sequence has ended, and the edge is the one the server's truthful
+/// answer produces. That is all this test shows: an on-demand client no longer
+/// reads progress for its deferral, so a mis-declared indexing server whose
+/// sequence outlasts the edit window would lose the edge - the guarantee ADR
+/// 0050 withdraws.
 ///
 /// The phase sequence begins after a real delay rather than at `initialized`,
 /// and that is load-bearing: rust-analyzer's own first token begins ~313ms
@@ -754,11 +755,11 @@ fn a_didchange_race_is_not_recorded_as_no_target() {
 /// simply wait for the in-flight progress in `wait_ready` and never exercise
 /// the deferral at all.
 ///
-/// Shown capable of failing: with `LspClient::quiet_for` reduced to "is
-/// anything in flight right now" - GM-289's rule 1, the bug GM-290 found
-/// twice - this test fails with zero semantic edges while reporting the pass
-/// complete, which is the worse half of that bug and exactly what it is here
-/// to catch.
+/// Shown capable of failing: with the on-demand branch of
+/// `LspClient::may_be_stale` returning `false`, the first `null` is recorded
+/// and this test fails with zero semantic edges while reporting the pass
+/// complete. Reducing `LspClient::quiet_for` is no longer a control here: an
+/// on-demand client's deferral does not read it.
 #[test]
 fn an_indexing_server_is_not_believed_early_even_when_the_manifest_says_on_demand() {
     let scratch = Scratch::new("on-demand-wrong");
