@@ -281,6 +281,12 @@ more than 2 s after the last `didOpen`, with no progress**, defeats both. The
 measure slice (§9) counts empty answers on excalidraw that a re-run
 contradicts.
 
+> **Withdrawn in part by [ADR 0050](../adr/0050-on-demand-deferral-reads-the-edit-clock.md).**
+> The guarantee above no longer holds: an on-demand server's empty answer is
+> now deferred only within one settle of the last edit, whether or not a
+> progress token is open. Checked for TypeScript: no edge differs between the
+> two rules ([`GM-789-ts-check.md`](../results/GM-789-ts-check.md)).
+
 ## 4. What the plugin asks, and the `receiver_calls` flip
 
 ### 4.1 The three questions of `semanticPass.ts`, mapped to the bridge

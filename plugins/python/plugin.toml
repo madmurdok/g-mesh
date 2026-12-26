@@ -133,15 +133,17 @@ engine = "pyright"
 # doc's "Implementation notes (GM-310)" for the tables.
 #
 # What this does NOT do is shorten the settle. `Budgets::settle` stays 2s and
-# keeps its other job - GM-309's post-edit scepticism, which needs it to stay
-# ABOVE this server's own didOpen-to-progress gap, traced here at 1.26-1.33s.
-# `readiness = "on-demand"` skips only the start-up wait, by starting the
-# client in the state every server reaches after its first settle; the
-# deferral that re-asks an empty answer keeps running, so if this claim were
-# ever wrong about a future pyright the cost would be latency rather than an
-# edge - that deferral cannot record "no target" anywhere "indexed" would not
-# have recorded it too, which is the exact guarantee, stated in
-# `ServerReadiness::OnDemand`.
+# keeps its other job: post-edit scepticism, which needs it to stay ABOVE this
+# server's own didOpen-to-progress gap, traced here at 1.26-1.33s.
+# `readiness = "on-demand"` changes two rules. It skips the start-up wait, by
+# starting the client in the state every server reaches after its first
+# settle. And it judges an empty answer by the edit clock rather than by the
+# progress token: an empty answer within one settle of the last didOpen or
+# didChange is re-asked once a settle has passed since that edit, open token
+# or not, and believed after that. pyright's token is background diagnostics,
+# and an empty answer given while it runs is the answer pyright gives after
+# it, so waiting for the token to end would cost seconds and change nothing.
+# The exact rule is `ServerReadiness::OnDemand`'s doc in sdk-lsp.
 readiness = "on-demand"
 
 # pyright's `textDocument/definition` at an overloaded call names the whole

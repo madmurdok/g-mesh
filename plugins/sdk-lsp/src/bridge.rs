@@ -381,18 +381,19 @@ const MAX_SERVER_STARTS: u32 = 4;
 /// post-edit deferral honest on the same server. One shape key and one
 /// unchanged duration, rather than one duration asked to be two things.
 ///
-/// What keeps the claim safe when it is *wrong* is everything this section
-/// already describes, still running. `sync_documents` marks the client edited
-/// after every `didOpen`, so when the first question of the first pass goes
-/// out the client has been quiet for milliseconds; `run_pass` defers every
-/// empty answer that arrives while the client has not been quiet for a full
-/// settle, and re-asks it only after a *continuous* settle of quiet - which a
-/// server that is genuinely indexing cannot hand out. An `on-demand` manifest
-/// in front of a rust-analyzer therefore produces the same edges it produces
-/// today, at the same moment, having spent one deferral per question instead
-/// of one wait per pass. `tests/lsp_bridge.rs`'s
+/// What keeps the claim safe when it is *wrong* is the edit window.
+/// `sync_documents` marks the client edited after every `didOpen`, and
+/// `run_pass` defers an empty answer from an on-demand server that arrives
+/// within a settle of the last edit, re-asking it once that settle has passed
+/// ([`LspClient::may_be_stale`]). An on-demand server's open progress is not
+/// read for this: it is background work that does not change its answers.
+/// An `on-demand` manifest in front of a rust-analyzer therefore keeps its
+/// edges only while the server's start-up sequence ends inside that window;
+/// a sequence that outlasts it can cost an edge, which
+/// `docs/adr/0050-on-demand-deferral-reads-the-edit-clock.md` accepts.
+/// `tests/lsp_bridge.rs`'s
 /// `an_indexing_server_is_not_believed_early_even_when_the_manifest_says_on_demand`
-/// is that case, and it is the test that fails if any of the above is removed.
+/// is the case that fits inside the window.
 ///
 /// **A server that says when it has finished loading is asked to** (GM-550).
 /// rust-analyzer 1.97 under load paused 2.04s and 2.47s between `Fetching`
@@ -410,8 +411,11 @@ const MAX_SERVER_STARTS: u32 = 4;
 ///
 /// Readiness is not only a startup condition: a server may begin indexing
 /// again mid-pass (it usually does, after `didChange`). An empty answer that
-/// arrives before the server is quiet again is therefore re-asked once, after
-/// the quiet period returns, and only the second empty answer is believed.
+/// may be stale is therefore re-asked once, and only the second empty answer
+/// is believed: from an indexed server, one that arrives before the server is
+/// quiet again, re-asked after the quiet period returns; from an on-demand
+/// server, one that arrives within a settle of the last edit, re-asked once
+/// that settle has passed ([`LspClient::may_be_stale`]).
 ///
 /// **That rule only fires once the client has noticed the server is busy**
 /// (GM-309). `LspClient::settle` latches once per server, so from a server's
@@ -873,7 +877,9 @@ impl LspBridge {
         }
         if !changes.is_empty() {
             let _ = client.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
-            // Same reasoning as a `didChange`: the server reanalyses.
+            // Counts as an edit for the deferral too: the server reanalyses
+            // the changed files, and an empty answer given before it has
+            // noticed may be stale.
             client.mark_edited();
         }
         resync
