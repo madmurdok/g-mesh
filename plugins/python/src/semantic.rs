@@ -210,7 +210,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use g_mesh_plugin_sdk::{walk_scope, SemanticEngine, WalkScope};
 use g_mesh_plugin_sdk_lsp::{
-    self as lsp, npm_candidates_on_path, Candidate, LspBridge, ManagedNpm, NpmServer, Resolved,
+    self as lsp, npm_candidates_on_path, outside_root, Candidate, LspBridge, ManagedNpm, NpmServer, Resolved,
     SemanticConfig, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
 };
 
@@ -273,7 +273,7 @@ pub fn engine(root: &Path) -> Result<Box<dyn SemanticEngine>> {
 /// Turns the manifest's `config` into the one the server for `root` runs
 /// with: the resolved command and its args, then [`add_project_settings`].
 fn prepare(config: &mut SemanticConfig, root: &Path) -> Result<()> {
-    let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS)?;
+    let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS, root)?;
     let mut args = resolved.prefix_args;
     args.extend(config.args.iter().cloned());
     g_mesh_plugin_sdk::log_line!(
@@ -370,9 +370,15 @@ fn add_project_settings(config: &mut SemanticConfig, root: &Path, entry: &Path, 
 ///
 /// `script_extensions` is [`HOST_SCRIPT_EXTENSIONS`] in production; it is a
 /// parameter so tests can exercise the Windows spellings from any host.
-fn resolve(command: &Path, script_extensions: &[&str]) -> Result<Resolved> {
+/// `root` is the indexed project: see [`outside_root`].
+fn resolve(command: &Path, script_extensions: &[&str], root: &Path) -> Result<Resolved> {
+    let search = std::env::var_os("PATH");
+    let candidates = candidates(command, script_extensions, lsp::servers_dir().as_deref())
+        .into_iter()
+        .filter_map(|candidate| outside_root(candidate, root, search.as_deref()))
+        .collect();
     lsp::resolve(
-        candidates(command, script_extensions, lsp::servers_dir().as_deref()),
+        candidates,
         PROBE_BUDGET,
         "pyright",
         "Install it with `g-mesh servers install python` (or `npm install -g pyright` so \
@@ -936,7 +942,7 @@ mod tests {
     /// instead of [`cache_dir`].
     fn prepared_with_cache(root: &Path, cache: &Path) -> SemanticConfig {
         let mut config = shipped_config();
-        let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS).expect("a pyright to run");
+        let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS, root).expect("a pyright to run");
         let mut args = resolved.prefix_args;
         args.extend(config.args.iter().cloned());
         let entry = server_entry(&resolved.command, &args);
@@ -1264,7 +1270,8 @@ def run(loader: SafeLoader) -> None:
     #[test]
     fn nothing_usable_names_the_remedy() {
         let command = Path::new("/nonexistent/pyright-langserver");
-        let err = resolve(command, HOST_SCRIPT_EXTENSIONS).expect_err("must not resolve");
+        let err = resolve(command, HOST_SCRIPT_EXTENSIONS, Path::new("/nonexistent/project"))
+            .expect_err("must not resolve");
         let message = format!("{err:#}");
         assert!(message.contains("npm install -g pyright"), "{message}");
         // The candidate is rendered by `Path::display()` from what `cli_twin`

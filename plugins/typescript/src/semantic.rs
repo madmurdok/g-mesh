@@ -64,8 +64,8 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use g_mesh_plugin_sdk::SemanticEngine;
 use g_mesh_plugin_sdk_lsp::{
-    self as lsp, npm_candidates_on_path, Candidate, LspBridge, ManagedNpm, NpmServer, OverloadDisambiguation,
-    Resolved, SemanticConfig, ServerProfile, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
+    self as lsp, npm_candidates_on_path, outside_root, Candidate, LspBridge, ManagedNpm, NpmServer,
+    OverloadDisambiguation, Resolved, SemanticConfig, ServerProfile, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
 };
 
 /// The language id this plugin speaks, for `didOpen` and for log lines.
@@ -255,49 +255,6 @@ fn resolve(command: &Path, script_extensions: &[&str], root: &Path) -> Result<(R
         .filter_map(|candidate| outside_root(candidate, root, search.as_deref()))
         .collect();
     resolve_among(candidates, PROBE_BUDGET)
-}
-
-/// `candidate`, with a bare command searched for on `PATH` (`search`)
-/// replaced by the absolute path of the first file found outside `root`;
-/// `None` when no such file exists. Any other candidate is returned as is.
-///
-/// Invariant (ADR 0032): no file under the indexed project root is probed
-/// or run, even when the daemon's `PATH` holds the project's own
-/// `node_modules/.bin` (an `npm run` script, direnv, an IDE terminal), whose
-/// `tsc` is the project's own `typescript`. So a `PATH` entry is skipped when
-/// it, or the file found in it, resolves under `root`, and a relative entry
-/// is always skipped: it resolves against whatever directory the server is
-/// started in, which can be the project. The command becomes absolute so
-/// the spawn cannot search `PATH` again and land in a skipped entry.
-fn outside_root(candidate: Candidate, root: &Path, search: Option<&std::ffi::OsStr>) -> Option<Candidate> {
-    if !lsp::is_bare(&candidate.command) {
-        return Some(candidate);
-    }
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let mut name = candidate.command.clone().into_os_string();
-    if candidate.command.extension().is_none() {
-        name.push(std::env::consts::EXE_SUFFIX);
-    }
-    let found = std::env::split_paths(search?).find_map(|dir| {
-        if !dir.is_absolute() {
-            return None;
-        }
-        let file = dir.join(&name);
-        if !file.is_file() {
-            return None;
-        }
-        let under_root = |path: &Path| path.canonicalize().is_ok_and(|real| real.starts_with(&root));
-        (!under_root(&dir) && !under_root(&file)).then_some(file)
-    })?;
-    let probe = if candidate.probe.0 == candidate.command {
-        found.clone()
-    } else if lsp::is_bare(&candidate.probe.0) {
-        // A bare probe of another name would search `PATH` unchecked.
-        return None;
-    } else {
-        candidate.probe.0
-    };
-    Some(Candidate { probe: (probe, candidate.probe.1), command: found, ..candidate })
 }
 
 /// The first of `candidates` whose probe answers within `budget` and

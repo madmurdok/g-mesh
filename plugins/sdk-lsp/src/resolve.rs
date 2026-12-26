@@ -144,6 +144,61 @@ pub fn npm_candidates_on_path(command: &Path, npm: &NpmServer, extensions: &[&st
         .collect()
 }
 
+/// `candidate`, with a bare command searched for on `PATH` (`search`)
+/// replaced by the absolute path of the first file found outside `root`;
+/// `None` when no such file exists. Any other candidate is returned as is.
+///
+/// Invariant ([ADR 0032](../../../../docs/adr/0032-semantic-tiers-execute-no-project-code.md)):
+/// no file under the indexed project root is probed or run, even when the daemon's `PATH` holds the project's own
+/// `node_modules/.bin` (an `npm run` script, direnv, an IDE terminal), whose
+/// `tsc` is the project's own `typescript`. So a `PATH` entry is skipped when
+/// it, or the file found in it, resolves under `root`, and a relative entry
+/// is always skipped: it resolves against whatever directory the server is
+/// started in, which can be the project. The command becomes absolute so
+/// the spawn cannot search `PATH` again and land in a skipped entry. A bare
+/// probe of another name (a CLI twin) is the file of that name in the same
+/// directory, or no candidate.
+pub fn outside_root(
+    candidate: Candidate,
+    root: &Path,
+    search: Option<&std::ffi::OsStr>,
+) -> Option<Candidate> {
+    if !is_bare(&candidate.command) {
+        return Some(candidate);
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut name = candidate.command.clone().into_os_string();
+    if candidate.command.extension().is_none() {
+        name.push(std::env::consts::EXE_SUFFIX);
+    }
+    let under_root = |path: &Path| path.canonicalize().is_ok_and(|real| real.starts_with(&root));
+    let in_dir = |dir: &Path, name: &std::ffi::OsStr| {
+        let file = dir.join(name);
+        (file.is_file() && !under_root(dir) && !under_root(&file)).then_some(file)
+    };
+    let (dir, found) = std::env::split_paths(search?).find_map(|dir| {
+        if !dir.is_absolute() {
+            return None;
+        }
+        let file = in_dir(&dir, &name)?;
+        Some((dir, file))
+    })?;
+    let probe = if candidate.probe.0 == candidate.command {
+        found.clone()
+    } else if is_bare(&candidate.probe.0) {
+        // A bare probe of another name (a CLI twin) is the file of that name
+        // beside the command, never a second `PATH` search.
+        let mut twin = candidate.probe.0.clone().into_os_string();
+        if candidate.probe.0.extension().is_none() {
+            twin.push(std::env::consts::EXE_SUFFIX);
+        }
+        in_dir(&dir, &twin)?
+    } else {
+        candidate.probe.0
+    };
+    Some(Candidate { probe: (probe, candidate.probe.1), command: found, ..candidate })
+}
+
 /// The environment variable that moves the managed servers directory, the
 /// one `g-mesh servers install` fills.
 pub const SERVERS_DIR_VAR: &str = "G_MESH_SERVERS_DIR";
