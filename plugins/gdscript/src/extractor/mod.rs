@@ -1,9 +1,15 @@
 //! The structural extractor: one `.gd` file's bytes to its graph.
 //!
-//! Each file is its own `File` node; a file with a parse error is marked as
-//! having syntax errors and keeps whatever graph was extracted.
+//! Each file is its own `File` node, defining the script class and its
+//! members ([`decls`]). A file with a parse error is marked as having syntax
+//! errors and keeps whatever graph was extracted.
 
-use g_mesh_plugin_sdk::{CharColumns, Extractor, FileGraph, FileGraphBuilder, RelPath};
+mod decls;
+
+use g_mesh_plugin_sdk::wire::NodeKind;
+use g_mesh_plugin_sdk::{
+    CharColumns, Extractor, FileGraph, FileGraphBuilder, GraphEmitter, NodeSpec, RelPath,
+};
 
 use crate::syntax::parse;
 use crate::{ENGINE, LANGUAGE};
@@ -20,12 +26,20 @@ impl Extractor for GdExtractor {
     }
 
     fn extract(&self, _project: &(), path: &RelPath, source: &str) -> FileGraph {
-        let mut graph = FileGraphBuilder::new(LANGUAGE, ENGINE, path);
-        graph.file_node(CharColumns::new(source).file_range());
-        if parse(source).is_some_and(|tree| tree.root_node().has_error()) {
-            graph.mark_syntax_errors();
+        let columns = CharColumns::new(source);
+        let graph = FileGraphBuilder::new(LANGUAGE, ENGINE, path);
+        let file_name = path.as_str().rsplit('/').next().unwrap_or(path.as_str());
+        let file = NodeSpec::new(NodeKind::File, file_name, path.as_str(), columns.file_range());
+        let mut emitter = GraphEmitter::new(graph, path, file);
+        if let Some(tree) = parse(source) {
+            let root = tree.root_node();
+            // `res://` paths are taken against the index root.
+            decls::declare_file(&mut emitter, &columns, path, "", root, source);
+            if root.has_error() {
+                emitter.mark_syntax_errors();
+            }
         }
-        graph.finish()
+        emitter.finish()
     }
 }
 

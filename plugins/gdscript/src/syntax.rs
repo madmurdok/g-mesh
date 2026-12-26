@@ -17,3 +17,14 @@ thread_local! {
 pub fn parse(source: &str) -> Option<tree_sitter::Tree> {
     PARSER.with(|parser| parser.borrow_mut().parse(source, None))
 }
+
+/// The source text `node` spans.
+pub fn text<'s>(node: tree_sitter::Node, source: &'s str) -> &'s str {
+    source.get(node.byte_range()).unwrap_or("")
+}
+
+/// `text` on one line: every run of whitespace becomes one space, and
+/// leading and trailing whitespace is dropped.
+pub fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
