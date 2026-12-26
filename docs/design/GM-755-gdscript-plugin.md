@@ -650,7 +650,7 @@ Decision: "Следующий релиз (Recommended)" = (a).
 
 Decision: "Ставить по желанию" = (b), opt-in. Section 5.1 designs the rule.
 
-**Q6 (open). Should an upgrade keep an opt-in plugin?** The installer
+**Q6. Should an upgrade keep an opt-in plugin?** Decision: "Пока ставить заново вручную (Recommended)", option (a). The installer
 (`install.sh`, `install.ps1`) replaces the whole g-mesh folder with the new
 release, so a person who ran `g-mesh plugins install gdscript` loses it at
 the next upgrade. Godot files then stop being indexed until they run the
