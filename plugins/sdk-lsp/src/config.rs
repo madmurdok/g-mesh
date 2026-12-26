@@ -147,35 +147,32 @@ pub enum ServerReadiness {
     /// question is as answerable as its thousandth and its `$/progress` - if
     /// it reports any - is background work rather than a gate.
     ///
-    /// **This skips the start-up quiet period and nothing else.** Every other
-    /// sceptical rule keeps running, and GM-309 is what makes that enough:
-    /// `LspBridge::sync_documents` calls `LspClient::mark_edited` after every
-    /// `didOpen`, so when the first question goes out the client
-    /// has been quiet for milliseconds rather than for the life of the
-    /// process, and `run_pass`'s deferral test - an empty answer while the
-    /// client is not quiet for a full settle is re-asked once, later - covers
-    /// every answer in that window. A deferred question returns only after the
-    /// client has been *continuously* quiet for a whole settle, which a server
-    /// that is really indexing cannot provide.
+    /// **Two rules change, and nothing else.**
     ///
-    /// So the worst case of this claim being wrong about a server is the
-    /// latency that server has today, paid per unanswered question instead of
-    /// up front, with the same answers at the end.
+    /// - **No start-up quiet period.** The client starts in the state every
+    ///   server reaches after its first settle (`LspClient::settle`), so a
+    ///   pass still waits for whatever is in flight right now, but not for a
+    ///   further settle of silence.
+    /// - **An empty answer is judged against the edit clock, not the progress
+    ///   set** (`LspClient::may_be_stale`). `LspBridge::sync_documents` calls
+    ///   `LspClient::mark_edited` after every `didOpen`/`didChange`; an empty
+    ///   answer that arrives within one `Budgets::settle` of the last one is
+    ///   re-asked once, after a settle has passed since that edit, whether or
+    ///   not a `$/progress` token is open. An empty answer after that is
+    ///   believed. An `indexed` server instead defers an empty answer until it
+    ///   has been continuously quiet for a whole settle.
     ///
-    /// The precise guarantee, which is worth stating exactly rather than
-    /// generously: **this value cannot record "no target" in any case where
-    /// [`Indexed`](ServerReadiness::Indexed) would not record it too.** Both
-    /// end up believing a second empty answer given after a full continuous
-    /// settle of quiet, so a server that indexes for seconds while reporting
-    /// no `$/progress` at all defeats both equally - that exposure is
-    /// `Budgets::settle`'s, not this key's, and it is the same one GM-290
-    /// accepted when it made a silent server ready by the clock. What this
-    /// value adds is nothing: the deferral, the re-ask and the quiet period
-    /// are bit for bit the ones an `indexed` server gets from its second pass
-    /// onward. What it does cost, when wrong, is a burst of
-    /// questions a starting server has to field while it is starting - which
-    /// is measurable (see the design doc's GM-310 notes) and is why this is a
-    /// claim a plugin makes deliberately rather than a default.
+    /// The edit window covers the answers a server gives before it has
+    /// noticed an edit, as long as `Budgets::settle` stays above the server's
+    /// didOpen-to-progress gap (traced for pyright at 1.26-1.33s, against a
+    /// 2s settle). What it does not cover is an empty answer the server gives
+    /// during its background work and would correct when that work ends:
+    /// this value records it as "no target" where `indexed` would have
+    /// re-asked it. That is the claim a plugin makes with this value - its
+    /// progress is background work that does not change its answers - and
+    /// why it is a deliberate claim rather than a default. Measured for
+    /// pyright on a cold whole-project pass: every re-asked question got the
+    /// answer it had first, and the pass took half as long.
     OnDemand,
 }
 

@@ -86,7 +86,9 @@ args = ["--stdio"]
 engine = "vtsls"
 # tsserver loads a project when one of its files is opened; there is no
 # workspace index to wait for before the first question. An empty answer
-# while that load runs is re-asked once the server is quiet (section 3).
+# within one settle of the last didOpen/didChange is re-asked once a settle
+# has passed since that edit, whether or not a progress token is open
+# (`ServerReadiness::OnDemand` in sdk-lsp).
 readiness = "on-demand"
 # `overload_disambiguation` stays at its default, "none": vtsls's
 # `definition` already names the bound overload at an overloaded call.

@@ -73,13 +73,16 @@ pub(super) fn run_pass(
     let mut timing = g_mesh_plugin_sdk::log::timing_enabled().then(PassTiming::default);
 
     loop {
-        // A deferred question goes back on the queue only once the server has
-        // been quiet for a whole settle, not the instant its progress set
-        // empties - the same rule, and for the same measured reason, as
-        // readiness itself (see `LspBridge`'s doc). A re-ask sent into the gap
-        // between two of rust-analyzer's startup phases is answered `null`
-        // again, and that second empty answer is the one this bridge believes.
-        if !deferred.is_empty() && client.quiet_for(budgets.settle) {
+        // A deferred question goes back on the queue only once its answer can
+        // no longer be stale (`LspClient::may_be_stale`): for an indexed
+        // server, once it has been quiet for a whole settle, not the instant
+        // its progress set empties - the same rule, and for the same measured
+        // reason, as readiness itself (see `LspBridge`'s doc). A re-ask sent
+        // into the gap between two of rust-analyzer's startup phases is
+        // answered `null` again, and that second empty answer is the one this
+        // bridge believes. For an on-demand server, once a settle has passed
+        // since the last edit, open progress or not.
+        if !deferred.is_empty() && !client.may_be_stale(budgets.settle) {
             queue.append(&mut deferred);
         }
         // Fill the pipeline - to one question while the server's warm-up is
@@ -195,12 +198,12 @@ pub(super) fn run_pass(
                 }
                 // Any answer, empty or not, is a server that is answering.
                 client.mark_warmed_up();
-                // An empty answer while the server is indexing is not an
-                // answer: re-ask it once, after the indexing ends.
+                // An empty answer that may predate the server's view of the
+                // documents is not an answer: re-ask it once, later.
                 let empty = question.is_empty_answer(&result);
                 let key =
                     (question.file.clone(), question.position.line, question.position.col, question.method());
-                if empty && !client.quiet_for(budgets.settle) && re_asked.insert(key) {
+                if empty && client.may_be_stale(budgets.settle) && re_asked.insert(key) {
                     deferred.push(question);
                     continue;
                 }

@@ -170,6 +170,11 @@ pub(crate) struct LspClient {
     /// starts at the client's own birth so that a server which never reports
     /// progress becomes quiet purely by the clock.
     idle_since: Option<Instant>,
+    /// When a document was last sent a `didOpen`/`didChange`, whatever was in
+    /// flight at the time; `None` until the first one. An on-demand server's
+    /// empty answers are judged against this clock alone - see
+    /// [`LspClient::may_be_stale`].
+    edited_at: Option<Instant>,
     /// Whether this server has already been quiet for a full settle once -
     /// see [`LspClient::settle`]. It lives here rather than on the bridge
     /// because it is a fact about *this* server: the next one starts up all
@@ -291,6 +296,7 @@ impl LspClient {
             encoding: PositionEncoding::Utf16,
             active_progress: BTreeMap::new(),
             idle_since: Some(Instant::now()),
+            edited_at: None,
             settled: config.readiness == ServerReadiness::OnDemand,
             on_demand: config.readiness == ServerReadiness::OnDemand,
             closed: false,
@@ -379,9 +385,33 @@ impl LspClient {
         self.idle_since.is_some_and(|since| since.elapsed() >= quiet)
     }
 
+    /// Whether an empty answer from this server, arriving now, may predate
+    /// the server's own view of the documents it was sent, so the question is
+    /// re-asked rather than recorded as "no target".
+    ///
+    /// For an indexed server: it has not been quiet for a whole `settle`
+    /// ([`quiet_for`](LspClient::quiet_for)), since its `$/progress` gates its
+    /// answers. For an on-demand server: less than `settle` has passed since
+    /// the last `didOpen`/`didChange` ([`mark_edited`](LspClient::mark_edited)),
+    /// whether or not a progress token is open, since its progress is
+    /// background work that does not change its answers. `settle` must stay
+    /// above the server's didOpen-to-progress gap (traced for pyright at
+    /// 1.26-1.33s) for the edit window to cover the answers given before the
+    /// server has noticed the edit. Decision and measurement:
+    /// `docs/adr/0050-on-demand-deferral-reads-the-edit-clock.md`.
+    pub(crate) fn may_be_stale(&self, settle: Duration) -> bool {
+        if self.on_demand {
+            self.edited_at.is_some_and(|at| at.elapsed() < settle)
+        } else {
+            !self.quiet_for(settle)
+        }
+    }
+
     /// Tells this client that a document was just sent a `didOpen`/`didChange`
-    /// it has not yet reacted to, so [`quiet_for`](LspClient::quiet_for) stops
-    /// reporting a quiet period that predates the edit - GM-309.
+    /// it has not yet reacted to: it restarts the edit clock
+    /// [`may_be_stale`](LspClient::may_be_stale) reads for an on-demand
+    /// server, and [`quiet_for`](LspClient::quiet_for) stops reporting a
+    /// quiet period that predates the edit.
     ///
     /// `settle` latching once per server (GM-290, see [`LspClient::settle`])
     /// means every pass after the first asks `quiet_for(Duration::ZERO)`
@@ -396,7 +426,8 @@ impl LspClient {
     /// while the server is indexing is re-asked once" - only catches that
     /// when `idle_since` is fresh enough to say so.
     ///
-    /// So this resets it, but only when the client is not already busy: if a
+    /// The edit clock is set unconditionally. `idle_since` is reset only
+    /// when the client is not already busy: if a
     /// progress is in flight `idle_since` is `None`, which already means
     /// "not quiet" more strongly than any timestamp could, and overwriting it
     /// with `Some(now)` would make a client that is genuinely mid-progress
@@ -413,6 +444,7 @@ impl LspClient {
     /// does - never a settle paid by every pass, which is the guarantee
     /// GM-290 measured and this must not spend back.
     pub(crate) fn mark_edited(&mut self) {
+        self.edited_at = Some(Instant::now());
         if self.idle_since.is_some() {
             self.idle_since = Some(Instant::now());
         }
@@ -500,8 +532,8 @@ impl LspClient {
     /// measured says a project-model change makes that false for it, and
     /// adding 2s per workspace change to it would be an unmeasured cost.
     /// Whatever it does report in flight is still waited for
-    /// (`quiet_for(Duration::ZERO)`), and its empty answers are still
-    /// deferred while it is busy.
+    /// (`quiet_for(Duration::ZERO)`), and its empty answers within a settle
+    /// of an edit are still deferred ([`LspClient::may_be_stale`]).
     pub(crate) fn unsettle(&mut self) {
         if self.on_demand {
             return;
