@@ -2162,6 +2162,43 @@ fn a_server_that_dies_with_a_question_deferred_leaves_its_file_unfinished() {
     assert_eq!(answer.unfinished, Some(files(&["src/b.toy"])), "the deferred question's file is not covered");
 }
 
+/// A server that dies while one question is deferred and another is still
+/// in flight leaves both files unfinished. The server answers its first
+/// question empty inside the edit window (so it is deferred) and exits
+/// without reading the second, which is then still waiting for its answer
+/// when the server's output closes. Which of the two files is asked first is
+/// not fixed; both end up unfinished either way.
+///
+/// Control: in `run_pass`'s `Poll::Closed` arm taken with a question in
+/// flight, drop `.chain(deferred.drain(..))` (`unfinished` names only the
+/// file whose question was in flight).
+#[test]
+fn a_server_that_dies_with_one_question_deferred_and_another_in_flight_leaves_both_files_unfinished() {
+    let scratch = Scratch::new("died-deferred-in-flight");
+    let (mut index, _) = fixture(&scratch);
+    crowd_file(&scratch, &mut index, "src/c.toy", 1);
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": [],
+        "crashAfterRequests": 1,
+    }));
+    config.readiness = ServerReadiness::OnDemand;
+    let mut budgets = budgets();
+    budgets.settle = Duration::from_secs(30);
+    budgets.request = Duration::from_secs(10);
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets);
+
+    let answer = pass(&mut bridge, &index);
+    assert!(!answer.complete);
+    assert!(reason(&answer).contains("exited during the pass"), "{}", reason(&answer));
+    assert_eq!(
+        answer.unfinished,
+        Some(files(&["src/b.toy", "src/c.toy"])),
+        "the deferred question's file and the in-flight question's file are both not covered"
+    );
+}
+
 /// `prepare` (core's `prepareSemanticPass`) starts the server before any
 /// pass is asked, the pass then uses that server instead of a second one,
 /// and the pass answers exactly what a pass on an unprepared bridge answers.
