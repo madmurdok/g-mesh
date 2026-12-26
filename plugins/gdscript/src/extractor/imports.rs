@@ -27,9 +27,7 @@ use tree_sitter::Node;
 
 use super::decls::ClassDecl;
 use crate::project::ProjectContext;
-use crate::syntax::{
-    extends_target, is_mention, resolve_resource, resource_call, text, Extends, ResourcePath,
-};
+use crate::syntax::{extends_target, is_mention, resource_call, text, Extends, ResourcePath};
 
 /// Emits every import and supertype edge of the file `path`.
 pub(crate) fn emit_imports(
@@ -78,7 +76,7 @@ impl Imports<'_, '_, '_, '_, '_> {
         match extends_target(statement, self.source) {
             Some(Extends::Path(spec, at)) => {
                 let range = self.columns.node_range(at);
-                match resolve_resource(spec, self.path, self.res_root) {
+                match self.project.resolve_resource(spec, self.path) {
                     ResourcePath::Script(target) if target == self.path => {
                         self.emitter.resolved_edge(
                             EdgeKind::SupertypeOf,
@@ -96,6 +94,7 @@ impl Imports<'_, '_, '_, '_, '_> {
                 }
             }
             Some(Extends::Type(segments, at)) => {
+                let (Some(&first), Some(&last)) = (segments.first(), segments.last()) else { return };
                 let range = self.columns.node_range(at);
                 let scope = self.classes[index].parent;
                 if let Some(local) = scope.and_then(|scope| self.local_class(Some(scope), &segments)) {
@@ -103,7 +102,7 @@ impl Imports<'_, '_, '_, '_, '_> {
                     self.emitter.resolved_edge(EdgeKind::SupertypeOf, &subtype, &to);
                     return;
                 }
-                let Some(target) = self.project.class_script(self.res_root, segments[0]) else { return };
+                let Some(target) = self.project.class_script(self.res_root, first) else { return };
                 if target == self.path {
                     if let Some(local) = self.local_class(None, &segments).filter(|local| *local != index) {
                         let to = self.classes[local].id.clone();
@@ -112,7 +111,6 @@ impl Imports<'_, '_, '_, '_, '_> {
                     return;
                 }
                 let target = target.to_string();
-                let last = segments[segments.len() - 1];
                 self.file_import(&target, &segments.join("."), range);
                 self.supertype_there(&subtype, &target, last, range);
             }
@@ -129,18 +127,19 @@ impl Imports<'_, '_, '_, '_, '_> {
         let child = |parent: usize, name: &str| {
             self.classes.iter().position(|class| class.parent == Some(parent) && class.name == name)
         };
+        let (&first, after_first) = segments.split_first()?;
         let (mut found, rest) = match scope {
-            None => (0, segments.get(1..)?),
+            None => (0, after_first),
             Some(start) => {
                 let mut scope = Some(start);
-                let first = loop {
+                let head = loop {
                     let current = scope?;
-                    if let Some(found) = child(current, segments[0]) {
+                    if let Some(found) = child(current, first) {
                         break found;
                     }
                     scope = self.classes[current].parent;
                 };
-                (first, &segments[1..])
+                (head, after_first)
             }
         };
         for segment in rest {
@@ -152,7 +151,7 @@ impl Imports<'_, '_, '_, '_, '_> {
     /// A `preload`/`load` of `spec`, the string node `at`.
     fn path_import(&mut self, spec: &str, at: Node) {
         let range = self.columns.node_range(at);
-        match resolve_resource(spec, self.path, self.res_root) {
+        match self.project.resolve_resource(spec, self.path) {
             ResourcePath::Script(target) if target != self.path => self.file_import(&target, spec, range),
             ResourcePath::Outside => self.external_import(spec, range),
             ResourcePath::Script(_) | ResourcePath::NotScript => {}

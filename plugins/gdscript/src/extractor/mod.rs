@@ -4,7 +4,9 @@
 //! members ([`decls`]), with its imports and supertypes ([`imports`]) and
 //! its calls, references and signal uses ([`bodies`], typed by [`types`]),
 //! resolved against the [`ProjectContext`]. A file with a parse error is
-//! marked as having syntax errors and keeps whatever graph was extracted.
+//! marked as having syntax errors and keeps whatever graph was extracted. A
+//! file under a `.gdignore` directory, invisible to Godot, is its bare
+//! `File` node.
 
 mod bodies;
 mod decls;
@@ -41,6 +43,9 @@ impl GdExtractor {
         let mut emitter = GraphEmitter::new(graph, path, file);
         emitter.graph_mut().record_untyped_receiver_calls();
         let mut census = CallCensus::default();
+        if project.is_ignored(path.as_str()) {
+            return (emitter.finish(), census);
+        }
         if let Some(tree) = parse(source) {
             let root = tree.root_node();
             let res_root = match project.res_root(path.as_str()) {
@@ -80,12 +85,12 @@ impl Extractor for GdExtractor {
         project.source_changed(path, source)
     }
 
-    /// The Godot roots and the autoloads.
+    /// The Godot roots, the autoloads and the `.gdignore` directories.
     fn resolution_facts(&self, project: &ProjectContext) -> Option<String> {
         Some(facts::GdFacts::of(project).encode())
     }
 
-    /// What a `project.godot` save changed.
+    /// What a `project.godot` or `.gdignore` save changed.
     fn resolution_delta(&self, previous: &str, project: &ProjectContext) -> ResolutionDelta {
         facts::resolution_delta(previous, project)
     }

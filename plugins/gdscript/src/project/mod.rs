@@ -9,8 +9,16 @@
 //!   scripts of one root declare (a Godot error) resolves to neither.
 //! - **Autoloads**: per Godot root, from its `project.godot` `[autoload]`.
 //!
-//! Scripts under a directory holding a `.gdignore` are invisible to Godot,
-//! so their `class_name` is not in the class table.
+//! Scripts under a directory holding a `.gdignore` are invisible to Godot:
+//! their `class_name` is not in the class table and their extraction is a
+//! bare `File` node. A `.gdignore` is a watch file, so one appearing or
+//! vanishing reloads the model ([`facts::resolution_delta`]).
+//!
+//! A `res://` or relative path names a script by its exact spelling. On a
+//! case-insensitive volume, as Godot's editor does there, a path that names
+//! no script exactly names the one script it matches ignoring case
+//! ([`ProjectContext::script_path`]); on a case-sensitive volume, as in
+//! Godot's exported builds, it names none.
 //!
 //! The model reads the disk only in [`ProjectContext::load`]; afterwards it
 //! follows saves through [`ProjectContext::source_changed`]. A presence event
@@ -124,6 +132,8 @@ pub struct ProjectContext {
     /// Godot root -> `class_name` -> the scripts declaring it. Kept equal to
     /// what `scripts` says, outside `ignored_dirs`.
     classes: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// Whether the index root's volume ignores case in file names.
+    folds_case: bool,
 }
 
 impl ProjectContext {
@@ -133,7 +143,7 @@ impl ProjectContext {
         let extensions = [".gd", ".godot", ".gdignore"].map(str::to_string);
         let exclude = EXCLUDE_DIRS.map(str::to_string);
         let walked = walk_project(root, &extensions, &exclude);
-        let mut context = Self::default();
+        let mut context = Self { folds_case: folds_case(root), ..Self::default() };
         let mut project_files = Vec::new();
         let mut scripts = Vec::new();
         for path in walked {
@@ -150,13 +160,22 @@ impl ProjectContext {
                 _ => {}
             }
         }
+        let mut autoload_specs = Vec::new();
         for path in project_files {
             let res_root = path.as_str().rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
             let Ok(text) = std::fs::read_to_string(path.to_absolute(root)) else { continue };
-            let entries = godot::autoloads(&text)
+            autoload_specs.push((path, res_root, godot::autoloads(&text)));
+        }
+        for path in scripts {
+            let Ok(source) = std::fs::read_to_string(path.to_absolute(root)) else { continue };
+            let facts = ScriptFacts::scan(path.as_str(), &source, context.res_root(path.as_str()));
+            context.set_facts(path.as_str(), Some(facts));
+        }
+        for (path, res_root, specs) in autoload_specs {
+            let entries = specs
                 .into_iter()
                 .map(|(name, spec)| {
-                    let script = match resolve_resource(&spec, path.as_str(), &res_root) {
+                    let script = match context.resolve_resource(&spec, path.as_str()) {
                         ResourcePath::Script(script) => Some(script),
                         _ => None,
                     };
@@ -164,11 +183,6 @@ impl ProjectContext {
                 })
                 .collect();
             context.autoloads.insert(res_root, entries);
-        }
-        for path in scripts {
-            let Ok(source) = std::fs::read_to_string(path.to_absolute(root)) else { continue };
-            let facts = ScriptFacts::scan(path.as_str(), &source, context.res_root(path.as_str()));
-            context.set_facts(path.as_str(), Some(facts));
         }
         Ok(context)
     }
@@ -181,6 +195,41 @@ impl ProjectContext {
             .filter(|root| is_under(path, root))
             .max_by_key(|root| root.len())
             .map_or("", String::as_str)
+    }
+
+    /// Whether `path` is under a directory holding a `.gdignore`.
+    pub fn is_ignored(&self, path: &str) -> bool {
+        self.ignored_dirs.iter().any(|dir| is_under(path, dir))
+    }
+
+    /// The directories holding a `.gdignore`, for the resolution facts.
+    pub(crate) fn ignored_dirs(&self) -> &BTreeSet<String> {
+        &self.ignored_dirs
+    }
+
+    /// The script a resolved path `target` names: `target` when a script has
+    /// that exact path or when the volume is case-sensitive, else the one
+    /// script whose path equals it ignoring case (`target` when none or
+    /// several do).
+    pub fn script_path<'p>(&'p self, target: &'p str) -> &'p str {
+        if !self.folds_case || self.scripts.contains_key(target) {
+            return target;
+        }
+        let folded = target.to_lowercase();
+        let mut matches = self.scripts.keys().filter(|path| path.to_lowercase() == folded);
+        match (matches.next(), matches.next()) {
+            (Some(only), None) => only,
+            _ => target,
+        }
+    }
+
+    /// `spec`, written in the script `from`, resolved against `from`'s Godot
+    /// root, a script path made [`script_path`](Self::script_path).
+    pub fn resolve_resource(&self, spec: &str, from: &str) -> ResourcePath {
+        match resolve_resource(spec, from, self.res_root(from)) {
+            ResourcePath::Script(target) => ResourcePath::Script(self.script_path(&target).to_string()),
+            other => other,
+        }
     }
 
     /// The script declaring `class_name name` in the Godot project at
@@ -240,10 +289,8 @@ impl ProjectContext {
     /// Re-reads `path`'s facts from its new `source` (`None`: gone) and
     /// names the other files whose extraction that may change. When its
     /// class facts changed (`class_name`, `extends`, members, member types),
-    /// that is every script of its Godot root extending it, directly or
-    /// through other scripts (their inherited calls resolve through it), and
-    /// every script mentioning the class name or autoload name of any of
-    /// them, or naming any of their paths.
+    /// that is every script that may reach its classes ([`Self::dependents`]);
+    /// otherwise none.
     pub fn source_changed(&mut self, path: &RelPath, source: Option<&str>) -> Option<ResolutionDelta> {
         let path = path.as_str();
         let res_root = self.res_root(path).to_string();
@@ -260,77 +307,79 @@ impl ProjectContext {
         if !changed {
             return None;
         }
-        let (subtree, mut names) = self.subclasses(&res_root, path, names);
-        if let Some(autoloads) = self.autoloads.get(&res_root) {
-            names.extend(
-                autoloads
-                    .iter()
-                    .filter(|(_, script)| script.as_ref().is_some_and(|script| subtree.contains(script)))
-                    .map(|(name, _)| name.clone()),
-            );
-        }
-        let mut files: BTreeSet<&str> = BTreeSet::new();
-        for name in &names {
-            files.extend(self.mentioning(&res_root, name));
-        }
-        files.extend(
-            self.scripts
-                .iter()
-                .filter(|(_, facts)| facts.paths.iter().any(|named| subtree.contains(named)))
-                .map(|(other, _)| other.as_str()),
-        );
-        files.extend(subtree.iter().map(String::as_str));
+        let mut files = self.dependents(&res_root, path, names);
         files.remove(path);
         if files.is_empty() {
             return None;
         }
         Some(ResolutionDelta::Affected {
-            files: files
-                .into_iter()
-                .map(|file| PathScope { under: file.to_string(), not_under: Vec::new() })
-                .collect(),
+            files: files.into_iter().map(|file| PathScope { under: file, not_under: Vec::new() }).collect(),
             imports: Vec::new(),
         })
     }
 
-    /// `path` and every script of `res_root` whose script class or inner
-    /// class extends it, directly or through another one of them, with the
-    /// class names of all of them added to `names` (which holds `path`'s).
-    fn subclasses(
-        &self,
-        res_root: &str,
-        path: &str,
-        mut names: BTreeSet<String>,
-    ) -> (BTreeSet<String>, BTreeSet<String>) {
-        let mut subtree = BTreeSet::from([path.to_string()]);
+    /// `path` and every script that may reach one of its classes, a
+    /// superset: the closure of `path` under "a script of `res_root`
+    /// extends a selected script, or mentions the class name or autoload
+    /// name of one, or any script names a selected script's path". The
+    /// closure runs over every selected script, not only `path`, because a
+    /// class is also reached through other scripts' member and return types
+    /// (`level.grid.f()` reaches `Grid` from a file that names only
+    /// `Level`). `names` holds `path`'s old and new class names.
+    fn dependents(&self, res_root: &str, path: &str, mut names: BTreeSet<String>) -> BTreeSet<String> {
+        let mut selected = BTreeSet::from([path.to_string()]);
         loop {
+            if let Some(autoloads) = self.autoloads.get(res_root) {
+                names.extend(
+                    autoloads
+                        .iter()
+                        .filter(|(_, script)| script.as_ref().is_some_and(|script| selected.contains(script)))
+                        .map(|(name, _)| name.clone()),
+                );
+            }
             let found: Vec<&str> = self
                 .scripts
                 .iter()
                 .filter(|(other, facts)| {
-                    !subtree.contains(other.as_str())
-                        && self.res_root(other) == res_root
-                        && facts.classes.values().filter_map(|class| class.extends.as_deref()).any(
-                            |extends| match extends.strip_prefix(['"', '\'']) {
-                                Some(quoted) => {
-                                    let spec = quoted.trim_end_matches(['"', '\'']);
-                                    matches!(resolve_resource(spec, other, res_root),
-                                        ResourcePath::Script(target) if subtree.contains(&target))
-                                }
-                                None => names.contains(extends.split('.').next().unwrap_or(extends)),
-                            },
-                        )
+                    if selected.contains(other.as_str()) {
+                        return false;
+                    }
+                    let in_root = self.res_root(other) == res_root;
+                    (in_root && !facts.mentions.is_disjoint(&names))
+                        || (in_root && self.extends_any(other, facts, &selected, &names))
+                        || facts.paths.iter().any(|named| selected.contains(self.script_path(named)))
                 })
                 .map(|(other, _)| other.as_str())
                 .collect();
             if found.is_empty() {
-                return (subtree, names);
+                return selected;
             }
             for other in found {
                 names.extend(self.scripts.get(other).and_then(|facts| facts.class_name.clone()));
-                subtree.insert(other.to_string());
+                selected.insert(other.to_string());
             }
         }
+    }
+
+    /// Whether a class of the script `path` (with `facts`) extends a script
+    /// in `selected`, by path or by a name in `names`.
+    fn extends_any(
+        &self,
+        path: &str,
+        facts: &ScriptFacts,
+        selected: &BTreeSet<String>,
+        names: &BTreeSet<String>,
+    ) -> bool {
+        facts.classes.values().filter_map(|class| class.extends.as_deref()).any(|extends| {
+            match extends.strip_prefix(['"', '\'']) {
+                Some(quoted) => {
+                    let spec = quoted.trim_end_matches(['"', '\'']);
+                    matches!(self.resolve_resource(spec, path),
+                        ResourcePath::Script(target) if selected.contains(&target))
+                }
+                None => names.contains(extends.split('.').next().unwrap_or(extends)),
+            }
+        })
     }
 
     /// Replaces (`Some`) or drops (`None`) `path`'s facts, and its rows in
@@ -349,7 +398,7 @@ impl ProjectContext {
         }
         match facts {
             Some(facts) => {
-                let ignored = self.ignored_dirs.iter().any(|dir| is_under(path, dir));
+                let ignored = self.is_ignored(path);
                 if let Some(name) = facts.class_name.clone().filter(|_| !ignored) {
                     self.classes
                         .entry(res_root)
@@ -365,4 +414,25 @@ impl ProjectContext {
             }
         }
     }
+}
+
+/// Whether the volume holding `root` ignores case in file names: `root`'s
+/// own name, its case swapped, names an existing entry beside it. A name
+/// with no cased letter, or no name, reads as case-sensitive.
+fn folds_case(root: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else { return false };
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|name| name.to_str())) else {
+        return false;
+    };
+    let swapped: String =
+        name.chars()
+            .map(|c| {
+                if c.is_uppercase() {
+                    c.to_lowercase().collect::<String>()
+                } else {
+                    c.to_uppercase().collect()
+                }
+            })
+            .collect();
+    swapped != name && parent.join(swapped).exists()
 }

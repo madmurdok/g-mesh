@@ -525,8 +525,7 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
                 };
                 let name = text(callee, self.source);
                 if let Some((spec, _)) = resource_call(node, self.source) {
-                    let res_root = self.resolver.res_root(self.path);
-                    let ty = match crate::syntax::resolve_resource(spec, self.path, res_root) {
+                    let ty = match self.resolver.resolve_resource(spec, self.path) {
                         crate::syntax::ResourcePath::Script(script) => {
                             crate::project::classes::TypeExpr::Script(script)
                         }

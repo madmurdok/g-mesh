@@ -185,15 +185,29 @@ Freshness, with the SDK hooks that already exist:
 
 - `source_changed` (`lib.rs` 197-238) reparses the saved file, updates its
   class-table row, and when its class facts changed (name, extends, member
-  names, member types, return types) answers `Affected` with every file
-  that mentions the old or new class name. The Rust plugin does the same
-  for its module tree.
-- `file_presence_changed`: adds or drops the file's row.
-- `[plugin.workspace] watch_files = ["project.godot"]` with
-  `resolution_delta = true`: `resolution_facts` encodes the Godot roots and
-  the autoload map; `resolution_delta` answers `Affected` with the files
-  mentioning a changed autoload name, `Unknown` when a Godot root appeared
-  or vanished (the language reindexes).
+  names, member types, return types) answers `Affected` with every script
+  that may reach its classes: the closure of the saved script under "a
+  script extends a selected script, mentions the class or autoload name of
+  one, or names its path". The closure runs over every selected script, so
+  `l.grid.f()` in a file that names only `Level` is re-extracted when
+  `Grid` changes (owner, 2026-12-26: "Переиндексировать с запасом
+  (Recommended)"). It over-selects: a member added to a hub class of
+  lovecraft-td (`GameConfig`) selects 327 of 652 scripts, in ~11 ms. A
+  body-only edit selects none. The Rust plugin does the same for its module
+  tree.
+- `file_presence_changed`: not implemented, and `files_created = false`.
+  A presence event carries no source, and the class table needs the
+  script's `class_name`; a deleted script's facts must also survive until
+  `source_changed(None)` names the files its removal affects. A created
+  script's own `source_changed` selects the files that mention its class
+  name or name its path, so an importer extracted before it is corrected in
+  the same batch, one extraction round later.
+- `[plugin.workspace] watch_files = ["project.godot", ".gdignore"]` with
+  `resolution_delta = true`: `resolution_facts` encodes the Godot roots,
+  the autoload map and the `.gdignore` directories; `resolution_delta`
+  answers `Affected` with the files mentioning a changed autoload name,
+  `Unknown` when a Godot root or a `.gdignore` appeared or vanished (the
+  language reindexes).
 
 ### 3.2 Imports (`get_dependencies`)
 
@@ -270,8 +284,9 @@ should also count as a call of the handler was Q1: it does not.
 
 ### 3.5 Inheritance
 
-`SUPERTYPE_OF` from the parent Type to the script Type for both `extends`
-forms and for inner classes; `find_implementations(Enemy)` lists subclasses.
+`SUPERTYPE_OF` from the script (or inner class) Type to its parent Type,
+the subtype to the supertype as in core's convention and the Python
+plugin, for both `extends` forms and for inner classes; `find_implementations(Enemy)` lists subclasses.
 `member_overrides = "by_name"`: a method overrides the same-named member of
 a supertype, which core derives from those edges.
 
@@ -286,8 +301,16 @@ through a scene's `[connection ... method="_on_pressed"]` shows no caller.
 referring script (3.1). The plugin never reads `.godot/` or the editor's
 `global_script_class_cache.cfg`: those are written by the editor and may be
 stale or absent. `.godot` is in `exclude_dirs`. A directory holding a
-`.gdignore` file is skipped by Godot; the plugin skips it too. `addons/` is
-indexed (Q3).
+`.gdignore` file is skipped by Godot; the plugin skips it too: its scripts'
+`class_name`s are not in the class table and each of its scripts is
+extracted as a bare `File` node. `addons/` is indexed (Q3).
+
+Case: Godot's `res://` paths are case-sensitive in exported builds (the
+`.pck` and Linux), while the editor on a case-insensitive volume (macOS,
+Windows) opens a path whose case differs from the file's, with a warning.
+The plugin follows the volume of the index root: on a case-insensitive one,
+a path naming no script exactly names the one script it matches ignoring
+case; on a case-sensitive one it names none.
 
 ## 5. Plugin interface
 
@@ -310,7 +333,8 @@ g-mesh calls (by g-mesh, at `51af1eeb`):
 - The trait: `const LANGUAGE`, `type Project`, `load_project`, `extract`
   (required); `file_presence_changed`, `source_changed`,
   `resolution_facts`, `watch_paths`, `resolution_delta` (defaults). This
-  plugin implements all but `watch_paths`.
+  plugin implements all but `watch_paths` and `file_presence_changed`
+  (3.1).
 - `plugins/go` is not a model here: it is a Go module with its own JSON-RPC
   loop (`get_dependencies` on `plugins/go/main.go`: only Go stdlib, nothing
   from `plugins/sdk`), and it has an in-process semantic tier. The model is
@@ -348,11 +372,11 @@ semantic_pass = false
 receiver_calls = "unresolved"
 receiver_calls_structural = "unresolved"
 member_overrides = "by_name"
-files_created = true
+files_created = false
 resolution_delta = true
 
 [plugin.workspace]
-watch_files = ["project.godot"]
+watch_files = ["project.godot", ".gdignore"]
 exclude_dirs = [".godot"]            # addons/ is indexed (Q3)
 entry_points = []
 
@@ -499,7 +523,7 @@ New crate `plugins/gdscript/` (model: `plugins/python`, minus `semantic*`,
 | `src/main.rs` | `run(GdExtractor, PluginSpec::from_manifest_str(...), None)` |
 | `src/lib.rs` | modules, `LANGUAGE = "gdscript"`, `ENGINE = "tree-sitter"` |
 | `src/syntax.rs` | `parse`, node-kind helpers, `res://`/relative path resolution |
-| `src/project/mod.rs` | `ProjectContext`: Godot roots, class table, global names, mentions; `load`, `file_presence_changed`, `source_changed` |
+| `src/project/mod.rs` | `ProjectContext`: Godot roots, class table, global names, mentions; `load`, `source_changed` |
 | `src/project/godot.rs` | `project.godot` reader (`[autoload]`, `config_version`); ini-like, read as data |
 | `src/project/facts.rs` | `resolution_facts` encoding and `resolution_delta` |
 | `src/extractor/mod.rs` | `impl Extractor for GdExtractor` |

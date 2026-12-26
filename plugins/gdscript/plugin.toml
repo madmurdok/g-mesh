@@ -21,11 +21,15 @@ semantic_pass = false
 receiver_calls = "unresolved"
 receiver_calls_structural = "unresolved"
 member_overrides = "by_name"
-files_created = true
+# The model's class table needs a script's source, which a presence event
+# does not carry; a created script's own `source_changed` selects its
+# importers.
+files_created = false
 resolution_delta = true
 
 [plugin.workspace]
-watch_files = ["project.godot"]
+# A `.gdignore` hides its directory's scripts from Godot.
+watch_files = ["project.godot", ".gdignore"]
 # Godot's editor cache. `addons/` is project source and is indexed.
 exclude_dirs = [".godot"]
 entry_points = []
