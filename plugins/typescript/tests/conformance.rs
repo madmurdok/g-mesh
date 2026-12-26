@@ -180,27 +180,32 @@ fn vtsls() -> PathBuf {
 }
 
 /// TypeScript 7's `tsc` as `scripts/test-deps.sh typescript` installs it into
-/// this crate's `node_modules/.bin`, proved by `tsc --version` printing a
-/// `Version 7.` line: a TypeScript 5 or 6 `tsc` has no language server.
-/// Spelled here rather than through the plugin's own candidate list, for the
-/// reason [`vtsls`] gives.
+/// this crate's `node_modules/.bin`, bare and (on Windows) as the `.cmd` npm
+/// writes, proved by `tsc --version` printing a `Version 7.` line: a
+/// TypeScript 5 or 6 `tsc` has no language server. Spelled here rather than
+/// through the plugin's own candidate list, for the reason [`vtsls`] gives.
 fn native_tsc() -> PathBuf {
-    let tsc = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/node_modules/.bin/tsc"));
-    let version = std::process::Command::new(tsc)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
-    match version {
-        Some(version) if version.starts_with("Version 7.") => tsc.to_path_buf(),
-        other => panic!(
-            "these tests drive TypeScript 7's native server and {} printed {other:?}. Install it with \
-             `scripts/test-deps.sh typescript` from the repository root (`npm ci` of the version \
-             plugins/typescript/package.json pins, as CI does).",
-            tsc.display()
-        ),
+    let local = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/node_modules/.bin"));
+    let extensions: &[&str] = if cfg!(windows) { &["", ".cmd"] } else { &[""] };
+    let mut tried = Vec::new();
+    for extension in extensions {
+        let tsc = local.join(format!("tsc{extension}"));
+        let version = std::process::Command::new(&tsc)
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+        if version.as_deref().is_some_and(|version| version.starts_with("Version 7.")) {
+            return tsc;
+        }
+        tried.push((tsc, version));
     }
+    panic!(
+        "these tests drive TypeScript 7's native server and none answered `--version` with \
+         `Version 7.` (tried {tried:?}). Install it with `scripts/test-deps.sh typescript` from the \
+         repository root (`npm ci` of the version plugins/typescript/package.json pins, as CI does)."
+    )
 }
 
 /// `(entries, entries tagged tier = "semantic")` in [`EXPECT`], parsed rather
