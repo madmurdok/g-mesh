@@ -87,9 +87,12 @@
 # Each one is the staged `plugins/<language>/` directory byte for byte, with
 # `<language>/` as its only top-level entry (`plugin.toml` + the plugin
 # binary), so unpacking it into a plugin root reproduces the bundled layout.
-# It is archived from the same stage as the main archive, never rebuilt, and
-# scripts/prepare-release-assets.sh checks that its files are identical to
-# `plugins/<language>/` inside the main archive of the same target.
+# A bundled plugin's asset is archived from the same stage as the main
+# archive, never rebuilt, and scripts/prepare-release-assets.sh checks that its
+# files are identical to `plugins/<language>/` inside the main archive of the
+# same target. An optional plugin is staged into `<stage>.optional/plugins/`
+# instead, ships only as its asset, and the main archive has no
+# `plugins/<language>/`.
 #
 # The JS/TS plugin is not optional dressing: core cannot index a TypeScript
 # project without one, so an archive missing it is not a release artifact.
@@ -164,6 +167,20 @@ plugins_of_kind() {
 		[ -z "${1:-}" ] || [ "$kind" = "$1" ] || continue
 		printf '%s\n' "${entry%%:*}"
 	done
+}
+
+# Succeeds when language $1 is in BUNDLED_PLUGINS.
+is_bundled() {
+	local lang
+	for lang in "${BUNDLED_PLUGINS[@]}"; do
+		[ "$lang" != "$1" ] || return 0
+	done
+	return 1
+}
+
+# The stage optional plugins are bundled into, beside the main stage $1.
+optional_stage_for() {
+	printf '%s.optional\n' "$1"
 }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -346,20 +363,29 @@ build_one() {
 	if [ "${G_MESH_SKIP_PLUGIN_BUNDLE:-}" = "1" ]; then
 		echo "build-targets: WARNING: G_MESH_SKIP_PLUGIN_BUNDLE=1 - packaging $target with no plugins. The resulting archive CANNOT index anything and must not be published." >&2
 	else
-		local lang bundle_script
+		# Optional plugins are staged into a sibling stage that only
+		# make_plugin_asset reads, so the main archive never carries them.
+		local lang bundle_script lang_stage optional_stage
+		optional_stage="$(optional_stage_for "$stage_dir")"
+		rm -rf "$optional_stage"
 		for lang in "${PUBLISHED_PLUGINS[@]}"; do
+			lang_stage="$stage_dir"
+			is_bundled "$lang" || lang_stage="$optional_stage"
 			log "bundling the $lang plugin for $target"
 			bundle_script="$(bundle_script_for "$lang")"
 			# bundle-cargo-plugin.sh serves several languages and takes the language first.
 			local lang_arg=()
 			[ "$bundle_script" != bundle-cargo-plugin.sh ] || lang_arg=("$lang")
-			CARGO_PROFILE="$CARGO_PROFILE" bash "$REPO_ROOT/scripts/$bundle_script" ${lang_arg[@]+"${lang_arg[@]}"} "$target" "$stage_dir/plugins"
+			CARGO_PROFILE="$CARGO_PROFILE" bash "$REPO_ROOT/scripts/$bundle_script" ${lang_arg[@]+"${lang_arg[@]}"} "$target" "$lang_stage/plugins"
 		done
-		# From the stage just bundled and before the main archive, so both
-		# carry the same bytes.
+		# From the stage just bundled and before the main archive, so a
+		# bundled plugin's asset and its copy in the main archive carry the
+		# same bytes.
 		for lang in "${PUBLISHED_PLUGINS[@]}"; do
+			lang_stage="$stage_dir"
+			is_bundled "$lang" || lang_stage="$optional_stage"
 			log "plugin asset: $(plugin_asset_name_for "$target" "$version" "$lang")"
-			make_plugin_asset "$stage_dir" "$(plugin_asset_name_for "$target" "$version" "$lang")" "$lang"
+			make_plugin_asset "$lang_stage" "$(plugin_asset_name_for "$target" "$version" "$lang")" "$lang"
 		done
 	fi
 

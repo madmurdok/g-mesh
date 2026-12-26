@@ -4,7 +4,10 @@ Used by `scripts/release-smoke.sh` (called from the `build` job in
 `.github/workflows/release.yml`) to run the freshly staged artifact for real:
 `g-mesh reindex` against this directory, on the artifact's own runner.
 
-One file per bundled plugin (go, python, rust, typescript), each shaped like
+One file per published plugin, in a subdirectory named after its language
+(go, python, rust, typescript, gdscript). The bundled leg copies only the
+`build-targets.sh --bundled` languages' subdirectories; the optional gdscript
+file is indexed only by the plugin-asset leg. Each file is shaped like
 `plugins/typescript/conformance/project/src/math.ts` - two free functions in
 one file, the second calling the first - deliberately the simplest case that
 still produces a real node and a real same-file `CALLS` edge, needing no

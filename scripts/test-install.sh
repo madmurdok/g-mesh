@@ -283,7 +283,7 @@ fi
 
 # --- every bundled language: install.sh's check and refresh-mcp-install.sh ---
 #
-# Releases carrying every language `build-targets.sh --plugins` names, each
+# Releases carrying every language `build-targets.sh --bundled` names, each
 # under plugins/<lang>/ with a manifest whose command is the binary beside it.
 # Their `g-mesh` is a stand-in that discovers plugins the way the real one
 # does: ~/.g-mesh/plugins first, then plugins/ beside itself, an earlier root
@@ -297,9 +297,9 @@ REFRESH_SH="$SCRIPT_DIR/refresh-mcp-install.sh"
 wk="$(cd "$work" && pwd)"
 LINUX=x86_64-unknown-linux-gnu
 LANGS=()
-while IFS= read -r lang; do LANGS+=("$lang"); done < <(bash "$SCRIPT_DIR/build-targets.sh" --plugins)
+while IFS= read -r lang; do LANGS+=("$lang"); done < <(bash "$SCRIPT_DIR/build-targets.sh" --bundled)
 [[ ${#LANGS[@]} -ge 2 ]] || {
-	echo "FAIL: build-targets.sh --plugins named fewer than two languages: ${LANGS[*]}" >&2
+	echo "FAIL: build-targets.sh --bundled named fewer than two languages: ${LANGS[*]}" >&2
 	exit 1
 }
 
@@ -570,14 +570,14 @@ status=0
 run_refresh "$home" "$home.out" DIST_DIR="$wk/rel-nodir/v$VERSION" -- --install-dir "$wk/mcp-nodir/bin" || status=$?
 expect_refresh "refresh verifies an older binary by layout" 0 "$status" "$home.out" 'the discovery-directory check was skipped'
 
-# The language set is build-targets.sh --plugins: when that fails, so does the
+# The language set is build-targets.sh --bundled: when that fails, so does the
 # refresh, rather than verifying an empty or partial set.
 mkdir -p "$wk/fakerepo/scripts"
 cp "$REFRESH_SH" "$INSTALL_SH" "$wk/fakerepo/scripts/"
 cat >"$wk/fakerepo/scripts/build-targets.sh" <<EOF
 #!/bin/bash
 case "\$1" in
---plugins) exit 1 ;;
+--bundled) exit 1 ;;
 --version) echo $VERSION ;;
 --asset-names) echo g-mesh-v$VERSION-\$2.tar.gz ;;
 esac

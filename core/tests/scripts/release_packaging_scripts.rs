@@ -792,21 +792,27 @@ fn write_fake_plugin(dir: &Path, lang: &str, target: &str) {
 
 /// A `dist/` holding a complete fake release for `FAKE_VERSION`: for every
 /// `--list` target, the main archive (stand-in binaries, the real layout) and
-/// one asset per `--plugins` language packed from the same stage, each with
-/// its `.sha256`. Needs `zip` for the Windows archive.
+/// one asset per `--plugins` language, each with its `.sha256`. A `--bundled`
+/// language's asset is packed from the main archive's stage, an optional
+/// one's from a stage the main archive does not carry. Needs `zip` for the
+/// Windows archive.
 fn fake_release_dist() -> tempfile::TempDir {
     let dist = tempfile::tempdir().expect("failed to create a scratch dist");
     let work = tempfile::tempdir().expect("failed to create a scratch stage root");
     let plugins = build_targets_query(&["--plugins"]);
+    let bundled = build_targets_query(&["--bundled"]);
     for target in build_targets_query(&["--list"]) {
         let stem = main_stem(&target);
         let stage = work.path().join(&stem);
+        let optional_stage = work.path().join("optional").join(&stem);
         let core = if target.contains("-windows-") { "g-mesh.exe" } else { "g-mesh" };
         write_executable(&stage.join(core), "core\n");
         for lang in &plugins {
-            write_fake_plugin(&stage.join("plugins"), lang, &target);
+            let plugins_dir =
+                if bundled.contains(lang) { stage.join("plugins") } else { optional_stage.join("plugins") };
+            write_fake_plugin(&plugins_dir, lang, &target);
             let asset = plugin_asset_name(lang, &target);
-            tar_gz(&dist.path().join(&asset), &stage.join("plugins"), lang);
+            tar_gz(&dist.path().join(&asset), &plugins_dir, lang);
             write_sha256(dist.path(), &asset);
         }
         let archive = main_archive_name(&target);
@@ -891,17 +897,23 @@ fn a_windows_plugin_asset_is_a_tar_gz_beside_a_zip_main_archive() {
 }
 
 /// Behaviour 11: every language core catalogues (and prints an install
-/// command for) is bundled and published as an asset, and nothing else is.
+/// command for) is published as an asset, and nothing else is; the main
+/// archive bundles every one of them but the optional `gdscript`, in
+/// `--plugins` order.
 ///
-/// Control: drop `python` from `PLUGINS` - this fails.
+/// Control: drop `python` from `PLUGINS` - this fails; mark python
+/// `optional` - this fails on `--bundled`.
 #[test]
 fn bundled_plugins_are_the_catalogue_languages() {
-    let bundled = build_targets_query(&["--plugins"]);
-    let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
-    assert_eq!(bundled_set.len(), bundled.len(), "duplicate language in --plugins: {bundled:?}");
+    let published = build_targets_query(&["--plugins"]);
+    let published_set: BTreeSet<String> = published.iter().cloned().collect();
+    assert_eq!(published_set.len(), published.len(), "duplicate language in --plugins: {published:?}");
     let catalogue: BTreeSet<String> =
         g_mesh::languages::CATALOGUE.iter().map(|entry| entry.language.to_owned()).collect();
-    assert_eq!(bundled_set, catalogue);
+    assert_eq!(published_set, catalogue);
+    let bundled = build_targets_query(&["--bundled"]);
+    let expected: Vec<String> = published.iter().filter(|lang| *lang != "gdscript").cloned().collect();
+    assert_eq!(bundled, expected, "--bundled is every --plugins language but gdscript");
 }
 
 /// `--plugins cargo` and `--plugins go` split `--plugins` into its two build
@@ -949,9 +961,11 @@ fn plugins_of_an_unknown_kind_are_refused() {
     assert_eq!(stdout_of(&output), "", "{}", describe(&output));
 }
 
-/// Behaviour 12: `build_one` writes one asset per bundled language whose only
-/// top-level entry is `<lang>/`, holding exactly the staged
-/// `plugins/<lang>/` files byte for byte, with a `.sha256` naming it.
+/// Behaviour 12: `build_one` writes one asset per published language whose
+/// only top-level entry is `<lang>/`, holding exactly the staged
+/// `plugins/<lang>/` files byte for byte (the main stage for a bundled
+/// language, `<stage>.optional` for an optional one), with a `.sha256`
+/// naming it.
 ///
 /// Control: tar `-C "$stage_dir" "plugins/$lang"` in `make_plugin_asset` - the
 /// entries start with `plugins/` and this fails.
@@ -961,8 +975,11 @@ fn build_targets_packs_each_plugin_asset_as_its_staged_language_directory() {
     let output = run_build_targets(root.path(), true, ALL_PLUGINS_LISTED);
     assert!(output.status.success(), "{}", describe(&output));
     let dist = root.path().join("dist");
-    let stage = dist.join(main_stem(HOST)).join("plugins");
+    let bundled = build_targets_query(&["--bundled"]);
     for lang in build_targets_query(&["--plugins"]) {
+        let stem =
+            if bundled.contains(&lang) { main_stem(HOST) } else { format!("{}.optional", main_stem(HOST)) };
+        let stage = dist.join(stem).join("plugins");
         let asset = plugin_asset_name(&lang, HOST);
         let path = dist.join(&asset);
         let entries = tar_entries(&path);
@@ -1154,10 +1171,11 @@ fn prepare_release_assets_refuses_a_plugin_asset_not_identical_to_the_main_archi
     );
 }
 
-/// A stage whose `g-mesh` stand-in passes the bundled leg's checks. While
-/// `$G_MESH_PLUGIN_ROOTS_OVERRIDE` is set, its reindex prints the real
-/// binary's "<lang> has no plugin installed" line for each bundled language
-/// with no `<lang>/plugin.toml` under it, and still exits 0.
+/// A stage holding every `--bundled` plugin, whose `g-mesh` stand-in passes
+/// the bundled leg's checks. While `$G_MESH_PLUGIN_ROOTS_OVERRIDE` is set, its
+/// reindex prints the real binary's "<lang> has no plugin installed" line for
+/// each published language with a fixture directory in the project and no
+/// `<lang>/plugin.toml` under the override, and still exits 0.
 fn asset_smoke_stage() -> tempfile::TempDir {
     let stage = tempfile::tempdir().expect("failed to create a scratch stage");
     let langs = build_targets_query(&["--plugins"]).join(" ");
@@ -1167,6 +1185,7 @@ fn asset_smoke_stage() -> tempfile::TempDir {
             r#"#!/bin/sh
 if [ -n "${{G_MESH_PLUGIN_ROOTS_OVERRIDE:-}}" ]; then
 	for lang in {langs}; do
+		[ -d "$lang" ] || continue
 		[ -f "$G_MESH_PLUGIN_ROOTS_OVERRIDE/$lang/plugin.toml" ] ||
 			echo "g-mesh: $lang has no plugin installed - 1 file(s) not indexed; install it with \`g-mesh plugins install $lang\`" >&2
 	done
@@ -1175,7 +1194,9 @@ echo 'index: 5 nodes, 3 edges'
 "#
         ),
     );
-    write_executable(&stage.path().join("plugins/typescript/g-mesh-plugin-typescript"), "#!/bin/sh\n");
+    for lang in build_targets_query(&["--bundled"]) {
+        write_fake_plugin(&stage.path().join("plugins"), &lang, HOST);
+    }
     stage
 }
 
