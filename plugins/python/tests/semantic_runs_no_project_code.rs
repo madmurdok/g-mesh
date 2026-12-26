@@ -349,6 +349,58 @@ fn the_projects_own_pyright_is_never_probed_or_run_in_its_env() {
     println!("{}", ran_marker(test));
 }
 
+/// A `pyright-langserver` and a `pyright` in a directory under the indexed
+/// root that is itself on `PATH` (direnv, an IDE terminal, `npm run`) are
+/// neither probed nor run: both log when executed, and nothing outside the
+/// root provides a pyright, so no server resolves.
+///
+/// Control P1: in `plugins/python/src/semantic.rs`, `resolve`, drop the
+/// `filter_map(|candidate| outside_root(..))` so the candidates reach
+/// `lsp::resolve` unfiltered.
+#[test]
+fn a_pyright_on_path_under_the_root_is_never_probed_or_run() {
+    let scratch = Scratch::new("pathroot");
+    let root = scratch.0.join("project");
+    let log = scratch.0.join("logs/path-under-root");
+
+    write(&root.join("main.py"), LIB_PY);
+    let tools = root.join("tools");
+    for name in ["pyright", "pyright-langserver"] {
+        shim(&tools.join(name), &log, "echo '1.1.0'");
+    }
+
+    in_its_env(
+        "a_pyright_on_path_under_the_root_is_never_probed_or_run_in_its_env",
+        &[tools, PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+        &root,
+        &scratch.0,
+    );
+}
+
+#[test]
+#[ignore = "run by its parent test in the fixture's environment"]
+fn a_pyright_on_path_under_the_root_is_never_probed_or_run_in_its_env() {
+    let test = "a_pyright_on_path_under_the_root_is_never_probed_or_run_in_its_env";
+    let Some(scratch) = scratch_from_env(test) else { return };
+    let root = scratch.join("project");
+    let log = scratch.join("logs/path-under-root");
+
+    // Sanity: the shim is the first pyright-langserver on PATH and logs.
+    run(Path::new("pyright-langserver"), &["--version"], &root);
+    assert_eq!(written(std::slice::from_ref(&log)).len(), 1, "sanity: the shim logs when run");
+    let _ = std::fs::remove_file(&log);
+
+    let engine = semantic::engine(&root);
+
+    assert_eq!(
+        written(std::slice::from_ref(&log)),
+        Vec::<String>::new(),
+        "the plugin probed or ran a pyright from a PATH entry under the root"
+    );
+    assert!(engine.is_err(), "with no pyright outside the root, nothing may resolve");
+    println!("{}", ran_marker(test));
+}
+
 /// The test above stubs `npx` with `exit 1`, so it cannot see what a real
 /// `npx` does in the project. Here `npx` is the real one
 /// (behind a logging shim), with `node` beside it and no pyright on `PATH`,

@@ -732,6 +732,84 @@ mod tests {
         assert!(message[at..].contains("refused"), "{message}");
         assert!(message.ends_with("). Install a widget."), "{message}");
     }
+
+    /// A file named `name` (with the host's executable suffix) in `dir`.
+    fn touch(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&file, "").unwrap();
+        file
+    }
+
+    /// A bare command probed through a bare twin of another name, the shape
+    /// pyright's candidates have.
+    fn bare_with_twin(command: &str, twin: &str) -> Candidate {
+        Candidate {
+            command: PathBuf::from(command),
+            prefix_args: Vec::new(),
+            probe: (PathBuf::from(twin), Vec::new()),
+            origin: "PATH",
+        }
+    }
+
+    fn search(dirs: &[&Path]) -> std::ffi::OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    /// A bare probe of another name is the file of that name in the same
+    /// directory as the command, as an absolute path.
+    #[test]
+    fn outside_root_probes_the_twin_beside_the_command() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("project");
+        let global = scratch.path().join("global");
+        let command = touch(&global, "some-langserver");
+        let twin = touch(&global, "some");
+
+        let found = outside_root(bare_with_twin("some-langserver", "some"), &root, Some(&search(&[&global])))
+            .expect("the global one");
+
+        assert_eq!(found.command, command);
+        assert_eq!(found.probe, (twin, Vec::new()));
+    }
+
+    /// A twin that is not beside the command is not searched for on a later
+    /// `PATH` entry: there is no candidate.
+    ///
+    /// Control: resolve the twin with a `PATH` search of its own.
+    #[test]
+    fn outside_root_has_no_candidate_when_the_twin_is_not_beside_the_command() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("project");
+        let first = scratch.path().join("first");
+        let second = scratch.path().join("second");
+        touch(&first, "some-langserver");
+        touch(&second, "some");
+
+        let found =
+            outside_root(bare_with_twin("some-langserver", "some"), &root, Some(&search(&[&first, &second])));
+
+        assert!(found.is_none(), "{found:?}");
+    }
+
+    /// A twin beside the command whose symlink target lies under the root is
+    /// not a candidate either.
+    ///
+    /// Control: skip the `under_root` test of the file in `in_dir` for the twin.
+    #[cfg(unix)]
+    #[test]
+    fn outside_root_skips_a_twin_that_links_into_the_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("project");
+        let global = scratch.path().join("global");
+        touch(&global, "some-langserver");
+        let inside = touch(&root.join("bin"), "some");
+        std::os::unix::fs::symlink(&inside, global.join("some")).unwrap();
+
+        let found = outside_root(bare_with_twin("some-langserver", "some"), &root, Some(&search(&[&global])));
+
+        assert!(found.is_none(), "{found:?}");
+    }
 }
 
 #[cfg(test)]
