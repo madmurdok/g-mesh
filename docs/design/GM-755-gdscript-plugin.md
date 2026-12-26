@@ -1,7 +1,7 @@
 # GM-755: a GDScript language plugin
 
-Status: design (S1), awaiting owner decisions Q1-Q5. No production or test
-change in this slice. Line numbers are 1-based at `51af1eeb`
+Status: design (S1), approved by the owner 2026-12-26 with decisions Q1-Q5
+(section 8); Q6 open. No production or test change in this slice. Line numbers are 1-based at `51af1eeb`
 (release-4.43.0, version bump only; code equal to main `a2a943b8`).
 Target project: `lovecraft-td` (Godot 4.7, read only).
 
@@ -207,7 +207,7 @@ these forms, each an `IMPORTS` edge from the file to the target file
 | `extends "res://a/base.gd"` / `extends "base.gd"` (relative to the script) | IMPORTS + SUPERTYPE_OF | the string |
 | `extends Enemy` (project `class_name`) | IMPORTS + SUPERTYPE_OF | `Enemy` |
 | `preload("res://x.gd")`, `load("res://x.gd")` with a literal string | IMPORTS | the string |
-| a reference to another project `class_name` (type annotation, `Foo.new()`, `Foo.f()`, `is Foo`, `as Foo`) | IMPORTS (see Q2) | `Foo` |
+| a reference to another project `class_name` (type annotation, `Foo.new()`, `Foo.f()`, `is Foo`, `as Foo`) | IMPORTS (Q2) | `Foo` |
 | an autoload name used as a receiver | IMPORTS | the name |
 
 - `res://p` resolves to `<godot root>/p`; a relative path to the script's
@@ -266,7 +266,7 @@ type, a function passed as a value (`hit.connect(_on_hit)`).
 
 So `find_references(hit)` lists every connect and emit site;
 `find_references(_on_hit)` lists where it is connected. Whether a connect
-should also count as a call of the handler is Q1.
+should also count as a call of the handler was Q1: it does not.
 
 ### 3.5 Inheritance
 
@@ -277,7 +277,7 @@ a supertype, which core derives from those edges.
 
 ### 3.6 Scenes (`.tscn`)
 
-Out of scope for this release (Q4). Consequence: a method called only
+Out of scope for this release (Q4: next release). Consequence: a method called only
 through a scene's `[connection ... method="_on_pressed"]` shows no caller.
 
 ## 4. `res://` resolution
@@ -286,8 +286,8 @@ through a scene's `[connection ... method="_on_pressed"]` shows no caller.
 referring script (3.1). The plugin never reads `.godot/` or the editor's
 `global_script_class_cache.cfg`: those are written by the editor and may be
 stale or absent. `.godot` is in `exclude_dirs`. A directory holding a
-`.gdignore` file is skipped by Godot; the plugin skips it too (Q3 covers
-`addons/`).
+`.gdignore` file is skipped by Godot; the plugin skips it too. `addons/` is
+indexed (Q3).
 
 ## 5. Plugin interface
 
@@ -353,7 +353,7 @@ resolution_delta = true
 
 [plugin.workspace]
 watch_files = ["project.godot"]
-exclude_dirs = [".godot"]            # plus "addons" if Q3 says so
+exclude_dirs = [".godot"]            # addons/ is indexed (Q3)
 entry_points = []
 
 [plugin.non_symbol_queries]
@@ -368,16 +368,16 @@ per-language"). `find_references` on it: `languages.rs`,
 `core/src/cli/embed_eval.rs` (the calibrated-floor gate; a new language
 takes the default floor and stays out of it) and
 `core/tests/scripts/release_packaging_scripts.rs:897-905`, which requires
-the catalogue to equal `build-targets.sh --plugins`. So adding the catalogue
-entry and bundling the plugin are one change.
+the catalogue to equal `build-targets.sh --plugins`. The plugin is opt-in
+(Q5), so that rule changes: section 5.1.
 
 Packaging, CI and test sections (all generic over a plugin list except the
 lines named):
 
 - Workspace member `plugins/gdscript` (`Cargo.toml:38`).
-- `scripts/build-targets.sh`: `gdscript:cargo` in `PLUGINS` (134-139),
-  `bundle_script_for` (225-232), the staged-binary discovery check
-  (392-403).
+- `scripts/build-targets.sh`: `gdscript:cargo:optional` in `PLUGINS`
+  (134-139), `bundle_script_for` (225-232); not in the staged-binary
+  discovery check (392-403), which lists bundled plugins only. Section 5.1.
 - `scripts/bundle-cargo-plugin.sh` 79-82: `gdscript) DISPLAY_NAME="GDScript"`.
 - `scripts/cut-release.sh`: nothing; crate-backed plugins come from
   `build-targets.sh --plugins cargo`, and the version bump touches
@@ -392,14 +392,100 @@ lines named):
   plugin will spawn this one too; regenerate rows with
   `scripts/test-plugin-spawns.sh observe --write`.
 - Release smoke: `scripts/release-smoke-fixture/gdscript/hello.gd`
-  (`add`/`double`) and `"hello.gd": "gdscript"` in `scripts/mcp-smoke.py`
-  `EXPECTED_FILES` (43-48); the PASS text at `.github/workflows/release.yml:657`.
+  (`add`/`double`), exercised by the plugin-asset leg only (section 5.1);
+  `scripts/mcp-smoke.py` and the PASS text at
+  `.github/workflows/release.yml:657` stay bundled-only.
 - Conformance: `plugins/gdscript/conformance/{project,expect.toml}`; CI's
   `plugins check` loop (`ci.yml` 975-992) picks it up by directory.
 - Tests pinning the catalogue order: `core-index/src/languages/tests.rs`
   59 and 132.
 - No language server: nothing in `core/src/language_servers.rs` (ADR 0046)
   or `scripts/install.sh`'s server prompt.
+
+### 5.1 Opt-in delivery
+
+The plugin is published with every release but is not in the main archive.
+A person adds it with `g-mesh plugins install gdscript`.
+
+**The install command exists and needs no change.** `g-mesh plugins
+install <language>` (`core/src/cli/plugin_install.rs` 92-113, called only
+by `cli::dispatch`, `core/src/cli/mod.rs:391`, by `find_callers`) downloads
+`g-mesh-plugin-<language>-v<version>-<target>.tar.gz` and its `.sha256`
+from this binary's own GitHub release (`install_release`, 217-262; layout
+in `docs/architecture/plugin-distribution.md`, "Per-plugin release assets",
+from GM-353), checks the digest (ADR 0027), unpacks into
+`<exe dir>/plugins/gdscript/`, and prints the daemon-restart hint. Its
+server step (`language_server`, 127-165) returns at once for a language
+with no `language_servers::Language`, which is gdscript's case. `install
+--from <path>` covers an offline machine.
+
+**What a person sees on a Godot project without the plugin: already
+built.** The catalogue entry is what makes it work. The bulk walk counts
+files of catalogued languages with no discovered plugin
+(`core/src/daemon/bulk_index.rs` 162-165, `languages::count_absent_files`;
+the only caller by `find_callers`, unlinked) and records a `PluginAbsent`
+outcome. Then:
+
+- the session instructions list gdscript as absent, with the file count
+  (`core-mcp/src/instructions.rs` 169-178, ADR 0022);
+- `get_file_outline`, `find_definition` by position and `get_dependencies`
+  on a `.gd` path refuse with a message carrying `g-mesh plugins install
+  gdscript` (`core-mcp/src/not_indexed.rs`, `NotIndexed::absent`, the only
+  caller of `CatalogueEntry::install_command` by `find_callers`);
+- `g-mesh reindex` prints "gdscript has no plugin installed - its files are
+  not indexed; install it with `g-mesh plugins install gdscript`".
+
+**Who requires every catalogued language to be bundled.** One test and one
+list:
+
+- `core/tests/scripts/release_packaging_scripts.rs:898`
+  `bundled_plugins_are_the_catalogue_languages`: catalogue ==
+  `build-targets.sh --plugins` (found by `find_references` on
+  `languages::CATALOGUE`, unlinked use).
+- `scripts/build-targets.sh` `PLUGINS` (134-139): one list that both the
+  main-archive staging loop (333-346, `BUNDLED_PLUGINS`) and
+  `--asset-names` (429-450) iterate.
+
+`--plugins` is read in 10 places besides that test (grep; shell and YAML, which g-mesh does
+not index). They fall into two meanings:
+
+| Meaning | Readers | After the change |
+|---|---|---|
+| every published plugin (catalogue, assets, crates, test sections) | `cut-release.sh:315` (`--plugins cargo`, version agreement), `test-plugin-spawns.sh:60-61`, `test-select.sh:275`, `test-sections.sh:113` (`core-spawns-<p>`), `prepare-release-assets.sh:154` (asset count), `release-smoke.sh:232` (asset leg, paired with `--asset-names` by position), the packaging test | unchanged: `--plugins` stays "published" |
+| in the main archive | `release.yml:600` and `:797` (installed binary discovers each), `refresh-mcp-install.sh:234`, `test-install.sh:300`, the staging loop | switch to a new `--bundled` |
+
+The rule:
+
+- `PLUGINS` entries become `<language>:<kind>:<delivery>`, delivery
+  `bundled` or `optional`. `--plugins [kind]` keeps printing every entry;
+  `--bundled` prints the `bundled` ones. `BUNDLED_PLUGINS` is derived from
+  the delivery field.
+- `build_one`: bundled plugins are staged into `<stage>/plugins` as today;
+  optional ones into a sibling stage that only `make_plugin_asset` reads, so
+  the main archive never carries them. `--asset-names` keeps iterating
+  every entry, so the asset is named, built, checksummed, listed in
+  `SHA256SUMS` and uploaded by the existing release steps.
+- The packaging test becomes two: catalogue == `--plugins`, and `--bundled`
+  is a subset of `--plugins` naming every language but gdscript (its
+  control: mark python optional, the second fails).
+- `release-smoke.sh`: the bundled leg copies only the fixture
+  subdirectories of `--bundled` languages (otherwise `hello.gd` makes
+  reindex print "has no plugin installed", which the script turns into a
+  failure, 180-185); the asset leg copies all and adds `gd` to the
+  per-language extension loop (208). This leg is the release's proof that
+  the gdscript asset installs and indexes.
+- `mcp-smoke.py` (release.yml 652, the installed bundled binary): its
+  `EXPECTED_FILES` stays without gdscript. Whether an un-indexed `hello.gd`
+  in its fixture copy changes its outcome is checked in the packaging
+  slice; if it does, the copy skips optional languages as above.
+- `install.sh`/`install.ps1`: unchanged. They install the main archive
+  and replace the whole install directory (`install.sh` 815-835), so an
+  upgrade removes an opt-in plugin (Q6).
+- `cut-release.sh`: unchanged; gdscript is crate-backed through
+  `--plugins cargo`, so its `plugin_version` is checked against its crate.
+
+In a checkout (tests, `cargo run`) discovery reads the repo's `plugins/`,
+so gdscript is always present there; opt-in only affects installs.
 
 ## 6. Edit map
 
@@ -430,6 +516,19 @@ New crate `plugins/gdscript/` (model: `plugins/python`, minus `semantic*`,
 Existing files: the list in section 5, plus `core-index/src/languages.rs`
 `CATALOGUE` (one entry: `gdscript`, `[".gd"]`, `[".godot"]`).
 
+Opt-in packaging (section 5.1):
+
+| Path | Change |
+|---|---|
+| `scripts/build-targets.sh` | `PLUGINS` (134-139) gains the delivery field, `gdscript:cargo:optional`; `BUNDLED_PLUGINS` (140) from it; `plugins_of_kind` (143-) ignores the third field; new `--bundled` flag beside `--plugins` (425-428); `build_one` staging loop (333-346) stages optional plugins into a sibling stage that only `make_plugin_asset` reads; header comment (125-132) states the two lists |
+| `scripts/release-smoke.sh` | fixture copy (173) per leg: `--bundled` languages for the bundled leg, all for the asset leg; `gd` in the per-language loop (208) of the asset leg |
+| `.github/workflows/release.yml` | `--plugins` -> `--bundled` at 600 and 797 |
+| `scripts/refresh-mcp-install.sh` | `--plugins` -> `--bundled` at 234 |
+| `scripts/test-install.sh` | `--plugins` -> `--bundled` at 300 and in its fake `build-targets.sh` (580-582) |
+| `core/tests/scripts/release_packaging_scripts.rs` | 894-905: split into catalogue == `--plugins` and `--bundled` == every catalogued language but gdscript; a test that the main archive's stage lacks `plugins/gdscript` while `--asset-names` names its asset |
+| `docs/architecture/plugin-distribution.md` | "Per-plugin release assets" (426-449): bundled vs optional plugins |
+| `README.md` (repo) | Godot: `g-mesh plugins install gdscript` |
+
 Read for context: `plugins/sdk/src/lib.rs` 1-292 (trait), `graph.rs`
 (builder, placeholders, open sites), `plugins/python/src/extractor/mod.rs`
 188-277 (extract flow), `plugins/python/src/extractor/{decls,bodies,emit}.rs`,
@@ -441,7 +540,8 @@ sources), `plugins/python/conformance/expect.toml` (format),
 
 | Slice | Kind | Exit criterion |
 |---|---|---|
-| S2 scaffold | implement | crate builds, `g-mesh plugins check plugins/gdscript` passes on an empty-graph extractor; catalogue, build-targets, bundle script, sections, ci.yml step, spawn map, smoke fixture in; `test-sections.sh check-ci` green |
+| S2 scaffold | implement | crate builds, `g-mesh plugins check plugins/gdscript` passes on an empty-graph extractor; catalogue entry, `PLUGINS` entry with the delivery field and `--bundled` (no reader switched yet), bundle script, sections, ci.yml step, spawn map in; `test-sections.sh check-ci` green |
+| S2b opt-in packaging | implement | section 5.1 readers switched and the staging loop split; `scripts/release-smoke.sh` on the host target passes both legs, the bundled archive has no `plugins/gdscript`, the asset leg indexes `hello.gd`; packaging tests green |
 | S3 declarations | implement | outline of a conformance script lists class, funcs (static too), signals, vars (`@export`/`@onready`), consts, enum + members, inner class, with signatures and `##` docs |
 | S4 project model + imports | implement | class table, Godot roots, autoloads; IMPORTS/SUPERTYPE_OF for both `extends` forms and `preload`/`load`; `get_dependencies` on the fixture follows them; `source_changed`/`resolution_delta` re-select dependents |
 | S5 calls/references/signals | implement | 3.3-3.4: a typed cross-file call, a `class_name` static call, an inherited bare call, a `super` call and a `:=`-inferred call link; untyped sites counted |
@@ -449,6 +549,13 @@ sources), `plugins/python/conformance/expect.toml` (format),
 | S7 tests | tests | unit tests per form; `expect.toml` with the four criteria; 6-8 controls (below) |
 | S8 verify | verify | `scripts/test-local.sh --base release-4.43.0`, controls in a throwaway worktree |
 | S9 measure | measure | on `lovecraft-td`: index time, node/edge counts, error-node count, and for 10 sampled methods `find_callers` against a grep of call sites (recall/precision by receiver class) |
+
+The `PLUGINS` entry has to land in S2: once `plugins/gdscript/` exists,
+`test-select.sh` selects `core-spawns-gdscript`, which `test-sections.sh`
+accepts only for a language of `--plugins`. The rest of the packaging is its
+own slice S2b because its exit criterion is a release-smoke run, not a
+plugin check, and it touches release workflows no other slice reads. S2b
+can run in parallel with S3-S5 (disjoint files).
 
 Controls (revert the code, the named test must fail):
 
@@ -460,11 +567,13 @@ Controls (revert the code, the named test must fail):
 6. `source_changed` answers `None`: renaming a method's declaring `class_name` leaves a caller stale (unit test on the delta).
 7. `emit_signal("x")` literal not read: the signal `references` expectation fails.
 8. `record_untyped_receiver_calls` not called: the untyped-count unit test fails.
+9. (packaging, S2b) `build_one` stages optional plugins into the main stage: the "main archive lacks `plugins/gdscript`" packaging test fails.
 
 Out of scope for this release:
 
-- `.tscn`/`.tres` files (script attachments, signal connections in scenes),
-  pending Q4.
+- `.tscn`/`.tres` files (script attachments, signal connections in scenes):
+  next release, own task (Q4).
+- Keeping an opt-in plugin across an upgrade (Q6).
 - `uid://` references (none in `lovecraft-td` `.gd` files).
 - A semantic tier of any kind (Godot LSP excluded, section 1).
 - Duck-typed receivers (untyped `x.f()`): counted, not guessed.
@@ -472,7 +581,11 @@ Out of scope for this release:
 - Autoloads pointing at a `.tscn`.
 - `get_node("Path")` / `$Path` typing (needs the scene tree).
 
-## 8. Open questions for the owner
+## 8. Owner decisions (2026-12-26) and open questions
+
+Q1-Q5 were answered on 2026-12-26 and the design approved ("Одобряю
+(Recommended)"). Each decision is recorded under its question with the
+chosen label verbatim.
 
 **Q1. Should connecting a signal count as a call of the handler?**
 Godot code rarely calls a handler like `_on_enemy_died` directly; it
@@ -487,6 +600,8 @@ when the signal fires. Today's design records only "referenced here".
   line of code makes, and a handler connected in a scene file still
   shows nothing.
 
+Decision: "Только как ссылку (Recommended)" = (a), references only.
+
 **Q2. Does using another script's `class_name` count as a dependency?**
 GDScript has no import lines; a script uses `Enemy` anywhere and Godot
 finds it by name. `get_dependencies` can show only `extends`/`preload`/
@@ -499,6 +614,8 @@ finds it by name. `get_dependencies` can show only `extends`/`preload`/
   `get_dependencies` misses most real dependencies in a project like
   `lovecraft-td`, where 576 of 652 scripts are reached by `class_name`.
 
+Decision: "Все упомянутые классы (Recommended)" = (a).
+
 **Q3. Index the `addons/` folder?** `lovecraft-td/addons/gdUnit4` is a
 third-party test framework copied into the repo: 236 of 652 scripts.
 - (a) **Index it (recommended).** The 234 test scripts extend
@@ -507,6 +624,8 @@ third-party test framework copied into the repo: 236 of 652 scripts.
   framework code.
 - (b) Skip `addons/` like `node_modules`. Smaller, game-only answers;
   test scripts' base class and assert calls then go unresolved.
+
+Decision: "Индексировать (Recommended)" = (a), `addons/` is indexed.
 
 **Q4. Scene files (`.tscn`): this release or the next?** Scenes attach
 scripts to nodes and wire signals to methods
@@ -518,6 +637,8 @@ scripts to nodes and wire signals to methods
   second file format (claiming `.tscn` in the manifest) and about two more
   slices.
 
+Decision: "Следующий релиз (Recommended)" = (a).
+
 **Q5. Ship it bundled in every g-mesh install, or as an opt-in plugin?**
 - (a) **Bundled (recommended).** It works out of the box for any Godot
   project; the release packaging already requires every catalogued
@@ -526,3 +647,22 @@ scripts to nodes and wire signals to methods
 - (b) Opt-in (`g-mesh plugins install gdscript`). Smaller default install,
   but it needs a packaging rule for a catalogued-but-not-bundled plugin,
   which does not exist today.
+
+Decision: "Ставить по желанию" = (b), opt-in. Section 5.1 designs the rule.
+
+**Q6 (open). Should an upgrade keep an opt-in plugin?** The installer
+(`install.sh`, `install.ps1`) replaces the whole g-mesh folder with the new
+release, so a person who ran `g-mesh plugins install gdscript` loses it at
+the next upgrade. Godot files then stop being indexed until they run the
+command again; g-mesh says so (the "not installed, install it with ..."
+message of section 5.1), but nothing reinstalls it.
+- (a) **Accept it for this release, reinstall by hand (recommended).** No
+  installer change; the message tells the person what to type. Risk: after
+  every upgrade, Godot answers are missing until someone notices the
+  message.
+- (b) The installer carries opt-in plugins over: before replacing the
+  folder it notes which optional plugins were installed and fetches the
+  same plugins for the new version. Upgrades keep Godot support, but it
+  changes both installers (shell and PowerShell) and their tests, about one
+  more slice, and an upgrade then also needs network access for each such
+  plugin.
