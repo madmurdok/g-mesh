@@ -552,18 +552,22 @@ impl LspClient {
         }
     }
 
-    /// Sends a request and returns the id its answer will carry.
+    /// Sends a request and returns the id its answer will carry. A
+    /// `Value::Null` `params` is left out of the message, as JSON-RPC allows
+    /// and as a server that rejects `"params": null` (the native TypeScript
+    /// server, on `shutdown`) needs.
     pub(crate) fn request(&mut self, method: &str, params: Value) -> Result<i64> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+        self.send(&message(Some(id), method, params))
             .with_context(|| format!("failed to send {method} to the language server"))?;
         Ok(id)
     }
 
-    /// Sends a notification - no answer, no id.
+    /// Sends a notification - no answer, no id. A `Value::Null` `params` is
+    /// left out, as for [`LspClient::request`].
     pub(crate) fn notify(&mut self, method: &str, params: Value) -> Result<()> {
-        self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+        self.send(&message(None, method, params))
             .with_context(|| format!("failed to send {method} to the language server"))
     }
 
@@ -783,6 +787,19 @@ impl Drop for LspClient {
     fn drop(&mut self) {
         self.shutdown(Duration::from_millis(500));
     }
+}
+
+/// A JSON-RPC request (with `id`) or notification (without), with no
+/// `params` member when `params` is `Value::Null`.
+pub(crate) fn message(id: Option<i64>, method: &str, params: Value) -> Value {
+    let mut message = json!({ "jsonrpc": "2.0", "method": method });
+    if let Some(id) = id {
+        message["id"] = json!(id);
+    }
+    if !params.is_null() {
+        message["params"] = params;
+    }
+    message
 }
 
 /// What to answer a server-initiated request with.

@@ -1,0 +1,11 @@
+# A generic overload set imported from another file, called under both of its
+# signatures. The semantic tier must bind each call to its own signature
+# (the tally counts two edges), with the native TypeScript server as with
+# vtsls. Run by `tests/conformance.rs`.
+
+[[callers]]
+symbol = "wrap"
+file = "src/overload.ts"
+expect = ["src/main.ts:useWrap"]
+files = ["src/main.ts:2"]
+tier = "semantic"

@@ -121,6 +121,8 @@ pub struct CallSite {
     pub to_id: String,
     pub name: String,
     pub position: Position,
+    /// The call's [`OpenSite::trailing_comma`].
+    pub trailing_comma: Option<Position>,
 }
 
 /// A name used in the walk, resolved once every declaration of the file is

@@ -196,6 +196,16 @@ pub struct OpenSite {
     /// lands somewhere else, and leaves it alone when the answer confirms it
     /// (see `g_mesh_plugin_sdk_lsp::LspBridge`'s retraction rules).
     pub replaces: Option<String>,
+    /// Where the `,` that ends a call's argument list is written (`f(a, b,)`),
+    /// in the same coordinates as [`position`](OpenSite::position). `None`
+    /// when the list has none, and on every site that is not a call.
+    ///
+    /// A position that holds no `,` in the file's text (a language marks an
+    /// argument list it could not read this way) means the call must not be
+    /// bound through `signatureHelp`: the bridge then cannot hide the comma
+    /// from the server, and a server that counts it as one more argument
+    /// reports the wrong overload.
+    pub trailing_comma: Option<Position>,
 }
 
 /// The `nativeKind` of a node that stands in for something outside its own
@@ -995,6 +1005,7 @@ mod tests {
             edge_kind: EdgeKind::Calls,
             from_container: None,
             replaces: replaces.map(str::to_string),
+            trailing_comma: None,
         }
     }
 

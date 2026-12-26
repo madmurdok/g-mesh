@@ -2,6 +2,7 @@
   "name": "@g-mesh/plugin-typescript-test-deps",
   "private": true,
   "devDependencies": {
-    "@vtsls/language-server": "0.3.0"
+    "@vtsls/language-server": "0.3.0",
+    "typescript": "7.1.2"
   }
 }

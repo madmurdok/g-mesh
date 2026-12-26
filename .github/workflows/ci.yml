@@ -665,12 +665,15 @@ jobs:
           fi
           echo "$bin_dir" >> "$GITHUB_PATH"
 
-      # vtsls is a *test* dependency of `plugins/typescript`, installed the
-      # way pyright is above (GM-325): `npm ci` against the committed
-      # package.json and lock through `scripts/test-deps.sh`, with the `.bin`
-      # directory put on `PATH` (native spelling on Windows, so the `.cmd`
-      # shim is found by `Command::new`).
-      - name: Install vtsls
+      # vtsls and the native `tsc` (TypeScript 7, whose platform package is
+      # the host's own binary) are *test* dependencies of `plugins/typescript`,
+      # installed the way pyright is above (GM-325): `npm ci` against the
+      # committed package.json and lock through `scripts/test-deps.sh`, with
+      # the `.bin` directory put on `PATH` (native spelling on Windows, so the
+      # `.cmd` shims are found by `Command::new`). The ADR 0032/0033 guard
+      # tests build their own `PATH` from that directory: one arm with only
+      # its `vtsls`, one with only its `tsc`.
+      - name: Install vtsls and the native tsc
         working-directory: plugins/typescript
         shell: bash
         run: |

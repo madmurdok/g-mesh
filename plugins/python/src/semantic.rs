@@ -1107,8 +1107,17 @@ def run(loader: SafeLoader) -> None:
                 stdin.flush().unwrap();
             }
 
+            /// A JSON-RPC message; a null `params` is omitted, as the LSP
+            /// spec requires of `shutdown` and `exit`.
+            fn message(mut message: Value, params: Value) -> Value {
+                if !params.is_null() {
+                    message["params"] = params;
+                }
+                message
+            }
+
             pub fn notify(&mut self, method: &str, params: Value) {
-                self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+                self.send(&Self::message(json!({ "jsonrpc": "2.0", "method": method }), params));
             }
 
             /// The `result` of `method`, answering the server's own requests
@@ -1116,7 +1125,7 @@ def run(loader: SafeLoader) -> None:
             pub fn request(&mut self, method: &str, params: Value) -> Value {
                 self.next_id += 1;
                 let id = self.next_id;
-                self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+                self.send(&Self::message(json!({ "jsonrpc": "2.0", "id": id, "method": method }), params));
                 let deadline = Instant::now() + ANSWER_BUDGET;
                 loop {
                     let left = deadline.saturating_duration_since(Instant::now());

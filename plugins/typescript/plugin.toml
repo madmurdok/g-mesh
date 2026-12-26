@@ -10,10 +10,11 @@
 # the directory of the running g-mesh executable, as for plugins/python and
 # plugins/rust.
 #
-# Two tiers: tree-sitter structure, and semantics from vtsls on the SDK's LSP
-# bridge (`[plugin.semantic]` below, src/semantic.rs). Without a usable vtsls
-# the semantic pass is an empty, incomplete diff and the structural tier
-# answers alone.
+# Two tiers: tree-sitter structure, and semantics from a TypeScript language
+# server on the SDK's LSP bridge (`[plugin.semantic]` below, src/semantic.rs):
+# TypeScript 7's native `tsc --lsp` first, vtsls otherwise. Without a usable
+# server the semantic pass is an empty, incomplete diff and the structural
+# tier answers alone.
 
 [plugin]
 language = "typescript"
@@ -24,7 +25,7 @@ protocol_version = 2
 # the plugin changed since the previous release tag, and
 # scripts/cut-release.sh enforces that. See
 # docs/architecture/plugin-modularity.md, "plugin_version: two rules, not one".
-plugin_version = "4.41.0"
+plugin_version = "4.42.0"
 
 [plugin.spawn]
 command = "${G_MESH_BIN_DIR}/g-mesh-plugin-typescript"
@@ -34,7 +35,7 @@ extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
 
 [plugin.capabilities]
 # On whether or not a server is installed: the plugin answers every
-# semanticPass, with an empty incomplete diff when vtsls cannot be found.
+# semanticPass, with an empty incomplete diff when no server can be found.
 semantic_pass = true
 # Every complete whole-project pass re-sends each semantic edge it stands
 # behind, and each pending-symbol placeholder node one of them lands on
@@ -66,12 +67,20 @@ receiver_calls_structural = "unresolved"
 member_overrides = "by_name"
 
 [plugin.semantic]
-# A bare name: a `PATH` lookup only - never the indexed project's own
-# `node_modules/.bin` and never `npx`, so no project code runs (ADR 0032).
+# The default name `vtsls` stands for the whole search, in order: the managed
+# native server (`g-mesh servers install typescript`), `tsc` then `tsgo` on
+# `PATH`, the managed vtsls, `vtsls` on `PATH` - never the indexed project's
+# own `node_modules/.bin` and never `npx`, so no project code runs (ADR 0032).
 # Each candidate is proved by `<candidate> --version` under a budget before it
-# runs. Point this at a specific binary and it is used as written, probed and
-# not searched around. The project's own `typescript` is never used: see
-# docs/architecture/gm-325-typescript-lsp-semantics.md, section 2.
+# runs; `Version 7.…` or later is the native server, an older `Version` is
+# refused, and a bare version is vtsls. Point this at a specific binary and it
+# is used as written, probed and not searched around: a TypeScript 7 `tsc` or
+# a `tsgo` there is the way to choose the native server explicitly. The
+# project's own `typescript` is never used (docs/adr/0049-typescript-native-server-first.md).
+#
+# `args`, `engine` and `overload_disambiguation` below are vtsls's. For the
+# native server src/semantic.rs runs `--lsp --stdio`, labels edges `tsgo`, and
+# binds overloads with `signature-help`.
 command = "vtsls"
 args = ["--stdio"]
 engine = "vtsls"
@@ -106,6 +115,15 @@ implementation_kinds = []
 typescript.tsserver.useSyntaxServer = "never"
 typescript.disableAutomaticTypeAcquisition = true
 vtsls.autoUseWorkspaceTsdk = false
+
+# The native server asks for the sections `js/ts`, `typescript`, `javascript`
+# and `editor`, never `""`. In a project with no tsconfig it runs automatic
+# type acquisition - an `npm` run and a write to the user's cache - unless
+# section `typescript` switches it off (ADR 0033). src/semantic.rs sets this
+# again for the native server, so removing it here does not turn it on. vtsls
+# never asks for this section.
+[plugin.semantic.settings.typescript]
+disableAutomaticTypeAcquisition = true
 
 [plugin.grammars]
 # Which tree-sitter grammar parses which extension. Read by this plugin's tests

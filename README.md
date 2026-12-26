@@ -426,12 +426,20 @@ semantic tier needs `vtsls`.
 **No Node.js required for indexing.** The JS/TS plugin is a native binary
 (tree-sitter grammars linked in), so the whole structural graph is built on a
 machine with no Node installed. The archive does *not* carry a TypeScript
-language server: the semantic pass that upgrades unresolved edges drives
-`vtsls`, found on `PATH` only (`npm install -g @vtsls/language-server`, which
-needs Node.js): never the indexed project's own `node_modules/.bin`, never
-`npx`, and never the project's own TypeScript or tsconfig plugins, so indexing
-runs no project code. Without one the semantic pass is skipped and every
-structural edge is still indexed.
+language server. The semantic pass that upgrades unresolved edges drives
+TypeScript 7's native server (`tsc --lsp`) first and `vtsls` otherwise, the
+first that answers of: the managed native server, `tsc` (TypeScript 7 or
+later; an older `tsc` is passed over) or `tsgo` on `PATH`, the managed vtsls,
+`vtsls` on `PATH`. `g-mesh servers install typescript` downloads the managed
+ones (the native server is one ~12 MB package for this machine's OS and CPU); `npm install -g typescript@7` is the recommended `PATH` install (the
+native server needs no Node.js to run; vtsls,
+`npm install -g @vtsls/language-server`, does). Never the indexed project's
+own `node_modules/.bin`, never `npx`, and never the project's own TypeScript
+or tsconfig plugins, so indexing runs no project code; the native server's
+automatic type acquisition is switched off, so it runs no `npm` either.
+Without a server the semantic pass is skipped and every structural edge is
+still indexed. Why native first:
+[ADR 0049](docs/adr/0049-typescript-native-server-first.md).
 
 Building an archive needs Rust and Go, not Node, and each archive is built on
 the platform it targets, because core and the cargo plugins compile C (SQLite,
@@ -864,6 +872,17 @@ partial one. This is a permanent limit, not a gap scheduled to close: a
 static analysis pass cannot evaluate an expression that only has a value once
 the program is actually running. Full scope and reasoning in
 `docs/architecture/g-mesh-v1.md` ("Computed import specifiers").
+
+**TypeScript overloads on the native server.** At a call to an overloaded
+function imported from another file, TypeScript 7's native server does not
+say which overload the call binds; g-mesh asks it one extra question
+(`signatureHelp`) and binds the overload it names, generic ones included.
+Where that answer could be ambiguous - the overloads are not written one
+after another (an interface merged across statements), the signature count
+does not match, or no `(` follows the callee (a tagged template, JSX) - the
+call keeps its edge to the function without naming an overload, never a
+wrong one. On an erroneous call (no overload matches) both TypeScript
+servers report the checker's best candidate.
 
 ## State & cleanup
 

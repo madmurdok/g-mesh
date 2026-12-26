@@ -1692,6 +1692,7 @@ impl Bodies<'_, '_> {
             edge_kind,
             from_container: Some(module.key.clone()),
             replaces,
+            trailing_comma: None,
         });
     }
 
