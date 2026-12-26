@@ -320,6 +320,97 @@ fn g_mesh_status_lists_the_language_servers_in_text_and_json() {
 }
 
 // ---------------------------------------------------------------------------
+// TypeScript: which server `servers status` reports (GM-518)
+
+/// The typescript line of `servers status typescript`.
+fn typescript_line(machine: &Machine) -> String {
+    let out = machine.run(&["servers", "status", "typescript"]);
+    assert!(out.status.success(), "{}", out.all());
+    out.stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("typescript:"))
+        .unwrap_or_else(|| panic!("a typescript line: {}", out.all()))
+        .to_string()
+}
+
+/// **GM-518, the order.** On `PATH` a TypeScript 7 `tsc` is the server the
+/// plugin runs ahead of `tsgo` and vtsls, so it is the one reported; a
+/// TypeScript 5 `tsc` is passed over, as the plugin passes it over. With
+/// both `tsc` 7 and `tsgo`, the `tsc` is the one named.
+///
+/// Controls: in `typescript_presence`, move the `tsc` block after the `tsgo`
+/// one (the third case names `tsgo`); drop the `is_native_tsc_version` test
+/// (the second case names `tsc`).
+#[test]
+fn servers_status_reports_a_tsc_7_before_tsgo_and_vtsls_and_skips_an_older_tsc() {
+    let machine = Machine::new();
+    let vtsls = machine.script("vtsls", "echo 0.3.0");
+    let tsc = machine.script("tsc", "echo 'Version 7.1.2'");
+
+    let line = typescript_line(&machine);
+    assert!(line.contains(&format!("(PATH, {})", tsc.display())), "tsc 7 before vtsls: {line}");
+    assert!(line.contains("tsgo Version 7.1.2"), "{line}");
+
+    machine.script("tsc", "echo 'Version 5.9.3'");
+    let line = typescript_line(&machine);
+    assert!(line.contains(&format!("(PATH, {})", vtsls.display())), "tsc 5 is passed over: {line}");
+
+    machine.script("tsc", "echo 'Version 7.1.2'");
+    let tsgo = machine.script("tsgo", "echo 'Version 7.0.0-dev'");
+    let line = typescript_line(&machine);
+    assert!(line.contains(&format!("(PATH, {})", tsc.display())), "tsc ahead of tsgo: {line}");
+    fs::remove_file(&tsc).unwrap();
+    let line = typescript_line(&machine);
+    assert!(line.contains(&format!("(PATH, {})", tsgo.display())), "tsgo ahead of vtsls: {line}");
+}
+
+/// A managed native server is reported ahead of a `tsc` 7 and a `vtsls` on
+/// `PATH`, and the quick probe (`g-mesh status`, the MCP instructions) starts
+/// no process, so it does not count a `tsc` on `PATH` at all.
+///
+/// Controls: in `typescript_presence`, check `PATH` before the managed
+/// directory (the first assertion names the `tsc`); drop the
+/// `probe == Probe::Full` condition on the `tsc` block (the quick row is
+/// not `missing`).
+#[test]
+fn a_managed_native_server_comes_first_and_the_quick_probe_ignores_a_tsc() {
+    let machine = Machine::new();
+    machine.script("tsc", "echo 'Version 7.1.2'");
+    machine.script("vtsls", "echo 0.3.0");
+
+    let json = machine.run(&["status", "--json"]);
+    assert!(json.status.success(), "{}", json.all());
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("--json prints JSON");
+    let typescript = |value: &serde_json::Value| {
+        value["languageServers"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["language"] == "typescript")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(typescript(&value)["found"], "path", "only the plain `vtsls` is found without running it");
+    fs::remove_file(machine.bin.join("vtsls")).unwrap();
+    let json = machine.run(&["status", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(typescript(&value)["found"], "missing", "a `tsc` is not run by the quick probe: {value}");
+
+    let Some(platform) = g_mesh::language_servers::ts_native_platform() else { return };
+    let exe = if cfg!(windows) { "tsc.exe" } else { "tsc" };
+    let version = g_mesh::cli::servers::PINS.ts_native;
+    let binary = machine
+        .servers
+        .join("tsgo")
+        .join(version)
+        .join(format!("node_modules/@typescript/typescript-{platform}/lib/{exe}"));
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, "").unwrap();
+    let line = typescript_line(&machine);
+    assert!(line.contains(&format!("tsgo {version} (g-mesh managed, {})", binary.display())), "{line}");
+}
+
+// ---------------------------------------------------------------------------
 // rustup: the plugin's toolchain, not the working directory's
 
 const FAKE_RUSTUP: &str = r#"

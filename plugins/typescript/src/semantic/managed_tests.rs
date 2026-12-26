@@ -1,6 +1,7 @@
 //! The order typescript looks for its server in, with the managed servers
 //! directory (`g-mesh servers install typescript`) in the middle of it: a path the
-//! manifest names, else the managed copy, else `PATH`. Built on fake
+//! manifest names, else the managed native server, the native `PATH`
+//! spellings, the managed vtsls, and `vtsls` on `PATH`. Built on fake
 //! managed directories under a scratch directory; no real server is needed.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,8 +50,11 @@ fn origins(candidates: &[Candidate]) -> Vec<&'static str> {
     candidates.iter().map(|candidate| candidate.origin).collect()
 }
 
+/// The managed vtsls comes after the native `PATH` spellings and before
+/// `vtsls` on `PATH`.
+///
 /// *Control:* drop the `candidates.extend(lsp::npm_managed_candidates…)` in
-/// `candidates` -> the first candidate is `PATH` and this fails.
+/// `candidates` -> no candidate is managed and this fails.
 #[test]
 fn the_managed_copy_comes_first_then_path_for_the_default_name() {
     let root = Scratch::new();
@@ -58,11 +62,16 @@ fn the_managed_copy_comes_first_then_path_for_the_default_name() {
 
     let found = candidates(Path::new(SERVER_BIN), &[], Some(&root.0));
 
-    assert_eq!(found[0].origin, lsp::MANAGED_ORIGIN, "{found:#?}");
-    assert_eq!(found[0].command, node, "run by the managed Node, not whatever `node` PATH holds");
-    assert_eq!(found[0].prefix_args, vec![script.to_string_lossy().into_owned()]);
-    assert!(found.len() > 1, "PATH spellings follow: {found:#?}");
-    assert!(origins(&found[1..]).iter().all(|origin| *origin != lsp::MANAGED_ORIGIN), "{found:#?}");
+    let at = found
+        .iter()
+        .position(|candidate| candidate.origin == lsp::MANAGED_ORIGIN)
+        .unwrap_or_else(|| panic!("a managed candidate: {found:#?}"));
+    assert_eq!(found[at].command, node, "run by the managed Node, not whatever `node` PATH holds");
+    assert_eq!(found[at].prefix_args, vec![script.to_string_lossy().into_owned()]);
+    assert!(found[..at].iter().all(expects_native), "only the native group precedes it: {found:#?}");
+    assert!(found.len() > at + 1, "PATH spellings follow: {found:#?}");
+    assert!(origins(&found[at + 1..]).iter().all(|origin| *origin != lsp::MANAGED_ORIGIN), "{found:#?}");
+    assert!(found[at + 1..].iter().all(|candidate| !expects_native(candidate)), "{found:#?}");
 }
 
 /// A path the manifest names is the only candidate: someone chose that
@@ -98,8 +107,10 @@ fn with_nothing_managed_only_path_is_tried() {
     assert!(with_empty.iter().all(|candidate| candidate.origin != lsp::MANAGED_ORIGIN));
 }
 
-/// The managed copy resolves ahead of anything on `PATH`: run end to end
-/// through `lsp::resolve` with a fake managed Node that answers `--version`.
+/// The managed copy resolves ahead of `vtsls` on `PATH`: run end to end
+/// through `resolve_among` with a fake managed Node that answers
+/// `--version`. The native `tsc`/`tsgo` `PATH` spellings, which precede it,
+/// are left out, so a native server on this host's `PATH` cannot win.
 #[cfg(unix)]
 #[test]
 fn a_managed_server_resolves_through_the_managed_node_ahead_of_path() {
@@ -109,12 +120,15 @@ fn a_managed_server_resolves_through_the_managed_node_ahead_of_path() {
     std::fs::write(&node, "#!/bin/sh\necho 9.9.9\n").unwrap();
     std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let resolved =
-        lsp::resolve(candidates(Path::new(SERVER_BIN), &[], Some(&root.0)), PROBE_BUDGET, "vtsls", "remedy")
-            .expect("the managed copy answers");
+    let vtsls_only: Vec<Candidate> = candidates(Path::new(SERVER_BIN), &[], Some(&root.0))
+        .into_iter()
+        .filter(|candidate| !expects_native(candidate))
+        .collect();
+    let (resolved, server) = resolve_among(vtsls_only, PROBE_BUDGET).expect("the managed copy answers");
 
     assert_eq!(resolved.origin, lsp::MANAGED_ORIGIN);
     assert_eq!(resolved.command, node);
     assert_eq!(resolved.prefix_args, vec![script.to_string_lossy().into_owned()]);
     assert!(resolved.version.contains("9.9.9"), "{}", resolved.version);
+    assert_eq!(server, Server::Vtsls, "a bare version is vtsls");
 }

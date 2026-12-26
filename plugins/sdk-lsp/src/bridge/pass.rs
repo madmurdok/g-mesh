@@ -43,9 +43,11 @@ pub(super) fn run_pass(
     budgets: &Budgets,
     deadline: Instant,
     disambiguation: OverloadDisambiguation,
+    blanked: HashMap<RelPath, BTreeSet<(u32, u32)>>,
 ) -> (Answers, BTreeSet<RelPath>, Option<String>) {
     let mut answers = Answers::new(language, engine);
     answers.disambiguation = disambiguation;
+    answers.blanked = blanked;
     let mut queue: Vec<Question> = asking.into_iter().rev().collect();
     // Questions whose empty answer arrived while the server was indexing. They
     // are *not* put straight back on the queue: re-asking a busy server
@@ -335,7 +337,7 @@ pub(super) struct PassTiming {
 /// whatever it still has to be asked.
 ///
 /// The returned questions are the second hop of an implementation answer, or
-/// the `hover` hop of an overload answer, and nothing else - see
+/// the `hover` or `signatureHelp` hop of an overload answer, and nothing else - see
 /// [`LspBridge`]'s doc. Neither second hop returns any, which is what makes
 /// the recursion one hop deep by construction rather than by a counter.
 #[must_use]
@@ -538,6 +540,10 @@ pub(super) fn record_answer(
         }
         Ask::OverloadHover { pending, at, .. } => {
             answers.hovered(*pending, at, hover_text(result));
+            Vec::new()
+        }
+        Ask::OverloadSignature { pending, .. } => {
+            answers.signature_helped(*pending, result);
             Vec::new()
         }
     }
@@ -854,10 +860,17 @@ impl SemanticEngine for LspBridge {
         let mut unforwarded = std::mem::take(&mut self.unforwarded);
         let asked_about: BTreeSet<RelPath> =
             plan.asking.iter().map(|question| question.file.clone()).collect();
+        let starts = self.starts;
+        let available = self.ensure_client(deadline).is_some();
+        if self.starts != starts {
+            // A new server holds no document: every file is opened again,
+            // with its commas blanked again.
+            opened.clear();
+        }
         let outcome = {
             // The client is borrowed for the whole pass, so everything else
             // this needs was cloned or moved out of `self` above.
-            match self.ensure_client(deadline) {
+            match self.client.as_mut().filter(|_| available) {
                 None => Err(None),
                 Some(client) => {
                     client.drain();
@@ -867,7 +880,16 @@ impl SemanticEngine for LspBridge {
                     let mut synced =
                         Self::forward_watched(client, &mut unforwarded, &mut opened, &root, index);
                     synced.extend(asked_about.iter().cloned());
-                    Self::sync_documents(client, &mut opened, &root, index, &synced, &language, language_ids);
+                    Self::sync_documents(
+                        client,
+                        &mut opened,
+                        &root,
+                        index,
+                        &synced,
+                        &language,
+                        language_ids,
+                        disambiguation,
+                    );
                     g_mesh_plugin_sdk::log_timing!("lsp_synced language={language} files={}", synced.len());
                     let ready_started = Instant::now();
                     let ready = Self::wait_ready(client, &budgets, deadline, &language);
@@ -876,6 +898,11 @@ impl SemanticEngine for LspBridge {
                         ready_started.elapsed().as_millis(),
                         ready.is_ok()
                     );
+                    let blanked = opened
+                        .iter()
+                        .filter(|(_, document)| !document.blanked.is_empty())
+                        .map(|(path, document)| (path.clone(), document.blanked.keys().copied().collect()))
+                        .collect();
                     match ready {
                         Ok(()) => Ok(run_pass(
                             client,
@@ -887,6 +914,7 @@ impl SemanticEngine for LspBridge {
                             &budgets,
                             deadline,
                             disambiguation,
+                            blanked,
                         )),
                         Err(reason) => Err(Some(reason)),
                     }

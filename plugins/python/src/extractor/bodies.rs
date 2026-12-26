@@ -1019,6 +1019,7 @@ impl<'a, 's> Bodies<'a, 's> {
             // nothing to retract, so claiming otherwise would ask the bridge
             // to delete an edge that was never emitted.
             replaces: None,
+            trailing_comma: None,
         });
     }
 
@@ -1261,6 +1262,7 @@ impl<'a, 's> Bodies<'a, 's> {
             edge_kind: EdgeKind::Calls,
             from_container: Some(self.module.key.clone()),
             replaces: Some(replaces),
+            trailing_comma: None,
         });
     }
 }

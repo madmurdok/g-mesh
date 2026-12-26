@@ -222,7 +222,7 @@ pub enum Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Presence {
     pub language: Language,
-    /// The server's name: `pyright`, `vtsls`, `rust-analyzer`, `go`.
+    /// The server's name: `pyright`, `vtsls`, `tsgo`, `rust-analyzer`, `go`.
     pub server: &'static str,
     pub found: Found,
     /// What a server found outside the managed directory answered to
@@ -295,6 +295,7 @@ impl Presence {
 pub struct Pins {
     pub pyright: &'static str,
     pub vtsls: &'static str,
+    pub ts_native: &'static str,
     pub rust_analyzer: &'static str,
 }
 
@@ -304,7 +305,7 @@ pub struct Pins {
 pub fn presence(root: &Path, language: Language, probe: Probe, pins: Option<&Pins>) -> Presence {
     match language {
         Language::Python => npm_presence(root, language, &PYRIGHT_LAYOUT, probe, pins.map(|p| p.pyright)),
-        Language::Typescript => npm_presence(root, language, &VTSLS_LAYOUT, probe, pins.map(|p| p.vtsls)),
+        Language::Typescript => typescript_presence(root, probe, pins),
         Language::Rust => rust_presence(root, probe, pins.map(|p| p.rust_analyzer)),
         Language::Go => {
             let found = match on_path("go") {
@@ -314,6 +315,77 @@ pub fn presence(root: &Path, language: Language, probe: Probe, pins: Option<&Pin
             Presence { language, server: "go", found, version: None }
         }
     }
+}
+
+/// The TypeScript plugin's server in the order it resolves them: the native
+/// server (managed, then a version 7 `tsc` on `PATH`, then `tsgo` on
+/// `PATH`), then vtsls (managed, then `PATH`). The vtsls answer stands when
+/// none is there. A `tsc` on `PATH` counts only under [`Probe::Full`]: most
+/// are TypeScript 5 or 6, which the plugin refuses, and only `--version`
+/// tells them apart.
+fn typescript_presence(root: &Path, probe: Probe, pins: Option<&Pins>) -> Presence {
+    let language = Language::Typescript;
+    let native = ts_native_layout();
+    let presence = |found, version| Presence { language, server: "tsgo", found, version };
+    if let Some((version, current, path)) =
+        managed_version(&root.join("tsgo"), pins.map(|p| p.ts_native), Path::new(&native))
+    {
+        return presence(Found::Managed { version, current, path }, None);
+    }
+    if probe == Probe::Full {
+        if let Some(path) = on_path("tsc") {
+            let version = version_line(&path);
+            if version.as_deref().is_some_and(is_native_tsc_version) {
+                return presence(Found::Path { path }, version);
+            }
+        }
+    }
+    if let Some(path) = on_path("tsgo") {
+        let version = match probe {
+            Probe::Quick => None,
+            Probe::Full => version_line(&path),
+        };
+        return presence(Found::Path { path }, version);
+    }
+    npm_presence(root, language, &VTSLS_LAYOUT, probe, pins.map(|p| p.vtsls))
+}
+
+/// Whether a `tsc --version` line (`Version 7.1.2`) is the native port: a
+/// TypeScript 5 or 6 `tsc` has no language server.
+fn is_native_tsc_version(line: &str) -> bool {
+    let version = line.strip_prefix("Version ").unwrap_or(line);
+    version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major >= 7)
+}
+
+/// The native server's platform: the `@typescript/typescript-<platform>`
+/// package name suffix, `None` where none is published or pinned. The Go
+/// binary is static, so musl Linux takes the glibc build's package.
+pub fn ts_native_platform() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("darwin-arm64")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("darwin-x64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("linux-arm64")
+    } else if cfg!(all(target_os = "linux", target_arch = "arm")) {
+        Some("linux-arm")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux-x64")
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        Some("win32-arm64")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("win32-x64")
+    } else {
+        None
+    }
+}
+
+/// The native server's binary inside a `tsgo/<version>` directory
+/// (`lib/tsc.exe` on Windows). A host with no package gets a path that no
+/// directory holds.
+fn ts_native_layout() -> String {
+    let platform = ts_native_platform().unwrap_or("unsupported");
+    format!("node_modules/@typescript/typescript-{platform}/lib/{}", exe("tsc"))
 }
 
 /// One [`Presence::install_line`] per language; plugin discovery runs once.

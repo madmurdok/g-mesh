@@ -210,6 +210,17 @@ pub enum OverloadDisambiguation {
     /// only channel that carries the binding. Fails closed: no single match,
     /// no binding.
     Hover,
+    /// A `definition` answer naming several declarations of one overload set
+    /// is narrowed by `textDocument/signatureHelp` asked just inside the
+    /// call's `(`: its `activeSignature` is the checker's resolved overload,
+    /// and indexes the bodiless declarations in source order. For a server
+    /// whose `definition` returns the whole set and whose hover shows an
+    /// instantiated generic signature no declaration's hover equals (the
+    /// native TypeScript server). Fails closed unless the set is one run of
+    /// adjacent bodiless declarations, every one of them in the `definition`
+    /// answer, the signature count equals their count, `activeSignature` is
+    /// in range, and the call's `(` is found after the callee name.
+    SignatureHelp,
 }
 
 impl OverloadDisambiguation {
@@ -218,6 +229,7 @@ impl OverloadDisambiguation {
         match text.trim() {
             "none" => Some(Self::None),
             "hover" => Some(Self::Hover),
+            "signature-help" => Some(Self::SignatureHelp),
             _ => None,
         }
     }
@@ -294,7 +306,7 @@ pub struct SemanticConfig {
     /// declaration - see [`OverloadDisambiguation`].
     ///
     /// [`OverloadDisambiguation::None`] by default: a manifest that says
-    /// nothing never asks a server for `hover`.
+    /// nothing never asks a server for `hover` or `signatureHelp`.
     pub overload_disambiguation: OverloadDisambiguation,
     /// Whether a `ReceiverCall` or `ReceiverField` site is skipped when its
     /// name is not the name of any node, of any kind, in the whole index.
@@ -402,7 +414,7 @@ impl SemanticConfig {
                 OverloadDisambiguation::parse(disambiguation).ok_or_else(|| {
                     anyhow::anyhow!(
                         "{}: [plugin.semantic] overload_disambiguation is {disambiguation:?}, which is \
-                     neither \"none\" nor \"hover\"",
+                     not \"none\", \"hover\" or \"signature-help\"",
                         path.display()
                     )
                 })?;
@@ -579,6 +591,26 @@ mod tests {
             config.settings["toy"],
             serde_json::json!({ "mode": "basic", "analysis": { "depth": 1 } })
         );
+    }
+
+    /// **GM-518.** `overload_disambiguation = "signature-help"` is read, and a
+    /// spelling that is none of the three is reported naming all of them.
+    ///
+    /// Control: drop the `"signature-help"` arm of
+    /// `OverloadDisambiguation::parse` (the first assertion fails).
+    #[test]
+    fn signature_help_is_a_manifest_spelling_and_an_unknown_one_names_all_three() {
+        let manifest = |value: &str| {
+            format!("[plugin.semantic]\ncommand = \"toy-server\"\noverload_disambiguation = \"{value}\"\n")
+        };
+        let config =
+            read("sighelp", Some(&manifest("signature-help"))).unwrap().expect("the section is there");
+        assert_eq!(config.overload_disambiguation, OverloadDisambiguation::SignatureHelp);
+
+        let error = read("sighelp-bad", Some(&manifest("signatureHelp"))).unwrap_err().to_string();
+        for spelling in ["\"none\"", "\"hover\"", "\"signature-help\""] {
+            assert!(error.contains(spelling), "{spelling} missing from: {error}");
+        }
     }
 
     /// **GM-778.** `skip_undeclared_receiver_names` is off when the key is

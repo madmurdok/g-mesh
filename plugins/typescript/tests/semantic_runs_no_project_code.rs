@@ -1,10 +1,10 @@
-//! The vtsls tier runs no code the indexed project supplies and starts no
-//! `npm` (`docs/design/GM-566-typescript-no-project-code.md`, section 7,
-//! fixture `fx`; ADR 0032 and 0033).
+//! The TypeScript semantic tier runs no code the indexed project supplies
+//! and starts no `npm` (`docs/design/GM-566-typescript-no-project-code.md`,
+//! section 7, fixture `fx`; ADR 0032 and 0033).
 //!
 //! Each test runs the plugin's own [`semantic::engine`] with the shipped
 //! manifest and its bare `vtsls` command, so resolution and the settings
-//! sent to vtsls are the production ones:
+//! sent to the server are the production ones:
 //!
 //! - a logging `node_modules/.bin/vtsls` in the project, with no vtsls on
 //!   `PATH` and a logging `npx` on `PATH`: neither may be probed or run, so
@@ -12,7 +12,8 @@
 //! - a project `node_modules/@vtsls/language-server` with a *real* `npx` and
 //!   `node` on `PATH` (no vtsls): `npx` there would run the project's
 //!   package, so it must never run, and the tier is off with the remedy;
-//! - `fx` with vtsls on `PATH`: the project's `typescript` and its tsconfig
+//! - `fx` with only vtsls on `PATH`, and again with only TypeScript 7's
+//!   `tsc` (the native server): the project's `typescript` and its tsconfig
 //!   `plugins` package never load, and automatic type acquisition runs no
 //!   `npm`, while the project's tsconfig is still the one in force.
 //!
@@ -30,7 +31,7 @@ use std::process::Command;
 use g_mesh_plugin_typescript::semantic;
 use no_project_code::{
     absolute, assert_npm_reaches, assert_the_tsconfig_was_in_force, index, installed_bin, markers, pass,
-    route_npm_to, run, set_environment, shim, write, write_fx, written, Scratch, Sink, ATA_WINDOW, A_TS,
+    route_npm_to, run, set_environment, shim, write, write_fx, written, Arm, Scratch, Sink, ATA_WINDOW, A_TS,
     ENVIRONMENT,
 };
 
@@ -162,8 +163,8 @@ fn a_real_npx_in_the_project_never_runs_the_projects_vtsls() {
     );
 }
 
-/// `fx` with vtsls on `PATH` and every npm network variable pointing at a
-/// counting sink. A whole pass resolves `made.method()` through the tsconfig's
+/// `fx` with only vtsls on `PATH` and every npm network variable pointing at
+/// a counting sink. A whole pass resolves `made.method()` through the tsconfig's
 /// `paths` alias - so the hostile tsconfig is the one in force - and yet:
 ///
 /// - no `MARK_*` file appears: neither the project's `node_modules/typescript`
@@ -173,20 +174,31 @@ fn a_real_npx_in_the_project_never_runs_the_projects_vtsls() {
 ///
 /// Control C3: `vtsls.autoUseWorkspaceTsdk = true` in `plugin.toml` (the
 /// markers). Control C4: drop `typescript.disableAutomaticTypeAcquisition`
-/// from `plugin.toml` (the sink).
+/// from `plugin.toml`'s `[plugin.semantic.settings.""]` (the sink).
 #[test]
 fn the_shipped_settings_load_no_project_typescript_or_plugin_and_run_no_npm() {
+    the_shipped_settings_run_no_project_code(Arm::Vtsls);
+}
+
+/// The same with only TypeScript 7's `tsc` on `PATH`: the native server,
+/// which the plugin tries before vtsls, under its own settings.
+#[test]
+fn the_native_server_loads_no_project_typescript_or_plugin_and_runs_no_npm() {
+    the_shipped_settings_run_no_project_code(Arm::Native);
+}
+
+fn the_shipped_settings_run_no_project_code(arm: Arm) {
     let _guard = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let installed = installed_bin();
     let node = absolute("node");
     let node_dir = node.parent().unwrap().to_path_buf();
     let scratch = Scratch::new("settings");
     let root = scratch.0.join("project");
     let sink = Sink::start();
     write_fx(&root);
+    let server_dir = arm.path_dir(&scratch.0);
 
     set_environment(
-        &[installed, node_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+        &[server_dir, node_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
         &root,
         &scratch.0,
     );
@@ -198,7 +210,7 @@ fn the_shipped_settings_load_no_project_typescript_or_plugin_and_run_no_npm() {
 
     let index = index(&root);
     let (engine, answer) = pass(&root, &index);
-    assert_the_tsconfig_was_in_force(&index, &answer);
+    assert_the_tsconfig_was_in_force(&index, &answer, arm);
     let attempts = sink.take_within(ATA_WINDOW);
     drop(engine);
 

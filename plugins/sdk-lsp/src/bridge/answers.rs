@@ -6,12 +6,13 @@ use g_mesh_wire::{
     EdgeKind, FileChangeDiff, NodeKind, PlaceholderTarget, Position, Range, SourceTier, TargetKey,
     TargetScope, WireEdge, WireNode,
 };
+use serde_json::Value;
 
 use super::super::config::OverloadDisambiguation;
 use super::{
     hover::hover_matches,
-    landing::{choose_overload, Choice},
-    questions::{declaration_name_position, Ask, Hovered, Question},
+    landing::{choose_overload, overloads_adjacent, Choice},
+    questions::{call_paren_position, declaration_name_position, Ask, Hovered, Question},
 };
 use g_mesh_plugin_sdk::RelPath;
 use g_mesh_plugin_sdk::SdkIndex;
@@ -65,14 +66,17 @@ pub(super) struct Answers {
     /// How this server's overload answers are narrowed - the manifest's
     /// `overload_disambiguation`.
     pub(super) disambiguation: OverloadDisambiguation,
+    /// The trailing commas the server's copy of each file has blanked, by
+    /// (line, character column): what `signatureHelp` answers may rely on.
+    pub(super) blanked: HashMap<RelPath, BTreeSet<(u32, u32)>>,
     /// Bound [`OpenSiteKind::OverloadCall`] sites, by the structural edge
     /// they refine: the site's position, and the bound edge it recorded. A
     /// site of that edge that is missing here was left unbound, or never
     /// answered - and either keeps the structural edge (all or nothing, see
     /// [`Answers::settle`]).
     pub(super) overload_bound: BTreeMap<String, BTreeMap<(u32, u32), String>>,
-    /// Overload answers waiting on their `hover` hop, by
-    /// [`Ask::OverloadHover::pending`]. `None` once concluded.
+    /// Overload answers waiting on their `hover` or `signatureHelp` hop, by
+    /// the question's `pending`. `None` once concluded.
     pub(super) pending: Vec<Option<PendingOverload>>,
     /// Each candidate declaration's normalised hover, by `(node, ordinal)`,
     /// for the pass: a set called from fifty places is hovered once. An empty
@@ -80,10 +84,12 @@ pub(super) struct Answers {
     pub(super) hovers: HashMap<(String, u32), String>,
 }
 
-/// An overload answer whose candidates only `hover` can tell apart - the
-/// join of its [`Ask::OverloadHover`] questions.
+/// An overload answer waiting on its second hop: the join of its
+/// [`Ask::OverloadHover`] questions, or its one [`Ask::OverloadSignature`].
 pub(super) struct PendingOverload {
     pub(super) landing: Landing,
+    /// The ordinals the hop chooses among; for `signatureHelp`, the set's
+    /// bodiless ordinals in source order, which `activeSignature` indexes.
     pub(super) candidates: Vec<u32>,
     /// The call's normalised hover, once answered.
     pub(super) call: Option<String>,
@@ -249,6 +255,7 @@ impl Answers {
             resend: Vec::new(),
             untyped_answered: HashMap::new(),
             disambiguation: OverloadDisambiguation::default(),
+            blanked: HashMap::new(),
             overload_bound: BTreeMap::new(),
             pending: Vec::new(),
             hovers: HashMap::new(),
@@ -513,6 +520,9 @@ impl Answers {
                 self.conclude(landing, None);
                 return Vec::new();
             }
+            Choice::SignatureHelp(candidates) => {
+                return self.ask_signature(index, landing, node, node_file, candidates);
+            }
             Choice::Hover(candidates) => candidates,
         };
         let pending = self.pending.len();
@@ -548,6 +558,63 @@ impl Answers {
         }
         self.pending.push(Some(PendingOverload { landing, candidates, call: None, waiting: again.len() }));
         again
+    }
+
+    /// The `signatureHelp` hop of [`Answers::bind_overload`]: one question
+    /// just inside the call's `(`, or the call left unbound when the set's
+    /// declarations are not adjacent in their file, the `(` is not found, or
+    /// the call has a trailing comma that the server's copy of the file does
+    /// not have blanked ([`Answers::blanked`]; see
+    /// [`blank_commas`](super::questions::blank_commas)).
+    fn ask_signature(
+        &mut self,
+        index: &SdkIndex,
+        landing: Landing,
+        node: &WireNode,
+        node_file: &RelPath,
+        candidates: Vec<u32>,
+    ) -> Vec<Question> {
+        let declared = index.source(node_file).unwrap_or_default();
+        let source = index.source(&landing.file);
+        let comma_hidden = match landing.site.trailing_comma {
+            None => true,
+            Some(at) => {
+                self.blanked.get(&landing.file).is_some_and(|commas| commas.contains(&(at.line, at.col)))
+            }
+        };
+        let position = (comma_hidden && overloads_adjacent(declared, node, &candidates))
+            .then(|| source.and_then(|source| call_paren_position(source, landing.range.end)))
+            .flatten();
+        let Some(position) = position else {
+            self.conclude(landing, None);
+            return Vec::new();
+        };
+        let pending = self.pending.len();
+        let question = Question {
+            file: landing.file.clone(),
+            position,
+            ask: Ask::OverloadSignature { pending, for_file: landing.file.clone() },
+        };
+        self.pending.push(Some(PendingOverload { landing, candidates, call: None, waiting: 1 }));
+        vec![question]
+    }
+
+    /// The `signatureHelp` answer of a pending overload: binds the
+    /// `activeSignature`-th candidate when the answer lists exactly as many
+    /// signatures as there are candidates and the index is in range, and
+    /// leaves the call unbound otherwise.
+    pub(super) fn signature_helped(&mut self, pending: usize, result: &Value) {
+        let Some(slot) = self.pending.get_mut(pending) else { return };
+        let Some(done) = slot.take() else { return };
+        let count = result.get("signatures").and_then(Value::as_array).map(Vec::len);
+        let active = result.get("activeSignature").and_then(Value::as_u64);
+        let ordinal = match (count, active) {
+            (Some(count), Some(active)) if count == done.candidates.len() && (active as usize) < count => {
+                Some(done.candidates[active as usize])
+            }
+            _ => None,
+        };
+        self.conclude(done.landing, ordinal);
     }
 
     /// One `hover` answer of a pending overload; concludes it when it was the

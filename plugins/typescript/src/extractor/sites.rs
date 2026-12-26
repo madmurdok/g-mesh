@@ -28,9 +28,15 @@
 //!
 //! Every site points at the name token, in wire columns, and has no
 //! `from_container`: this plugin's targets are files, not containers.
+//!
+//! `OverloadCall` and `ReceiverCall` sites carry the call's trailing comma
+//! ([`OpenSite::trailing_comma`]): both may be bound through `signatureHelp`,
+//! which counts that comma as one more argument. An argument list with a
+//! syntax error or an empty argument gets [`UNREADABLE_ARGUMENTS`], so such a
+//! call is never bound that way.
 
 use g_mesh_plugin_sdk::ids::edge_id;
-use g_mesh_plugin_sdk::wire::EdgeKind;
+use g_mesh_plugin_sdk::wire::{EdgeKind, Position};
 use g_mesh_plugin_sdk::{OpenSite, OpenSiteKind};
 use tree_sitter::Node;
 
@@ -38,6 +44,10 @@ use crate::extractor::decls::Declarer;
 use crate::extractor::keys::PENDING_SYMBOL_NATIVE_KIND;
 use crate::extractor::model::{CallSite, PendingMemberAccess};
 use crate::extractor::scope::{is_locally_bound, Scope};
+
+/// The [`OpenSite::trailing_comma`] of a call whose argument list has a
+/// syntax error: a position no file reaches, so it never holds a `,`.
+pub(crate) const UNREADABLE_ARGUMENTS: Position = Position { line: u32::MAX, col: u32::MAX };
 
 impl<'a, 's, 't> Declarer<'a, 's, 't> {
     /// Remembers where a call that produced the `CALLS` edge `from -> to` was
@@ -48,12 +58,45 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
             return;
         }
         let start = at.start_position();
+        let trailing_comma = self.trailing_comma(at);
         self.uses.call_sites.push(CallSite {
             from_id: from_id.to_string(),
             to_id: to_id.to_string(),
             name: self.text(at).to_string(),
             position: self.columns.at(start.row, start.column),
+            trailing_comma,
         });
+    }
+
+    /// The `,` that ends the argument list of the call whose callee name is
+    /// `name`, else `None` (also when `name` is not a call's callee, and for
+    /// a tagged template). A comment between the comma and `)` does not hide
+    /// it. An argument list with a syntax error anywhere inside, or with an
+    /// empty argument (`f(1,,)`, `f(,)`, which tree-sitter accepts and
+    /// TypeScript rejects), is [`UNREADABLE_ARGUMENTS`]: blanking one comma
+    /// would leave the server another.
+    fn trailing_comma(&self, name: Node<'t>) -> Option<Position> {
+        let arguments = call_of_callee(name)?.child_by_field_name("arguments")?;
+        if arguments.kind() != "arguments" {
+            return None;
+        }
+        if arguments.has_error() {
+            return Some(UNREADABLE_ARGUMENTS);
+        }
+        let mut cursor = arguments.walk();
+        let tokens: Vec<Node<'t>> =
+            arguments.children(&mut cursor).filter(|token| !token.is_extra()).collect();
+        let elided =
+            tokens.windows(2).any(|pair| pair[1].kind() == "," && matches!(pair[0].kind(), "," | "("));
+        if elided {
+            return Some(UNREADABLE_ARGUMENTS);
+        }
+        let [.., last, close] = tokens.as_slice() else { return None };
+        if close.kind() != ")" || last.kind() != "," {
+            return None;
+        }
+        let start = last.start_position();
+        Some(self.columns.at(start.row, start.column))
     }
 
     /// An `OverloadCall` site for every recorded call whose target is an
@@ -77,6 +120,7 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
                 edge_kind: EdgeKind::Calls,
                 from_container: None,
                 replaces: Some(replaces),
+                trailing_comma: site.trailing_comma,
             });
         }
     }
@@ -111,6 +155,7 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
             edge_kind,
             from_container: None,
             replaces: Some(replaces),
+            trailing_comma: None,
         });
     }
 
@@ -147,6 +192,7 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
 
     fn add_site(&mut self, at: Node<'t>, from_id: String, kind: OpenSiteKind, edge_kind: EdgeKind) {
         let start = at.start_position();
+        let trailing_comma = if kind == OpenSiteKind::ReceiverCall { self.trailing_comma(at) } else { None };
         self.model.add_open_site(OpenSite {
             from_id,
             position: self.columns.at(start.row, start.column),
@@ -155,6 +201,29 @@ impl<'a, 's, 't> Declarer<'a, 's, 't> {
             edge_kind,
             from_container: None,
             replaces: None,
+            trailing_comma,
         });
+    }
+}
+
+/// The `call_expression` whose callee ends in `name`: `name` is its
+/// `function`, or the `property` of the member expression that is (through
+/// any parentheses and `!`).
+fn call_of_callee(name: Node) -> Option<Node> {
+    let mut callee = name;
+    loop {
+        let parent = callee.parent()?;
+        let on_path = match parent.kind() {
+            "call_expression" => {
+                return (parent.child_by_field_name("function") == Some(callee)).then_some(parent)
+            }
+            "member_expression" => parent.child_by_field_name("property") == Some(callee),
+            "parenthesized_expression" | "non_null_expression" => true,
+            _ => false,
+        };
+        if !on_path {
+            return None;
+        }
+        callee = parent;
     }
 }

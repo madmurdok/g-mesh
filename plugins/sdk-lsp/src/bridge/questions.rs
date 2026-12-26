@@ -1,6 +1,6 @@
 //! Which questions a pass asks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use g_mesh_wire::{EdgeKind, NodeKind, Position, TargetKey, TargetScope, WireDeclaration, WireNode};
 use serde_json::Value;
@@ -53,6 +53,13 @@ pub(super) enum Ask {
     /// is not covered just because a call elsewhere asked about one of its
     /// names.
     OverloadHover { pending: usize, at: Hovered, for_file: RelPath },
+    /// The second hop of an overload answer under
+    /// [`OverloadDisambiguation::SignatureHelp`](super::super::config::OverloadDisambiguation::SignatureHelp):
+    /// `signatureHelp` just inside the call's `(`. `pending` indexes
+    /// [`Answers::pending`]; `for_file` is the call's file, which is also this
+    /// question's own. Asked only when the call has no trailing comma, or the
+    /// server holds the file with it blanked ([`blank_commas`]).
+    OverloadSignature { pending: usize, for_file: RelPath },
 }
 
 /// Where an [`Ask::OverloadHover`] is asked.
@@ -71,6 +78,7 @@ impl Question {
             Ask::Definition(_) | Ask::Implementor { .. } | Ask::Overload(_) => "textDocument/definition",
             Ask::Implementation { .. } => "textDocument/implementation",
             Ask::OverloadHover { .. } => "textDocument/hover",
+            Ask::OverloadSignature { .. } => "textDocument/signatureHelp",
         }
     }
 
@@ -80,7 +88,7 @@ impl Question {
     /// [`Ask::OverloadHover`].
     pub(super) fn accounted_to(&self) -> &RelPath {
         match &self.ask {
-            Ask::OverloadHover { for_file, .. } => for_file,
+            Ask::OverloadHover { for_file, .. } | Ask::OverloadSignature { for_file, .. } => for_file,
             _ => &self.file,
         }
     }
@@ -90,6 +98,10 @@ impl Question {
     pub(super) fn is_empty_answer(&self, result: &Value) -> bool {
         match self.ask {
             Ask::OverloadHover { .. } => hover_text(result).is_none(),
+            Ask::OverloadSignature { .. } => result
+                .get("signatures")
+                .and_then(Value::as_array)
+                .is_none_or(|signatures| signatures.is_empty()),
             _ => locations(result).is_empty(),
         }
     }
@@ -422,6 +434,122 @@ pub(super) fn name_position(source: &str, node: &WireNode) -> Position {
         }
     }
     node.range.start
+}
+
+/// Where a `signatureHelp` for the call whose callee name ends at `after`
+/// is asked: just inside the call's `(`.
+///
+/// From `after` the search skips whitespace (line breaks included), one
+/// balanced `<…>` type-argument list (a function type's `=>` inside it
+/// included) and an optional-call `?.`, in that
+/// order; the next character must be `(`. Anything else - a tagged template,
+/// JSX, a decorator without arguments - is `None`, which leaves the call
+/// unbound, and so is a `(` more than [`CALL_SCAN_LINES`] lines on (an
+/// unbalanced `<`, such as a comparison, would otherwise scan to the end of
+/// the file). Columns are characters, as [`declaration_name_position`]'s are.
+/// The position does not depend on a trailing comma; the answer does, which
+/// [`blank_commas`] takes care of.
+pub(super) fn call_paren_position(source: &str, after: Position) -> Option<Position> {
+    let first = after.line as usize;
+    let lines: Vec<Vec<char>> =
+        source.split('\n').skip(first).take(CALL_SCAN_LINES).map(|line| line.chars().collect()).collect();
+    let mut line = 0usize;
+    let mut col = after.col as usize;
+    let at = |line: usize, col: usize| lines.get(line).and_then(|chars| chars.get(col)).copied();
+    let skip_space = |line: &mut usize, col: &mut usize| loop {
+        match at(*line, *col) {
+            Some(c) if c.is_whitespace() => *col += 1,
+            None if *line + 1 < lines.len() => {
+                *line += 1;
+                *col = 0;
+            }
+            _ => return,
+        }
+    };
+    skip_space(&mut line, &mut col);
+    if at(line, col) == Some('<') {
+        let mut depth = 0usize;
+        loop {
+            match at(line, col) {
+                Some('<') => depth += 1,
+                // The `>` of a function type's `=>` closes nothing.
+                Some('>') if col > 0 && at(line, col - 1) == Some('=') => {}
+                Some('>') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        col += 1;
+                        break;
+                    }
+                }
+                Some(_) => {}
+                None if line + 1 < lines.len() => {
+                    line += 1;
+                    col = 0;
+                    continue;
+                }
+                None => return None,
+            }
+            col += 1;
+        }
+        skip_space(&mut line, &mut col);
+    }
+    if at(line, col) == Some('?') && at(line, col + 1) == Some('.') {
+        col += 2;
+        skip_space(&mut line, &mut col);
+    }
+    (at(line, col) == Some('(')).then(|| Position { line: (first + line) as u32, col: col as u32 + 1 })
+}
+
+/// How many lines, from the callee name's own, [`call_paren_position`]
+/// searches for the call's `(`.
+const CALL_SCAN_LINES: usize = 64;
+
+/// The trailing commas of `sites` the server is sent blanked under
+/// `signatureHelp` disambiguation: each site's [`OpenSite::trailing_comma`]
+/// whose position (line, character column) holds a `,` in `source`, keyed by
+/// that position, with its byte offset. A position past its line or the file,
+/// or on any other character, is left out, and so its call is never bound
+/// through `signatureHelp` (`Answers::ask_signature`).
+pub(super) fn blankable_commas(source: &str, sites: &[OpenSite]) -> BTreeMap<(u32, u32), usize> {
+    let mut commas = BTreeMap::new();
+    let mut line_starts: Option<Vec<usize>> = None;
+    for at in sites.iter().filter_map(|site| site.trailing_comma) {
+        let starts = line_starts.get_or_insert_with(|| {
+            std::iter::once(0).chain(source.match_indices('\n').map(|(newline, _)| newline + 1)).collect()
+        });
+        let Some(&start) = starts.get(at.line as usize) else { continue };
+        let line = &source[start..];
+        let line = &line[..line.find('\n').unwrap_or(line.len())];
+        if let Some((byte, ',')) = line.char_indices().nth(at.col as usize) {
+            commas.insert((at.line, at.col), start + byte);
+        }
+    }
+    commas
+}
+
+/// `source` with a space at every byte offset of `commas` (each holds a
+/// `,`). The text keeps its length and every line its characters, so no
+/// position moves, and a TypeScript call means the same with or without a
+/// trailing comma. A server's `signatureHelp` counts that comma as one more
+/// argument and reports a wrong overload, wherever it is asked.
+pub(super) fn blank_commas<'s>(
+    source: &'s str,
+    commas: &BTreeMap<(u32, u32), usize>,
+) -> std::borrow::Cow<'s, str> {
+    if commas.is_empty() {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut offsets: Vec<usize> = commas.values().copied().collect();
+    offsets.sort_unstable();
+    let mut text = String::with_capacity(source.len());
+    let mut from = 0;
+    for offset in offsets {
+        text.push_str(&source[from..offset]);
+        text.push(' ');
+        from = offset + 1;
+    }
+    text.push_str(&source[from..]);
+    std::borrow::Cow::Owned(text)
 }
 
 /// Where `name` is written inside one of an overload set's declarations, for
