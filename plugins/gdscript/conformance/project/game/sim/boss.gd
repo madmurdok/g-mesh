@@ -11,3 +11,11 @@ func spawn_minion() -> Enemy:
 	var grid = load("../world/grid.gd")
 	Events.notify_died(self)
 	return Enemy.make()
+
+
+func attack(n: int) -> void:
+	super.attack(n * 2)
+
+
+func drop() -> String:
+	return table.roll()

@@ -38,3 +38,8 @@ class Loot extends RefCounted:
 
 	func roll() -> String:
 		return items.pick_random()
+
+
+func die() -> void:
+	died.emit()
+	emit_signal("hit", 0)

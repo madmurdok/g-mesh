@@ -17,6 +17,7 @@
 //! changes nothing here: a deleted script's facts must survive until
 //! `source_changed(None)`, which names the files their removal affects.
 
+pub mod classes;
 pub mod facts;
 mod godot;
 
@@ -28,6 +29,7 @@ use g_mesh_plugin_sdk::{walk_project, RelPath};
 
 use crate::syntax::{extends_target, is_mention, is_under, parse, resolve_resource, resource_call, text};
 use crate::syntax::{Extends, ResourcePath};
+use classes::{extends_text, scan_classes, ClassFacts};
 
 /// The manifest's `exclude_dirs`.
 const EXCLUDE_DIRS: [&str; 1] = [".godot"];
@@ -44,14 +46,23 @@ pub struct ScriptFacts {
     pub mentions: BTreeSet<String>,
     /// Every script path it names in an `extends`, `preload` or `load`.
     pub paths: BTreeSet<String>,
+    /// Its classes: `""` for the script class, then each inner class by
+    /// its dotted path below the script.
+    pub classes: BTreeMap<String, ClassFacts>,
 }
 
 impl ScriptFacts {
     /// The facts of `path`'s `source`, with `res_root` its Godot root.
     pub fn scan(path: &str, source: &str, res_root: &str) -> Self {
-        let mut facts = Self::default();
-        let Some(tree) = parse(source) else { return facts };
-        let root = tree.root_node();
+        match parse(source) {
+            Some(tree) => Self::of_tree(path, tree.root_node(), source, res_root),
+            None => Self::default(),
+        }
+    }
+
+    /// The facts of `path`, already parsed into `root`.
+    pub fn of_tree(path: &str, root: tree_sitter::Node, source: &str, res_root: &str) -> Self {
+        let mut facts = Self { classes: scan_classes(root, source, path, res_root), ..Self::default() };
         let mut cursor = root.walk();
         for node in root.named_children(&mut cursor) {
             match node.kind() {
@@ -92,15 +103,9 @@ impl ScriptFacts {
     }
 
     /// The facts other files' extraction reads: a change here changes them.
-    fn class_facts(&self) -> (Option<&str>, Option<&str>) {
-        (self.class_name.as_deref(), self.extends.as_deref())
+    fn class_facts(&self) -> (Option<&str>, Option<&str>, &BTreeMap<String, ClassFacts>) {
+        (self.class_name.as_deref(), self.extends.as_deref(), &self.classes)
     }
-}
-
-/// An `extends_statement`'s target as written, whitespace collapsed.
-fn extends_text(statement: tree_sitter::Node, source: &str) -> String {
-    let target = statement.named_child(0).unwrap_or(statement);
-    crate::syntax::collapse_whitespace(text(target, source))
 }
 
 /// The GDScript plugin's [`Extractor::Project`](g_mesh_plugin_sdk::Extractor::Project).
@@ -204,6 +209,11 @@ impl ProjectContext {
         file.strip_suffix(".gd").unwrap_or(file).to_string()
     }
 
+    /// The facts of the script `path`, when the model has read it.
+    pub fn script(&self, path: &str) -> Option<&ScriptFacts> {
+        self.scripts.get(path)
+    }
+
     /// The Godot roots, for the resolution facts.
     pub(crate) fn godot_roots(&self) -> &BTreeSet<String> {
         &self.godot_roots
@@ -228,10 +238,12 @@ impl ProjectContext {
     }
 
     /// Re-reads `path`'s facts from its new `source` (`None`: gone) and
-    /// names the other files whose extraction that may change: when its
-    /// `class_name` or `extends` changed, every script of its Godot root
-    /// mentioning the old or the new class name, and every script naming its
-    /// path.
+    /// names the other files whose extraction that may change. When its
+    /// class facts changed (`class_name`, `extends`, members, member types),
+    /// that is every script of its Godot root extending it, directly or
+    /// through other scripts (their inherited calls resolve through it), and
+    /// every script mentioning the class name or autoload name of any of
+    /// them, or naming any of their paths.
     pub fn source_changed(&mut self, path: &RelPath, source: Option<&str>) -> Option<ResolutionDelta> {
         let path = path.as_str();
         let res_root = self.res_root(path).to_string();
@@ -239,8 +251,7 @@ impl ProjectContext {
         let old = self.scripts.get(path).cloned();
         let changed = match (&old, &new) {
             (Some(old), Some(new)) => old.class_facts() != new.class_facts(),
-            (None, Some(new)) => new.class_name.is_some() || new.extends.is_some(),
-            (Some(_), None) => true,
+            (None, Some(_)) | (Some(_), None) => true,
             (None, None) => false,
         };
         let names: BTreeSet<String> =
@@ -249,6 +260,15 @@ impl ProjectContext {
         if !changed {
             return None;
         }
+        let (subtree, mut names) = self.subclasses(&res_root, path, names);
+        if let Some(autoloads) = self.autoloads.get(&res_root) {
+            names.extend(
+                autoloads
+                    .iter()
+                    .filter(|(_, script)| script.as_ref().is_some_and(|script| subtree.contains(script)))
+                    .map(|(name, _)| name.clone()),
+            );
+        }
         let mut files: BTreeSet<&str> = BTreeSet::new();
         for name in &names {
             files.extend(self.mentioning(&res_root, name));
@@ -256,9 +276,10 @@ impl ProjectContext {
         files.extend(
             self.scripts
                 .iter()
-                .filter(|(_, facts)| facts.paths.contains(path))
+                .filter(|(_, facts)| facts.paths.iter().any(|named| subtree.contains(named)))
                 .map(|(other, _)| other.as_str()),
         );
+        files.extend(subtree.iter().map(String::as_str));
         files.remove(path);
         if files.is_empty() {
             return None;
@@ -270,6 +291,46 @@ impl ProjectContext {
                 .collect(),
             imports: Vec::new(),
         })
+    }
+
+    /// `path` and every script of `res_root` whose script class or inner
+    /// class extends it, directly or through another one of them, with the
+    /// class names of all of them added to `names` (which holds `path`'s).
+    fn subclasses(
+        &self,
+        res_root: &str,
+        path: &str,
+        mut names: BTreeSet<String>,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut subtree = BTreeSet::from([path.to_string()]);
+        loop {
+            let found: Vec<&str> = self
+                .scripts
+                .iter()
+                .filter(|(other, facts)| {
+                    !subtree.contains(other.as_str())
+                        && self.res_root(other) == res_root
+                        && facts.classes.values().filter_map(|class| class.extends.as_deref()).any(
+                            |extends| match extends.strip_prefix(['"', '\'']) {
+                                Some(quoted) => {
+                                    let spec = quoted.trim_end_matches(['"', '\'']);
+                                    matches!(resolve_resource(spec, other, res_root),
+                                        ResourcePath::Script(target) if subtree.contains(&target))
+                                }
+                                None => names.contains(extends.split('.').next().unwrap_or(extends)),
+                            },
+                        )
+                })
+                .map(|(other, _)| other.as_str())
+                .collect();
+            if found.is_empty() {
+                return (subtree, names);
+            }
+            for other in found {
+                names.extend(self.scripts.get(other).and_then(|facts| facts.class_name.clone()));
+                subtree.insert(other.to_string());
+            }
+        }
     }
 
     /// Replaces (`Some`) or drops (`None`) `path`'s facts, and its rows in

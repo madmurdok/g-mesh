@@ -21,5 +21,18 @@ and members. `res://` paths resolve against the nearest directory holding a
 `project.godot`. A script imports (`get_dependencies`) the scripts it
 extends (by `class_name` or by path), `preload`s or `load`s with a literal
 path, and every project `class_name` or autoload it mentions; `extends`
-also links subclasses (`find_implementations`). Calls and references are
-not extracted yet.
+also links subclasses (`find_implementations`).
+
+Calls (`find_callers`) are resolved through the receiver's type: a bare
+call through the class's `extends` chain, `super`, a `class_name`, an
+autoload, a `preload` constant or an inner class, and a local, parameter or
+member with a written type, a `:=` from `Foo.new()`, `x as Foo` or a
+function's declared return type, or `for x: T`. `Foo.new()` calls `Foo`'s
+`_init`. Member reads, a function passed as a value, and signal uses
+(`sig.emit()`, `sig.connect(cb)`, `emit_signal("sig")`) are references
+(`find_references`); connecting a handler is a reference to it, never a
+call.
+
+Not resolved: a call through an untyped receiver (counted as an untyped
+call of that name, never guessed), engine API calls, `$Node`/`get_node`
+typing, and anything a `.tscn` scene connects.

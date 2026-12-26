@@ -4,6 +4,16 @@ extends "res://sim/boss.gd"
 var home: Vector2i = Grid.cell_at(1, 2)
 
 
+func _init() -> void:
+	super(5)
+
+
+func enrage() -> void:
+	attack(3)
+	die()
+	spawn_minion()
+
+
 ## Inner classes extend a sibling and a project class.
 class Phase:
 	var index := 0

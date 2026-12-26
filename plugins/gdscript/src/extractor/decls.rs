@@ -32,6 +32,8 @@
 
 use g_mesh_plugin_sdk::wire::{NodeKind, QualifiedPath, Range};
 use g_mesh_plugin_sdk::{CharColumns, GraphEmitter, NodeSpec, RelPath};
+use std::collections::HashMap;
+
 use tree_sitter::Node;
 
 use crate::syntax::{collapse_whitespace, text};
@@ -62,6 +64,10 @@ pub(crate) struct ClassDecl<'t> {
     pub extends: Option<Node<'t>>,
     /// The index of the class it is declared in; `None` for the script.
     pub parent: Option<usize>,
+    /// The node holding its members: the file's root, or a `class_body`.
+    pub body: Option<Node<'t>>,
+    /// Its members' node ids, by name; the first declaration of a name wins.
+    pub members: HashMap<String, String>,
 }
 
 /// Emits the script class and every declaration under it, and returns the
@@ -115,7 +121,14 @@ impl<'s, 't> Declarer<'_, '_, 's, 't> {
         let id = self.emitter.declare(spec, true);
         let extends =
             extends.copied().or_else(|| class_name.and_then(|node| node.child_by_field_name("extends")));
-        self.classes.push(ClassDecl { id, name: name.clone(), extends, parent: None });
+        self.classes.push(ClassDecl {
+            id,
+            name: name.clone(),
+            extends,
+            parent: None,
+            body: Some(root),
+            members: HashMap::new(),
+        });
         self.owner = Some(0);
         self.members(root, &qualified);
     }
@@ -154,7 +167,15 @@ impl<'s, 't> Declarer<'_, '_, 's, 't> {
                         let name = self.name_of(node).unwrap_or_default().to_string();
                         let extends = node.child_by_field_name("extends");
                         let parent = self.owner;
-                        self.classes.push(ClassDecl { id, name, extends, parent });
+                        let body = node.child_by_field_name("body");
+                        self.classes.push(ClassDecl {
+                            id,
+                            name,
+                            extends,
+                            parent,
+                            body,
+                            members: HashMap::new(),
+                        });
                         self.owner = Some(self.classes.len() - 1);
                         if let Some(body) = node.child_by_field_name("body") {
                             self.members(body, &path);
@@ -185,6 +206,7 @@ impl<'s, 't> Declarer<'_, '_, 's, 't> {
     /// A named `enum` is a `Type` with its enumerators under it; an unnamed
     /// one adds only its enumerators, as members of `owner`.
     fn enum_definition(&mut self, node: Node, owner: &QualifiedPath) {
+        let enum_name = self.name_of(node);
         let parent = if node.child_by_field_name("name").is_some() {
             match self.header_decl(node, owner, NodeKind::Type, "enum", None) {
                 Some((path, _)) => path,
@@ -211,7 +233,14 @@ impl<'s, 't> Declarer<'_, '_, 's, 't> {
                 .public()
                 .signature(collapse_whitespace(text(enumerator, self.source)));
             spec.doc_comment = self.doc_above(enumerator);
-            self.emitter.declare(spec, true);
+            let id = self.emitter.declare(spec, true);
+            if let Some(owner) = self.owner {
+                let key = match enum_name {
+                    Some(enum_name) => format!("{enum_name}.{name}"),
+                    None => name.to_string(),
+                };
+                self.classes[owner].members.entry(key).or_insert(id);
+            }
         }
     }
 
@@ -269,6 +298,9 @@ impl<'s, 't> Declarer<'_, '_, 's, 't> {
             .signature(rendered.join(" "));
         spec.doc_comment = self.doc_above(top);
         let id = self.emitter.declare(spec, true);
+        if let Some(owner) = self.owner {
+            self.classes[owner].members.entry(name.to_string()).or_insert_with(|| id.clone());
+        }
         Some((path, id))
     }
 
