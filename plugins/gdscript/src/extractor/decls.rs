@@ -52,29 +52,45 @@ const STANDALONE_ANNOTATIONS: &[&str] = &[
     "warning_ignore_restore",
 ];
 
-/// Emits the script class and every declaration under it. `res_root` is the
-/// Godot project root as a prefix of `path` (`""` or `"game/"`), which a
-/// script without `class_name` is qualified against.
-pub(crate) fn declare_file(
+/// A class [`declare_file`] emitted: the script class first, then every
+/// inner class.
+pub(crate) struct ClassDecl<'t> {
+    /// Its node's id.
+    pub id: String,
+    pub name: String,
+    /// Its `extends_statement`.
+    pub extends: Option<Node<'t>>,
+    /// The index of the class it is declared in; `None` for the script.
+    pub parent: Option<usize>,
+}
+
+/// Emits the script class and every declaration under it, and returns the
+/// classes. `res_root` is the Godot project root as a prefix of `path` (`""`
+/// or `"game/"`), which a script without `class_name` is qualified against.
+pub(crate) fn declare_file<'t>(
     emitter: &mut GraphEmitter,
     columns: &CharColumns,
     path: &RelPath,
     res_root: &str,
-    root: Node,
+    root: Node<'t>,
     source: &str,
-) {
-    let mut declarer = Declarer { emitter, columns, source };
+) -> Vec<ClassDecl<'t>> {
+    let mut declarer = Declarer { emitter, columns, source, classes: Vec::new(), owner: None };
     declarer.script(path, res_root, root);
+    declarer.classes
 }
 
-struct Declarer<'a, 'c, 's> {
+struct Declarer<'a, 'c, 's, 't> {
     emitter: &'a mut GraphEmitter,
     columns: &'a CharColumns<'c>,
     source: &'s str,
+    classes: Vec<ClassDecl<'t>>,
+    /// The index in `classes` of the class whose members are being declared.
+    owner: Option<usize>,
 }
 
-impl<'s> Declarer<'_, '_, 's> {
-    fn script(&mut self, path: &RelPath, res_root: &str, root: Node) {
+impl<'s, 't> Declarer<'_, '_, 's, 't> {
+    fn script(&mut self, path: &RelPath, res_root: &str, root: Node<'t>) {
         let mut cursor = root.walk();
         let top: Vec<Node> = root.named_children(&mut cursor).collect();
         let class_name = top.iter().find(|node| node.kind() == "class_name_statement");
@@ -89,14 +105,18 @@ impl<'s> Declarer<'_, '_, 's> {
         // is not for a `res://` path: that node goes without one. Its
         // members keep theirs, rooted at the `res://` segment.
         let spec = match named {
-            Some(_) => NodeSpec::with_path(NodeKind::Type, name, qualified.clone(), range),
-            None => NodeSpec::new(NodeKind::Type, name, qualified.display(), range),
+            Some(_) => NodeSpec::with_path(NodeKind::Type, name.clone(), qualified.clone(), range),
+            None => NodeSpec::new(NodeKind::Type, name.clone(), qualified.display(), range),
         };
         let mut spec = spec.native_kind(native_kind).public();
         spec.signature = self.script_signature(class_name.copied(), extends.copied());
         let header = [class_name, extends].into_iter().flatten().min_by_key(|node| node.start_byte());
         spec.doc_comment = header.and_then(|node| self.doc_above(*node));
-        self.emitter.declare(spec, true);
+        let id = self.emitter.declare(spec, true);
+        let extends =
+            extends.copied().or_else(|| class_name.and_then(|node| node.child_by_field_name("extends")));
+        self.classes.push(ClassDecl { id, name: name.clone(), extends, parent: None });
+        self.owner = Some(0);
         self.members(root, &qualified);
     }
 
@@ -116,7 +136,7 @@ impl<'s> Declarer<'_, '_, 's> {
 
     /// Every class-level declaration among `container`'s children, as members
     /// of `owner`.
-    fn members(&mut self, container: Node, owner: &QualifiedPath) {
+    fn members(&mut self, container: Node<'t>, owner: &QualifiedPath) {
         let mut cursor = container.walk();
         let children: Vec<Node> = container.named_children(&mut cursor).collect();
         for node in children {
@@ -130,10 +150,16 @@ impl<'s> Declarer<'_, '_, 's> {
                     self.header_decl(node, owner, NodeKind::Function, "constructor", Some("_init"));
                 }
                 "class_definition" => {
-                    if let Some(path) = self.header_decl(node, owner, NodeKind::Type, "class", None) {
+                    if let Some((path, id)) = self.header_decl(node, owner, NodeKind::Type, "class", None) {
+                        let name = self.name_of(node).unwrap_or_default().to_string();
+                        let extends = node.child_by_field_name("extends");
+                        let parent = self.owner;
+                        self.classes.push(ClassDecl { id, name, extends, parent });
+                        self.owner = Some(self.classes.len() - 1);
                         if let Some(body) = node.child_by_field_name("body") {
                             self.members(body, &path);
                         }
+                        self.owner = parent;
                     }
                 }
                 "enum_definition" => self.enum_definition(node, owner),
@@ -161,7 +187,7 @@ impl<'s> Declarer<'_, '_, 's> {
     fn enum_definition(&mut self, node: Node, owner: &QualifiedPath) {
         let parent = if node.child_by_field_name("name").is_some() {
             match self.header_decl(node, owner, NodeKind::Type, "enum", None) {
-                Some(path) => path,
+                Some((path, _)) => path,
                 None => return,
             }
         } else {
@@ -191,7 +217,8 @@ impl<'s> Declarer<'_, '_, 's> {
 
     /// A declaration with a body (function, constructor, class, enum): its
     /// signature is its header, up to its return type,
-    /// parameters, `extends` or name, whichever comes last. Returns its path.
+    /// parameters, `extends` or name, whichever comes last. Returns its path
+    /// and id.
     fn header_decl(
         &mut self,
         node: Node,
@@ -199,7 +226,7 @@ impl<'s> Declarer<'_, '_, 's> {
         kind: NodeKind,
         native_kind: &str,
         fixed_name: Option<&str>,
-    ) -> Option<QualifiedPath> {
+    ) -> Option<(QualifiedPath, String)> {
         // The header ends at its last own part, not at the body's start: a
         // body the parser recovered from an error can start lines later.
         let end = ["return_type", "parameters", "extends", "name"]
@@ -211,8 +238,8 @@ impl<'s> Declarer<'_, '_, 's> {
         self.declare(node, owner, kind, native_kind, fixed_name, signature)
     }
 
-    /// Emits one member of `owner` and returns its path; `None` when the
-    /// parser recovered a declaration without a name.
+    /// Emits one member of `owner` and returns its path and id; `None` when
+    /// the parser recovered a declaration without a name.
     fn declare(
         &mut self,
         node: Node,
@@ -221,7 +248,7 @@ impl<'s> Declarer<'_, '_, 's> {
         native_kind: &str,
         fixed_name: Option<&str>,
         signature: String,
-    ) -> Option<QualifiedPath> {
+    ) -> Option<(QualifiedPath, String)> {
         let name = match fixed_name {
             Some(name) => name,
             None => self.name_of(node)?,
@@ -241,8 +268,8 @@ impl<'s> Declarer<'_, '_, 's> {
             .public()
             .signature(rendered.join(" "));
         spec.doc_comment = self.doc_above(top);
-        self.emitter.declare(spec, true);
-        Some(path)
+        let id = self.emitter.declare(spec, true);
+        Some((path, id))
     }
 
     /// A `var`/`const` signature: its annotations, keywords, name and
@@ -257,7 +284,7 @@ impl<'s> Declarer<'_, '_, 's> {
 
     /// The standalone `annotation` siblings on the lines directly above
     /// `node`, top first.
-    fn attached_annotations<'t>(&self, node: Node<'t>) -> Vec<Node<'t>> {
+    fn attached_annotations<'n>(&self, node: Node<'n>) -> Vec<Node<'n>> {
         let mut found = Vec::new();
         let mut row = node.start_position().row;
         let mut previous = node.prev_named_sibling();

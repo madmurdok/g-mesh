@@ -855,6 +855,8 @@ version = "4.43.0"
 dependencies = [
  "anyhow",
  "g-mesh-plugin-sdk",
+ "serde",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-gdscript",
 ]

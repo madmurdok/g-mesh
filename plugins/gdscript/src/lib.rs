@@ -3,6 +3,7 @@
 //! design is `docs/design/GM-755-gdscript-plugin.md`.
 
 pub mod extractor;
+pub mod project;
 pub mod syntax;
 
 /// The language this plugin answers for; equals `plugin.toml`'s `language`.

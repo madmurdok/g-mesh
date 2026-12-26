@@ -1,9 +1,10 @@
 use g_mesh_plugin_sdk::{Extractor, FileGraph, RelPath};
 
 use super::GdExtractor;
+use crate::project::ProjectContext;
 
 fn extract(source: &str) -> FileGraph {
-    GdExtractor.extract(&(), &RelPath::new("scripts/player.gd"), source)
+    GdExtractor.extract(&ProjectContext::default(), &RelPath::new("scripts/player.gd"), source)
 }
 
 #[test]
