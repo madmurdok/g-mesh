@@ -46,7 +46,7 @@ ISOLATED='test(=daemon::registry::tests::two_languages_spawn_at_the_same_time_ra
 
 # The sections whose tests are (partly) a lib: the g-mesh lib, and the
 # plugin, sdk, sdk-lsp and wire crates' libs.
-LIB_SECTIONS=" core-mcp core-daemon core-cli core-graph core-rest sdk sdk-lsp plugin-typescript plugin-rust plugin-python wire "
+LIB_SECTIONS=" core-mcp core-daemon core-cli core-graph core-rest sdk sdk-lsp plugin-typescript plugin-rust plugin-python plugin-gdscript wire "
 
 # Seconds the one-process lib run may take before it is killed: libtest has
 # no per-test timeout.

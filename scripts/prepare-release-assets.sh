@@ -154,7 +154,7 @@ while IFS= read -r line; do
 done < <(bash "$REPO_ROOT/scripts/build-targets.sh" --plugins)
 
 # Asserted separately from the name list, so that dropping a language from
-# BUNDLED_PLUGINS (and with it from the build and the names) still shows up as
+# PUBLISHED_PLUGINS (and with it from the build and the names) still shows up as
 # a different number here.
 expected_archives=$((${#targets[@]} * (1 + ${#plugins[@]})))
 log "${#targets[@]} target(s) x (1 + ${#plugins[@]} plugin(s)) = $expected_archives archives"

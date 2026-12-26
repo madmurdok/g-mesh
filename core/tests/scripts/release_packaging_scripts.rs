@@ -457,7 +457,7 @@ fn the_cargo_bundle_refuses_a_language_it_does_not_bundle() {
         let output = bundle.run(language_arg, HOST);
         assert_eq!(output.status.code(), Some(1), "{language_arg:?}\n{}", describe(&output));
         assert!(
-            stderr_of(&output).contains("usage: bundle-cargo-plugin.sh <rust|python>"),
+            stderr_of(&output).contains("usage: bundle-cargo-plugin.sh <rust|python|gdscript>"),
             "{language_arg:?}\n{}",
             describe(&output)
         );
@@ -874,7 +874,7 @@ fn asset_names_list_the_main_pair_then_one_pair_per_plugin_in_plugins_order() {
         assert_eq!(build_targets_query(&["--asset-names", &target]), expected, "--asset-names {target}");
         expected_all.extend(expected);
     }
-    assert_eq!(expected_all.len(), 40, "4 targets x (1 + 4 plugins) x 2");
+    assert_eq!(expected_all.len(), 48, "4 targets x (1 + 5 plugins) x 2");
     assert_eq!(build_targets_query(&["--asset-names"]), expected_all);
 }
 
@@ -893,7 +893,7 @@ fn a_windows_plugin_asset_is_a_tar_gz_beside_a_zip_main_archive() {
 /// Behaviour 11: every language core catalogues (and prints an install
 /// command for) is bundled and published as an asset, and nothing else is.
 ///
-/// Control: drop `python` from `BUNDLED_PLUGINS` - this fails.
+/// Control: drop `python` from `PLUGINS` - this fails.
 #[test]
 fn bundled_plugins_are_the_catalogue_languages() {
     let bundled = build_targets_query(&["--plugins"]);
@@ -998,12 +998,12 @@ fn prepare_release_assets_blesses_a_complete_release_with_plugin_assets() {
     let output = run_prepare(dist.path());
     assert!(output.status.success(), "{}", describe(&output));
     assert!(
-        stdout_of(&output).contains("4 target(s) x (1 + 4 plugin(s)) = 20 archives"),
+        stdout_of(&output).contains("4 target(s) x (1 + 5 plugin(s)) = 24 archives"),
         "{}",
         describe(&output)
     );
     let sums = fs::read_to_string(dist.path().join("SHA256SUMS")).unwrap();
-    assert_eq!(sums.lines().count(), 20, "{sums}");
+    assert_eq!(sums.lines().count(), 24, "{sums}");
     for target in build_targets_query(&["--list"]) {
         for lang in build_targets_query(&["--plugins"]) {
             let asset = plugin_asset_name(&lang, &target);
@@ -1565,12 +1565,12 @@ fn plugin_languages_listed_on(line: &str, languages: &[String]) -> Vec<String> {
 /// release.yml reads the plugin list from `build-targets.sh --plugins`: no
 /// line of it lists two or more plugin languages itself.
 ///
-/// Control: restore `foreach ($lang in @('typescript', 'go', 'rust', 'python'))`
+/// Control: restore `foreach ($lang in @('typescript', 'go', 'rust', 'python', 'gdscript'))`
 /// in the install-latest job - this fails.
 #[test]
 fn the_release_workflow_lists_no_plugin_languages_of_its_own() {
     let languages = build_targets_query(&["--plugins"]);
-    let probe = "foreach ($lang in @('typescript', 'go', 'rust', 'python')) {";
+    let probe = "foreach ($lang in @('typescript', 'go', 'rust', 'python', 'gdscript')) {";
     assert_eq!(
         plugin_languages_listed_on(probe, &languages).len(),
         languages.len(),
