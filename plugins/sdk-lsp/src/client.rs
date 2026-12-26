@@ -1004,4 +1004,122 @@ mod tests {
         }
         assert_eq!(read(), "1");
     }
+
+    /// A client around a process that never speaks (`cat`), with the
+    /// handshake skipped: the two clocks `may_be_stale` reads are set by hand.
+    #[cfg(unix)]
+    fn bare_client(on_demand: bool) -> LspClient {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cat can be spawned");
+        let stdin = child.stdin.take().expect("stdin was piped");
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        LspClient {
+            language: "test".to_string(),
+            child: Arc::new(Mutex::new(child)),
+            stdin,
+            incoming,
+            next_id: 1,
+            settings: BTreeMap::new(),
+            encoding: PositionEncoding::Utf16,
+            active_progress: BTreeMap::new(),
+            idle_since: Some(Instant::now()),
+            edited_at: None,
+            settled: on_demand,
+            on_demand,
+            closed: false,
+            warmed_up: false,
+            quiescent_signal: false,
+            client_watches_files: false,
+            quiescent: None,
+            reloading: false,
+        }
+    }
+
+    /// Puts a progress token in flight, as `$/progress` `begin` does.
+    #[cfg(unix)]
+    fn open_progress(client: &mut LspClient) {
+        client.active_progress.insert("t".to_string(), ());
+        client.idle_since = None;
+    }
+
+    #[cfg(unix)]
+    fn ago(seconds: u64) -> Instant {
+        Instant::now().checked_sub(Duration::from_secs(seconds)).expect("the clock has run this long")
+    }
+
+    /// An on-demand server's empty answer is judged by the edit clock alone:
+    /// stale inside one settle of the last edit, believed after it, and
+    /// believed when nothing was ever sent - whether or not a progress token
+    /// is open.
+    ///
+    /// Control: make the on-demand branch of `may_be_stale` return
+    /// `!self.quiet_for(settle)`.
+    #[cfg(unix)]
+    #[test]
+    fn an_on_demand_client_reads_the_edit_clock_and_not_its_progress() {
+        let settle = Duration::from_secs(1);
+        let mut client = bare_client(true);
+        open_progress(&mut client);
+        assert!(!client.may_be_stale(settle), "nothing was ever edited");
+
+        client.edited_at = Some(ago(5));
+        assert!(!client.may_be_stale(settle), "a settle has passed since the edit, progress open");
+        assert!(client.may_be_stale(Duration::from_secs(60)), "inside the window of a longer settle");
+
+        client.active_progress.clear();
+        client.idle_since = Some(ago(0));
+        assert!(!client.may_be_stale(settle), "progress closing does not make the answer stale");
+    }
+
+    /// An indexed server's empty answer is stale until the server has been
+    /// quiet for a whole settle, whatever the edit clock says.
+    ///
+    /// Control: make the indexed branch of `may_be_stale` return `false`.
+    #[cfg(unix)]
+    #[test]
+    fn an_indexed_client_reads_its_quiet_period_and_not_the_edit_clock() {
+        let settle = Duration::from_secs(1);
+        let mut client = bare_client(false);
+        client.edited_at = Some(ago(5));
+        open_progress(&mut client);
+        assert!(client.may_be_stale(settle), "progress is open");
+
+        client.active_progress.clear();
+        client.idle_since = Some(ago(0));
+        assert!(client.may_be_stale(settle), "quiet for less than a settle");
+
+        client.idle_since = Some(ago(5));
+        assert!(!client.may_be_stale(settle), "quiet for longer than a settle");
+        client.edited_at = None;
+        assert!(!client.may_be_stale(settle), "an indexed server has no edit clock to read");
+    }
+
+    /// `mark_edited` restarts the edit clock even while a progress token is
+    /// open, and leaves the open token open.
+    ///
+    /// Control: in `mark_edited`, set `edited_at` only inside the
+    /// `if self.idle_since.is_some()` branch.
+    #[cfg(unix)]
+    #[test]
+    fn mark_edited_restarts_the_edit_clock_while_progress_is_open() {
+        let settle = Duration::from_secs(60);
+        let mut client = bare_client(true);
+        open_progress(&mut client);
+        client.edited_at = Some(ago(120));
+        assert!(!client.may_be_stale(settle), "sanity: the old edit is outside the window");
+
+        client.mark_edited();
+        assert!(client.may_be_stale(settle), "the edit restarted the clock");
+        assert!(client.idle_since.is_none(), "an open token stays open");
+
+        let mut idle = bare_client(false);
+        idle.idle_since = Some(ago(120));
+        assert!(idle.quiet_for(settle), "sanity: quiet before the edit");
+        idle.mark_edited();
+        assert!(!idle.quiet_for(settle), "an edit ends a quiet period that predates it");
+    }
 }
