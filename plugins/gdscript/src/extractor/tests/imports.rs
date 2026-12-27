@@ -150,3 +150,15 @@ fn an_engine_class_draws_no_import_and_no_supertype() {
     .extract("a.gd");
     assert!(graph.edges.iter().all(|edge| !matches!(edge.kind, EdgeKind::Imports | EdgeKind::SupertypeOf)));
 }
+
+#[test]
+fn extends_a_scene_path_is_not_a_script_and_draws_no_edge() {
+    let fixture = Fixture::new(&[
+        GODOT,
+        ("game/ui/hud.tscn", "[gd_scene format=3]\n\n[node name=\"Hud\" type=\"Node\"]\n"),
+        ("game/ui/by_scene.gd", "extends \"res://ui/hud.tscn\"\n"),
+    ]);
+    let graph = fixture.extract("game/ui/by_scene.gd");
+    assert_eq!(edges(&graph, EdgeKind::SupertypeOf), set(&[]));
+    assert_eq!(imports(&graph), set(&[]));
+}

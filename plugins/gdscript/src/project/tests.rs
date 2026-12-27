@@ -422,3 +422,29 @@ fn an_instance_cycle_does_not_loop_the_scene_selection() {
     let node = fixture.model.node_script("game/a.tscn", &Default::default(), "B/A/B/A/B");
     assert_eq!(node, None);
 }
+
+/// Runs `work` on its own thread so a lookup that loops fails the test
+/// instead of hanging it.
+fn returns_within_seconds<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.recv_timeout(std::time::Duration::from_secs(5)).expect("the node lookup did not return")
+}
+
+#[test]
+fn root_instance_and_inherited_scene_cycles_that_keep_the_node_path_end() {
+    let found = returns_within_seconds(|| {
+        let fixture = Fixture::new(&[
+            ("game/project.godot", ""),
+            ("game/a.tscn", "[ext_resource type=\"PackedScene\" path=\"res://b.tscn\" id=\"1\"]\n\n[node name=\"A\" instance=ExtResource(\"1\")]\n"),
+            ("game/b.tscn", "[ext_resource type=\"PackedScene\" path=\"res://a.tscn\" id=\"1\"]\n\n[node name=\"B\" instance=ExtResource(\"1\")]\n"),
+        ]);
+        ["game/a.tscn", "game/b.tscn"].map(|scene| {
+            let own = &fixture.model.scenes[scene];
+            [".", "Missing"].map(|node| fixture.model.node_script(scene, own, node))
+        })
+    });
+    assert_eq!(found, [[None, None], [None, None]]);
+}

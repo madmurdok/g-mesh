@@ -162,6 +162,21 @@ fn an_instance_cycle_ends_and_still_emits_the_scene_s_own_edges() {
 }
 
 #[test]
+fn a_connection_in_scenes_that_root_instance_each_other_draws_no_edge_and_returns() {
+    let a = "[ext_resource type=\"PackedScene\" path=\"res://b.tscn\" id=\"1\"]\n\n[node name=\"A\" instance=ExtResource(\"1\")]\n\n[node name=\"Kid\" parent=\".\"]\n\n[connection signal=\"s\" from=\"Kid\" to=\".\" method=\"m\"]\n\n[connection signal=\"s\" from=\"Kid\" to=\"Missing\" method=\"m\"]\n";
+    let b = "[ext_resource type=\"PackedScene\" path=\"res://a.tscn\" id=\"1\"]\n\n[node name=\"B\" instance=ExtResource(\"1\")]\n";
+    let graph = std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let fixture = Fixture::new(&[GODOT, ("game/a.tscn", a), ("game/b.tscn", b)]);
+            let _ = sender.send(edges(&fixture.extract("game/a.tscn"), EdgeKind::References));
+        });
+        receiver.recv_timeout(std::time::Duration::from_secs(5)).expect("the extraction did not return")
+    });
+    assert!(graph.is_empty());
+}
+
+#[test]
 fn a_scene_with_no_edges_has_only_its_file_node() {
     let fixture =
         Fixture::new(&[GODOT, ("game/s.tscn", "[gd_scene format=3]\n\n[node name=\"N\" type=\"Node\"]\n")]);
