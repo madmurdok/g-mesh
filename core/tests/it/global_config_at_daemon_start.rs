@@ -13,9 +13,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon::identity::project_hash;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::paths::HOME_ENV;
+use g_mesh::testkit::paths::state_dir::project_hash;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::paths::HOME_ENV;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
 use tokio::process::Command;
@@ -46,7 +46,7 @@ impl Harness {
     }
 
     fn log_text(&self) -> String {
-        fs::read_to_string(self.state_dir().join(g_mesh::shim::DAEMON_LOG_FILE)).unwrap_or_default()
+        fs::read_to_string(self.state_dir().join(g_mesh::testkit::shim::DAEMON_LOG_FILE)).unwrap_or_default()
     }
 }
 
@@ -66,12 +66,12 @@ async fn a_broken_global_config_and_a_bad_idle_value_are_logged_at_daemon_start(
             .arg("mcp-shim")
             .current_dir(&root)
             .env(HOME_ENV, &home)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env_remove(g_mesh::shim::DAEMON_LOG_ENV)
-            .env_remove(g_mesh::knobs::EMBEDDING_CACHE.name)
-            .env_remove(g_mesh::knobs::RERANK.name)
-            .env(g_mesh::knobs::CORE_IDLE_MS.name, "abc")
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::DAEMON_LOG_ENV)
+            .env_remove(g_mesh::testkit::knobs::EMBEDDING_CACHE.name)
+            .env_remove(g_mesh::testkit::knobs::RERANK.name)
+            .env(g_mesh::testkit::knobs::CORE_IDLE_MS.name, "abc")
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("the shim must reach the daemon");

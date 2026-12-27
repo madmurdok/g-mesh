@@ -794,24 +794,24 @@ impl CoreActivity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Orphaned {
     /// The canonicalized project root, under which every path this daemon serves lives, is gone.
-    ProjectRootGone(PathBuf),
+    ProjectRoot(PathBuf),
     /// The executable this process was started from is gone, so no shim can
     /// compare its build (`daemon::build_stamp` reads that file's mtime).
-    ExecutableGone(PathBuf),
+    Executable(PathBuf),
     /// The process named by [`LIFELINE_PID_ENV`] (a test run) is gone.
-    LifelineGone(u32),
+    Lifeline(u32),
 }
 
 impl fmt::Display for Orphaned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ProjectRootGone(path) => {
+            Self::ProjectRoot(path) => {
                 write!(f, "the project root {} no longer exists", path.display())
             }
-            Self::ExecutableGone(path) => {
+            Self::Executable(path) => {
                 write!(f, "the executable this daemon was started from ({}) no longer exists", path.display())
             }
-            Self::LifelineGone(pid) => {
+            Self::Lifeline(pid) => {
                 write!(f, "the lifeline process {pid} ({LIFELINE_PID_ENV}) is no longer running")
             }
         }
@@ -831,15 +831,15 @@ pub fn orphan_check(
     lifeline: Option<u32>,
 ) -> Option<Orphaned> {
     if is_definitely_gone(project_root) {
-        return Some(Orphaned::ProjectRootGone(project_root.to_path_buf()));
+        return Some(Orphaned::ProjectRoot(project_root.to_path_buf()));
     }
     if let Ok(exe) = exe {
         if is_definitely_gone(&exe) {
-            return Some(Orphaned::ExecutableGone(exe));
+            return Some(Orphaned::Executable(exe));
         }
     }
     match lifeline {
-        Some(pid) if !crate::process::is_alive(pid) => Some(Orphaned::LifelineGone(pid)),
+        Some(pid) if !crate::process::is_alive(pid) => Some(Orphaned::Lifeline(pid)),
         _ => None,
     }
 }
@@ -960,7 +960,7 @@ pub fn supervise(
 }
 
 /// Why [`supervise`] returned `Ok`: the caller purges the state directory
-/// only for [`Orphaned::ProjectRootGone`], after it has released the
+/// only for [`Orphaned::ProjectRoot`], after it has released the
 /// singleton lock (see [`purge_state_dir`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Exit {
@@ -1004,7 +1004,7 @@ fn end_process_group() {
 /// `stop` wait on) is not held up for long.
 const PURGE_LOCK_WAIT: Duration = Duration::from_secs(10);
 
-/// On [`Orphaned::ProjectRootGone`], deletes this daemon's whole state
+/// On [`Orphaned::ProjectRoot`], deletes this daemon's whole state
 /// directory (GM-524 D1): the index and every lock and log file of a project
 /// that no longer exists. Called by `daemon::run` and `front::run` after the
 /// singleton lock is dropped, so the directory is judged by exactly the rules
@@ -1026,7 +1026,7 @@ const PURGE_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// when this returns the directory is gone, or was kept for the reason logged:
 /// the purge never runs on after the process exits.
 pub fn purge_state_dir(state_dir: &Path, exit: &Exit) {
-    let Exit::Orphaned(Orphaned::ProjectRootGone(root)) = exit else {
+    let Exit::Orphaned(Orphaned::ProjectRoot(root)) = exit else {
         return;
     };
     if cfg!(windows) {

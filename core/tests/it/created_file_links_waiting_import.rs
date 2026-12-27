@@ -297,7 +297,7 @@ fn dangling(harness: &Harness) -> i64 {
 
 /// Files owed a re-extract (`reextract_owed_files`), sorted.
 fn owed(harness: &Harness) -> Vec<String> {
-    let owed = harness.conn.with(g_mesh::storage::schema::owed_reextracts).unwrap();
+    let owed = harness.conn.with(g_mesh::testkit::storage::schema::owed_reextracts).unwrap();
     owed.into_iter().flat_map(|(_, _, files)| files).collect()
 }
 

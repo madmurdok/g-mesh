@@ -13,12 +13,11 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Output};
 
-use g_mesh::daemon;
-use g_mesh::daemon::bulk_index::ABSENT_COUNT_OFF_ENV;
-use g_mesh::languages::LanguageOutcome;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index::ABSENT_COUNT_OFF_ENV;
+use g_mesh::testkit::languages::LanguageOutcome;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::schema;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -68,7 +67,7 @@ impl Project {
             .arg("init")
             .current_dir(self.root())
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
             .env_remove(ABSENT_COUNT_OFF_ENV);
         for (key, value) in envs {
             command.env(key, value);
@@ -90,7 +89,9 @@ impl Drop for Project {
         if let Ok(path) = StateDir::of(self.root()).map(|sd| sd.pid_file()) {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -220,7 +221,7 @@ fn init_with_only_absent_plugins_exits_0_and_the_count_can_be_switched_off() {
             .arg("reindex")
             .current_dir(project.root())
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins.path())
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
             .env(ABSENT_COUNT_OFF_ENV, "1");
         command.output().expect("failed to run `g-mesh reindex`")
     };
@@ -249,10 +250,10 @@ fn shim(root: &Path, plugins: &Path) -> TokioChildProcess {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&root)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by the daemon the shim bootstraps.
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", &plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR);
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR);
     }))
     .expect("failed to spawn the shim")
 }
@@ -290,7 +291,9 @@ async fn the_daemon_answers_for_the_other_language_when_one_plugin_binary_is_mis
     client.cancel().await.expect("failed to shut the first client down");
 
     assert!(
-        StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap(),
+        StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap(),
         "the daemon keeps serving"
     );
     let second = ().serve(shim(project.root(), plugins.path())).await.expect("a second session must connect");
@@ -407,14 +410,16 @@ fn start_daemon(project: &Project, plugins: &Path) -> std::process::Child {
         .arg(project.root())
         .current_dir(project.root())
         .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins)
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("failed to spawn the daemon");
     common::wait_for("the daemon to listen", common::startup_timeout(), || {
-        StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(false)
+        StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap_or(false)
     });
     child
 }
@@ -602,14 +607,16 @@ fn the_daemons_log_line_for_a_failed_language_is_its_whole_chain_on_one_line() {
         .arg(project.root())
         .current_dir(project.root())
         .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins.path())
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(&log).expect("failed to create the stderr file"))
         .spawn()
         .expect("failed to spawn the daemon");
     common::wait_for("the daemon to listen", common::startup_timeout(), || {
-        StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(false)
+        StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap_or(false)
     });
     // The log line is written before the phase leaves `indexing`.
     common::wait_until_phase(project.root(), "ready");
@@ -679,7 +686,8 @@ fn status_reports_each_languages_outcome_in_light_and_full_json() {
     let (plugins, binary) = common::rust_and_missing_python_plugin_root();
     let init = project.init(plugins.path(), &[]);
     assert_eq!(init.status.code(), Some(2), "{}", describe(&init));
-    let discovered = daemon::manifest::discover(&[plugins.path().to_path_buf()]).expect("discovery");
+    let discovered =
+        g_mesh::testkit::plugin_manifest::discover(&[plugins.path().to_path_buf()]).expect("discovery");
     let version = |language: &str| discovered.manifests[language].plugin_version.clone();
 
     let light = status_json(&project, plugins.path(), &["--json"]);

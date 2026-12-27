@@ -10,9 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -111,7 +111,10 @@ async fn a_real_mcp_client_discovers_and_calls_the_tool_surface_through_the_shim
         cmd.lifeline();
         // `kill_on_drop`, because a shim that outlives the test wedges the
         // whole process on Windows (GM-249 - see `common::kill_and_wait`).
-        cmd.kill_on_drop(true).arg("mcp-shim").current_dir(&root).env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+        cmd.kill_on_drop(true)
+            .arg("mcp-shim")
+            .current_dir(&root)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
 

@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, Output, Stdio};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -102,14 +102,16 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -141,9 +143,9 @@ fn command(cwd: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> StdCo
     cmd.lifeline()
         .args(args)
         .current_dir(cwd)
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         // No real model: keeps the embedding pass a no-op.
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     for (key, value) in env {
         cmd.env(key, value);
     }
@@ -199,7 +201,10 @@ fn container_ids(root: &Path) -> BTreeSet<String> {
 async fn get_dependencies(root: &Path, files: &[&str]) -> BTreeMap<String, (BTreeSet<String>, usize)> {
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
-        cmd.kill_on_drop(true).arg("mcp-shim").current_dir(root).env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+        cmd.kill_on_drop(true)
+            .arg("mcp-shim")
+            .current_dir(root)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");
@@ -290,7 +295,7 @@ async fn deps_on_a_cold_ts_rust_python_project_matches_get_dependencies_and_reru
     let first = run(
         project.root(),
         &["deps", "--json"],
-        &[(g_mesh::shim::PROJECT_DIR_ENV, folder.path().as_os_str())],
+        &[(g_mesh::testkit::shim::PROJECT_DIR_ENV, folder.path().as_os_str())],
     );
     let doc = document(&first);
     assert!(stderr(&first).contains(COLD_START_LINE), "a cold run bootstraps a daemon: {}", stderr(&first));
@@ -426,7 +431,7 @@ fn nothing_indexed_exits_0_with_no_languages() {
     let output = run(
         project.root(),
         &["deps", "--json"],
-        &[(g_mesh::daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, no_plugins.path().as_os_str())],
+        &[(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, no_plugins.path().as_os_str())],
     );
     let doc = document(&output);
     assert_eq!(doc["languages"], json!([]), "{doc}");
@@ -443,7 +448,7 @@ fn a_failed_walk_exits_4_with_nothing_on_stdout() {
     let output = run(
         project.root(),
         &["deps", "--json"],
-        &[(g_mesh::daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugin_root.path().as_os_str())],
+        &[(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugin_root.path().as_os_str())],
     );
     assert_exit(&output, 4);
     assert!(output.stdout.is_empty(), "no document on failure");
@@ -464,7 +469,7 @@ fn a_timeout_exits_5_and_leaves_the_daemon_indexing() {
     let mut waiting: Child = command(
         project.root(),
         &["deps", "--json", "--timeout", "0"],
-        &[(g_mesh::daemon::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str())],
+        &[(g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str())],
     )
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
@@ -510,7 +515,7 @@ fn a_short_timeout_on_a_cold_project_exits_5_after_starting_the_walk() {
     let output = run(
         project.root(),
         &["deps", "--json", "--timeout", "1"],
-        &[(g_mesh::daemon::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str())],
+        &[(g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str())],
     );
     assert_exit(&output, 5);
     assert!(output.stdout.is_empty(), "no document on a timeout");

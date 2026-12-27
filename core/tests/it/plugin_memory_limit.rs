@@ -101,16 +101,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::config::{self, PluginConfig, ProjectConfig};
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::lifecycle::PluginSupervisor;
-use g_mesh::daemon::manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
-use g_mesh::daemon::memory::process_tree_sample;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::config::{self, PluginConfig, ProjectConfig};
+use g_mesh::testkit::daemon::process_tree_sample;
+use g_mesh::testkit::daemon::PluginSupervisor;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
 use rusqlite::Connection;
@@ -705,7 +705,7 @@ async fn the_generated_mcp_instructions_reflect_a_real_suspended_rust() {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");

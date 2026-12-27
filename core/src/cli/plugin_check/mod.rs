@@ -59,7 +59,6 @@ use crate::plugin_manifest::{plain_spelling, read_manifest, PluginManifest};
 use crate::protocol::ndjson::BulkItem;
 use crate::storage::index_store::IndexStore;
 pub use report::{CheckResult, Outcome, Report, Section};
-pub use session::{MARKER_DIR_ENV, SEMANTIC_ENGINE_MARKER};
 
 #[derive(Debug, Args)]
 pub struct PluginCheckArgs {

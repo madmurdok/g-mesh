@@ -23,9 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -120,10 +119,10 @@ impl Harness {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
-                .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         }))
         .expect("failed to spawn the shim");
         ().serve(transport).await.expect("the shim must reach the daemon")
@@ -136,7 +135,7 @@ impl Harness {
         let path = project_dir(self.root()).unwrap().join("index.db");
         let conn = Connection::open(path).unwrap();
         conn.execute("UPDATE meta SET semanticPassAt = NULL WHERE id = 1", []).unwrap();
-        assert!(!g_mesh::storage::schema::semantic_pass_completed(&conn).unwrap());
+        assert!(!g_mesh::testkit::storage::schema::semantic_pass_completed(&conn).unwrap());
     }
 
     /// This start's daemon log so far.
@@ -224,7 +223,7 @@ impl Index {
     }
 
     fn semantic_pass_completed(&self) -> bool {
-        g_mesh::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
+        g_mesh::testkit::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
     }
 
     /// Paths of every `File` node. A failed read (a swap in flight) reads as

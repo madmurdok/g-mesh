@@ -44,8 +44,8 @@
 #   every core section; with `--narrow` a `core-mcp/src/` path selects as
 #   above. Its lib tests run in `core-mcp`.
 # - SCRIPTS_CLOSURE holds every core source file the `g-mesh::scripts` tests
-#   reach (they use only `plugin_manifest::read_manifest` and
-#   `languages::CATALOGUE`); a new core use in core/tests/scripts extends it.
+#   reach (through `testkit.rs`, they use only `plugin_manifest::read_manifest`
+#   and `languages::CATALOGUE`); a new core use in core/tests/scripts extends it.
 # - A change under `scripts/` selects `core-scripts`, in both modes: those
 #   tests read scripts/.
 # - A plugin change selects that plugin's section and every core section, never
@@ -190,7 +190,7 @@ classify() {
 	core-mcp/src/*) if [ -n "$narrow" ]; then add core-mcp core-it; else add "${CORE[@]}"; fi ;;
 	core-mcp/*) add "${CORE[@]}" ;;
 	# SCRIPTS_CLOSURE
-	core/src/lib.rs | core-index/src/lib.rs | core/src/log.rs | core-index/src/languages.rs | core-index/src/languages/* | \
+	core/src/lib.rs | core/src/testkit.rs | core-index/src/lib.rs | core/src/log.rs | core-index/src/languages.rs | core-index/src/languages/* | \
 		core-index/src/plugin_manifest.rs | core-index/src/plugin_manifest/* | core/src/project_walk.rs | \
 		core-index/src/storage/language_outcome.rs | \
 		core-index/src/link/symbol_links.rs | core-index/src/link/symbol_links/* | core/src/protocol/*)

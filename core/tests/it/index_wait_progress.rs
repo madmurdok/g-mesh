@@ -27,12 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon::bulk_index::WALK_HOLD_FILE_ENV;
-use g_mesh::ipc;
-use g_mesh::mcp::{INDEX_WAIT_CAP_ENV, PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::mcp::{INDEX_WAIT_CAP_ENV, PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock,
     ProgressNotificationParam,
@@ -149,13 +149,13 @@ impl Project {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
                 .env(WALK_HOLD_FILE_ENV, &hold)
                 .env(TRACE_CALLS_ENV, "1")
                 .env(PROGRESS_INTERVAL_ENV, "200")
                 // No real model: keeps the embedding backfill pass a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             for (key, value) in &env {
                 cmd.env(key, value);
             }
@@ -170,14 +170,16 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -325,7 +327,7 @@ async fn a_waiting_call_without_a_token_gets_no_notifications_and_the_full_answe
     let bootstrap = project.connect((), &[]).await;
 
     let endpoint = StateDir::of(project.root())
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .expect("the daemon must have an endpoint");
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

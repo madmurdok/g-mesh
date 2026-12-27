@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::ingest::apply::HOLD_COMPUTE_FILE_ENV;
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::ingest::HOLD_COMPUTE_FILE_ENV;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -123,7 +123,7 @@ fn init_project(root: &Path) {
     let status = Command::new(BIN)
         .arg("init")
         .current_dir(root)
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -141,7 +141,7 @@ fn spawn_daemon(project: &mut Project, hold_file: &Path) {
         .arg("--project-root")
         .arg(project.root())
         .env(HOLD_COMPUTE_FILE_ENV, hold_file)
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -328,7 +328,7 @@ fn a_caller_is_listed_once_while_the_first_edit_of_a_file_holds_both_its_call_ed
         StateDir::of(project.root()).map(|sd| sd.pid_file()).expect("failed to resolve the pid file path");
     common::wait_for("the daemon to start listening", common::startup_timeout(), || pid_file.exists());
     let endpoint = StateDir::of(project.root())
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .expect("failed to resolve the daemon's endpoint");
     common::wait_until_indexed(project.root());
 

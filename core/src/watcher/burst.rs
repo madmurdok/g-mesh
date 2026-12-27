@@ -44,17 +44,10 @@ impl BurstBatcher {
     /// batcher tracks one shared timer for the whole batch, not per-path -
     /// it's accepted purely so callers can identify/trace which file each
     /// diff came from.
-    pub fn record(&mut self, path: PathBuf, diff: Diff) {
-        self.record_at(path, diff, Instant::now());
-    }
-
-    /// [`record`](Self::record) with the clock supplied rather than read.
     ///
-    /// The three `_at` methods exist so the tests can decide *what time it is*
-    /// instead of sleeping and hoping. The window logic is a function of
-    /// timestamps; sleeping made it a function of the scheduler too, and the
-    /// `aarch64-apple-darwin` runner overshot a 30ms sleep past a 50ms window
-    /// and failed a test that is not about sleeping at all (GM-245).
+    /// The clock is supplied rather than read, as in the other `_at` methods:
+    /// the window logic is a function of timestamps only, so tests decide
+    /// what time it is instead of sleeping.
     fn record_at(&mut self, _path: PathBuf, diff: Diff, now: Instant) {
         self.pending.upsert_nodes.extend(diff.upsert_nodes);
         self.pending.delete_node_ids.extend(diff.delete_node_ids);
@@ -66,10 +59,6 @@ impl BurstBatcher {
     /// True once there is at least one pending diff *and* the shared
     /// window has elapsed since the last recorded event - the trailing-edge
     /// condition meaning the burst has gone quiet and is safe to flush.
-    pub fn ready_to_flush(&self) -> bool {
-        self.ready_to_flush_at(Instant::now())
-    }
-
     fn ready_to_flush_at(&self, now: Instant) -> bool {
         match self.last_seen {
             Some(seen) => !self.pending.is_empty() && now.duration_since(seen) >= self.window,
@@ -77,16 +66,12 @@ impl BurstBatcher {
         }
     }
 
-    /// If `ready_to_flush`, applies the accumulated batch to `conn` via
+    /// If `ready_to_flush_at`, applies the accumulated batch to `conn` via
     /// `apply_diff` - a single SQLite transaction covering every file's
     /// diff folded in since the last flush - and clears the batch. Returns
     /// whether a flush happened. A no-op (returns `Ok(false)`) if the batch
     /// isn't ready yet, mirroring `Debouncer::drain_ready`'s "returns and
     /// clears only when ready" pattern.
-    pub fn flush_if_ready(&mut self, conn: &mut Connection) -> Result<bool> {
-        self.flush_if_ready_at(conn, Instant::now())
-    }
-
     fn flush_if_ready_at(&mut self, conn: &mut Connection, now: Instant) -> Result<bool> {
         if !self.ready_to_flush_at(now) {
             return Ok(false);

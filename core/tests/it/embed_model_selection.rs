@@ -10,7 +10,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use g_mesh::paths::state_dir::project_hash;
+use g_mesh::testkit::paths::state_dir::project_hash;
 
 use crate::common::IsolatedHome;
 
@@ -89,7 +89,7 @@ impl Setup {
         for name in SELECTION_ENV {
             command.env_remove(name);
         }
-        command.env(g_mesh::paths::HOME_ENV, &self.home.dir).env("HOME", self.user_home());
+        command.env(g_mesh::testkit::paths::HOME_ENV, &self.home.dir).env("HOME", self.user_home());
         for (name, value) in env {
             command.env(name, value);
         }

@@ -29,10 +29,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::daemon::lifecycle::{CORE_IDLE_ENV, LIFELINE_PID_ENV, PLUGIN_IDLE_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::daemon::{CORE_IDLE_ENV, LIFELINE_PID_ENV, PLUGIN_IDLE_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -123,7 +123,7 @@ impl Project {
     }
 
     fn plugin_pid_file(&self) -> PathBuf {
-        StateDir::at(&self.state_dir).plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)
+        StateDir::at(&self.state_dir).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)
     }
 
     /// Everything that describes a running daemon; all of it must be gone
@@ -264,7 +264,7 @@ fn a_daemon_whose_lifeline_is_running_or_unreadable_is_left_alone() {
         assert!(daemon_process.is_running(), "a daemon with {name} must not stop itself");
         assert!(
             StateDir::of(&project.root)
-                .and_then(|sd| g_mesh::control::lock::is_listening(&sd))
+                .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
                 .expect("the endpoint must be resolvable"),
             "a daemon with {name} must still be serving its endpoint"
         );
@@ -292,11 +292,11 @@ fn a_daemon_detached_by_a_shim_stops_once_the_shims_lifeline_exits() {
     let mut shim = Command::new(BIN)
         .arg("mcp-shim")
         .current_dir(&project.root)
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(LIFELINE_PID_ENV, helper.pid().to_string())
         .env(PLUGIN_IDLE_ENV, PLUGIN_IDLE.as_millis().to_string())
         .env(CORE_IDLE_ENV, CORE_IDLE_EFFECTIVELY_NEVER.as_millis().to_string())
-        .env(g_mesh::shim::DAEMON_LOG_ENV, &daemon_log)
+        .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &daemon_log)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(File::create(&shim_log).expect("failed to create the shim's log file"))

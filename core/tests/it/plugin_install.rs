@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
-use g_mesh::daemon::manifest;
+use g_mesh::testkit::plugin_manifest as manifest;
 use sha2::{Digest, Sha256};
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
@@ -42,7 +42,7 @@ command = "node"
 [plugin.languages]
 extensions = [".{language}"]
 "#,
-        protocol = g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION,
+        protocol = g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION,
     )
 }
 

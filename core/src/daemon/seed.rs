@@ -35,11 +35,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Environment switch: `0` disables seeding (also the opt-out for a user),
-/// `1` enables it even when [`SEEDING_DEFAULT`] is off.
-pub const SEED_ENV: &str = crate::knobs::SEED.name;
-
-/// Whether a daemon seeds without [`SEED_ENV`] set.
+/// Whether a daemon seeds without [`crate::knobs::SEED`] set.
 const SEEDING_DEFAULT: bool = true;
 
 /// Where a seeded index came from, for the start log line.

@@ -20,8 +20,8 @@
 
 use std::path::{Path, PathBuf};
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -53,7 +53,7 @@ fn clean_up(dir: &Path) {
     let Ok(state) = project_dir(dir) else { return };
     for path in [
         StateDir::of(dir).map(|sd| sd.pid_file()),
-        StateDir::of(dir).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+        StateDir::of(dir).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
     ]
     .into_iter()
     .flatten()
@@ -63,7 +63,7 @@ fn clean_up(dir: &Path) {
     for (_, plugin_pid) in StateDir::at(&state).plugin_pid_files() {
         common::kill_pid_file(&plugin_pid);
     }
-    if let Ok(endpoint) = StateDir::of(dir).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+    if let Ok(endpoint) = StateDir::of(dir).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd)) {
         endpoint.clear_stale();
     }
     let _ = std::fs::remove_dir_all(state);
@@ -107,10 +107,10 @@ fn shim(dir: &Path, plugins: &Path) -> TokioChildProcess {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by every daemon the shim bootstraps.
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", &plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR);
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR);
     }))
     .expect("failed to spawn the shim")
 }
@@ -351,7 +351,7 @@ async fn the_field_appears_after_a_plugin_is_removed_mid_session() {
         String::from_utf8_lossy(&output.stderr)
     );
     common::wait_for("a's daemon to stop", common::startup_timeout(), || {
-        !StateDir::of(&a).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(true)
+        !StateDir::of(&a).and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd)).unwrap_or(true)
     });
 
     // Two distinct selections contest the connection (D3 of GM-571), so the

@@ -18,8 +18,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use g_mesh::daemon::manifest::read_manifest;
-use g_mesh::daemon::plugin::fingerprint;
+use g_mesh::testkit::daemon::fingerprint;
+use g_mesh::testkit::plugin_manifest::read_manifest;
 
 include!("../../go_plugin_build_flags.rs");
 

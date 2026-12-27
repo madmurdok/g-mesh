@@ -15,7 +15,7 @@
 //! Each test installs a private copy of the TypeScript plugin's
 //! `plugin.toml` into a discovery root of its own and points core at that root
 //! through
-//! [`PLUGIN_ROOTS_OVERRIDE_ENV`](g_mesh::daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV).
+//! [`PLUGIN_ROOTS_OVERRIDE_ENV`](g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV).
 //! The manifest's command names the workspace-built binary by
 //! `${G_MESH_BIN_DIR}`, so the copy runs the real plugin. A "rebuild" is a byte
 //! change to a file in the copied plugin directory, which is what
@@ -31,9 +31,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
-use g_mesh::daemon::{self, manifest::PLUGIN_ROOTS_OVERRIDE_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -195,7 +196,7 @@ impl Drop for Project {
     fn drop(&mut self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
@@ -228,7 +229,7 @@ async fn importers_of(project: &Project, file_path: &str) -> Vec<String> {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by the daemon this shim bootstraps, which is what has
             // to discover (and be judged on) this test's own plugin build
             // rather than the bundled one every other test uses.
@@ -344,7 +345,8 @@ async fn a_plugin_rebuilt_under_a_running_daemon_costs_the_project_a_re_walk() {
         "the index has to record the plugin build that filled it, or the next start repeats this"
     );
     assert!(
-        generation_after.starts_with(&format!("{}+", g_mesh::storage::schema::CURRENT_INDEXER_VERSION)),
+        generation_after
+            .starts_with(&format!("{}+", g_mesh::testkit::storage::schema::CURRENT_INDEXER_VERSION)),
         "core's own pipeline generation is still half of it: {generation_after}"
     );
 }

@@ -8,7 +8,7 @@
 
 use std::process::Command;
 
-use g_mesh::paths::HOME_ENV;
+use g_mesh::testkit::paths::HOME_ENV;
 
 use crate::common::{IsolatedHome, Lifeline};
 
@@ -25,9 +25,9 @@ fn a_walk_run_by_init_logs_with_the_cli_prefix() {
         .arg("init")
         .current_dir(project.path())
         .env(HOME_ENV, &home.dir)
-        .env(g_mesh::knobs::BULK_INDEX_DELAY_MS.name, "1")
-        .env_remove(g_mesh::knobs::BULK_INDEX_HOLD_FILE.name)
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::knobs::BULK_INDEX_DELAY_MS.name, "1")
+        .env_remove(g_mesh::testkit::knobs::BULK_INDEX_HOLD_FILE.name)
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .output()
         .expect("failed to run `g-mesh init`");
     let stderr = String::from_utf8_lossy(&output.stderr);

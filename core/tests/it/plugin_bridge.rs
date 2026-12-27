@@ -13,8 +13,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 
 use crate::common;
@@ -103,7 +103,7 @@ fn an_edit_made_while_the_cold_start_walk_is_finishing_is_not_lost() {
         .arg("daemon")
         .arg("--project-root")
         .arg(project.root())
-        .env(g_mesh::daemon::bulk_index::WALK_HOLD_FILE_ENV, &hold)
+        .env(g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, &hold)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

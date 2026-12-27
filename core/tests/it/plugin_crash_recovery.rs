@@ -16,11 +16,11 @@ use crate::common;
 
 use std::fs;
 
-use g_mesh::daemon::is_process_alive;
-use g_mesh::daemon::plugin::PluginProcess;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::daemon::is_process_alive;
+use g_mesh::testkit::daemon::PluginProcess;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 fn setup_conn() -> IndexStore {
@@ -54,7 +54,7 @@ fn kill_out_of_band(pid: u32) {
     // `force_stop` is `SIGKILL` on Unix and `TerminateProcess` on Windows -
     // the same "no chance to clean up, no chance to be ignored" this test
     // needs, on either platform.
-    let _ = g_mesh::process::force_stop(pid);
+    let _ = g_mesh::testkit::process::force_stop(pid);
 }
 
 #[test]

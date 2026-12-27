@@ -10,12 +10,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use g_mesh::daemon::manifest;
-use g_mesh::daemon::registry::PluginRegistry;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::connection::{self, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::daemon::PluginRegistry;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::plugin_manifest as manifest;
+use g_mesh::testkit::storage::connection::{self, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 
 pub struct Harness {
     project: tempfile::TempDir,
