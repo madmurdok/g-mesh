@@ -38,13 +38,17 @@ _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PUNCT_ONLY = re.compile(r"^[\s{}()\[\];,]*$")
 _DOCSTRING_OPEN = re.compile(r"^[rRbBuUfF]{0,2}(\"\"\"|''')")
+_SCRIPT_HEADER = re.compile(
+    "\ufeff?(?:@[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])(?:\\([^)]*\\))?[ \t]*)*(class_name|extends)(?![A-Za-z0-9_])")
 
-# Languages whose header `signature_end` reads with the Python rule besides
-# Python itself. Empty outside `header_rule("python")`, so the text equals
-# Rust `ce_text` (ADR 0042); the docstring skip stays Python-only either way.
+# GDScript header rules (`header_rule`): `python` is the product's rule, the
+# Python header rule plus the script-class rule in `header_end`, and the
+# default outside any block, so the text equals Rust `ce_text` (ADR 0042);
+# `shipped` is the rule as shipped before 4.45 (brace branch of
+# `signature_end`, no script-class rule). The docstring skip stays
+# Python-only under both.
 HEADER_RULES = ("shipped", "python")
-HEADER_AS_PYTHON = ("gdscript",)
-_python_header = frozenset()
+_pre_fix = False
 
 # Copied from core-embed/src/text.rs `SIGNATURE_KEYWORDS`; compared lowercased.
 SIGNATURE_KEYWORDS = frozenset([
@@ -115,16 +119,43 @@ def _skip_docstring(lines):
     return i + 1
 
 
+def _is_script_header(line):
+    """Whether `line` is a GDScript script header statement: at column 0,
+    after an optional BOM and any annotations (`@name` or `@name(...)`,
+    spaces or tabs between), the word `class_name` or `extends`. Words and
+    names are ASCII. Only a script's own header sits at column 0 like this:
+    an inner class writes `extends` on its `class` line or indented."""
+    return _SCRIPT_HEADER.match(line) is not None
+
+
+def header_end(lines, start, end, kind, language):
+    """Index of the header's last line: for a GDScript Type whose span holds a
+    script header line (`_is_script_header`) the last such line (a script
+    class spans its whole file, and its body is its members); otherwise
+    `signature_end`. Under `header_rule("shipped")` the script-class rule
+    is off."""
+    if kind == "Type" and language == "gdscript" and not _pre_fix:
+        found = None
+        for i in range(start, min(end, len(lines) - 1) + 1):
+            if _is_script_header(lines[i]):
+                found = i
+        if found is not None:
+            return found
+    return signature_end(lines, start, end, language)
+
+
 def signature_end(lines, start, end, language):
     """Index of the signature's last line, scanning from `start` (0-based):
-    for Python the first line that ends in `:` at bracket depth 0, which
-    skips decorators and a multi-line header; for the other languages the
-    first line holding a `{`, `;` or `=>` at bracket depth 0 (the arrow ends
-    an expression-bodied arrow function's signature). `start` when no such
-    line exists up to `end`. String contents and line comments are ignored;
-    outside Python only double quotes and backticks open a string, since a
-    single quote is a Rust lifetime."""
-    py = language == "python" or language in _python_header
+    for Python and GDScript the first line that ends in `:` at bracket depth
+    0, which skips decorators or annotations and a multi-line header; for the
+    other languages the first line holding a `{`, `;` or `=>` at bracket
+    depth 0 (the arrow ends an expression-bodied arrow function's signature).
+    `start` when no such line exists up to `end`. String contents and line
+    comments (`#` in Python and GDScript, `//` elsewhere) are ignored; outside
+    Python and GDScript only double quotes and backticks open a string, since
+    a single quote is a Rust lifetime. Under `header_rule("shipped")` GDScript
+    takes the brace branch."""
+    py = language == "python" or (language == "gdscript" and not _pre_fix)
     quotes = "\"'" if py else "\"`"
     depth, q = 0, None
     for i in range(start, min(end, len(lines) - 1) + 1):
@@ -159,26 +190,26 @@ def signature_end(lines, start, end, language):
 
 @contextlib.contextmanager
 def header_rule(rule):
-    """Within the block, `signature_end` reads HEADER_AS_PYTHON languages
-    with the Python rule (`python`) or as shipped (`shipped`, the default
-    outside any block)."""
-    global _python_header
+    """Within the block, GDScript headers are read with `rule`: `python`, the
+    product's rule and the default outside any block, or `shipped`, the rule
+    as shipped before 4.45 (see HEADER_RULES)."""
+    global _pre_fix
     if rule not in HEADER_RULES:
         raise ValueError(f"unknown header rule {rule!r}; known: {HEADER_RULES}")
-    saved = _python_header
-    _python_header = frozenset(HEADER_AS_PYTHON) if rule == "python" else frozenset()
+    saved = _pre_fix
+    _pre_fix = rule == "shipped"
     try:
         yield
     finally:
-        _python_header = saved
+        _pre_fix = saved
 
 
-def body_lines(lines, start, end, language):
-    """Source lines after the signature (`signature_end`) up to `end`
+def body_lines(lines, start, end, language, kind=None):
+    """Source lines after the header (`header_end`) up to `end`
     (0-based, inclusive), a leading Python docstring skipped, lines holding
     only `{}()[];,` and whitespace dropped, whitespace collapsed, each line
-    cut at LINE_CHARS characters."""
-    ls = lines[signature_end(lines, start, end, language) + 1:end + 1]
+    cut at LINE_CHARS characters. `kind` is the node's kind (`header_end`)."""
+    ls = lines[header_end(lines, start, end, kind, language) + 1:end + 1]
     if language == "python":
         ls = ls[_skip_docstring(ls):]
     return [" ".join(l.split())[:LINE_CHARS] for l in ls if not _PUNCT_ONLY.match(l)]
@@ -191,7 +222,7 @@ def body(lines, start, end, kind, language, tok, budget=BODY_BUDGET):
     if kind not in BODY_KINDS or not lines:
         return ""
     out, n = [], 0
-    for l in body_lines(lines, start, end, language):
+    for l in body_lines(lines, start, end, language, kind):
         n += tok(l)
         if n > budget:
             break
