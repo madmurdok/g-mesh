@@ -336,6 +336,18 @@ fn a_lifted_trailing_call_is_typed_by_the_call_before_it_and_that_call_is_drawn_
     );
     let drawn = graph.edges.iter().filter(|edge| edge.kind == EdgeKind::Calls).count();
     assert_eq!(drawn, 2);
+
+    // The operand itself ends in a call (`m.f(1)`), only `.g()` is lifted.
+    let graph = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(a: bool, m: Maker) -> void:\n\tif a or m.f(1).g():\n\t\tpass\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(
+        edges(&graph, EdgeKind::Calls),
+        set(&["Tower.t -> maker.gd::Maker.f", "Tower.t -> item.gd::Item.g"])
+    );
+    let drawn = graph.edges.iter().filter(|edge| edge.kind == EdgeKind::Calls).count();
+    assert_eq!(drawn, 2);
 }
 
 #[test]
