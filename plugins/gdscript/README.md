@@ -36,11 +36,26 @@ function's declared return type, or `for x: T`. `Foo.new()` calls `Foo`'s
 (`find_references`); connecting a handler is a reference to it, never a
 call.
 
+Every `.tscn` scene is a `File` node with no symbols of its own. A node's
+`script = ExtResource(..)` imports the script's file and references its
+script class; an `instance=` imports the instanced scene; a `preload` or
+`load` of a scene from a script imports it. A `[connection]` references
+its handler, looked up in the target node's script and its `extends`
+chain, and the signal when a project script declares it; the target or
+source node's script is found through instanced sub-scenes and an
+inherited scene's base. Connections stay references, never calls. A
+connection to an engine method or a handler no script declares has no
+edge. A malformed or truncated scene keeps what was read before the break,
+is marked as having syntax errors, and is logged.
+
 A change to a class's members, types, `extends` or `class_name`
 re-extracts every script that may reach it, also through another class's
-member or return type; that can be half the project for a class most
-scripts use.
+member or return type, and the scenes attaching or instancing those; that
+can be half the project for a class most scripts use. A scene save whose
+attachments or instances changed re-extracts the scenes that instance it.
 
 Not resolved: a call through an untyped receiver (counted as an untyped
 call of that name, never guessed), engine API calls, `$Node`/`get_node`
-typing, and anything a `.tscn` scene connects.
+typing from the scene tree, `.tres` resources, `uid://` resource paths
+(logged), an autoload pointing at a scene, and built-in scripts inside a
+scene.

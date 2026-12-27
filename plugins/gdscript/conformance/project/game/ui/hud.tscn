@@ -1,0 +1,31 @@
+[gd_scene load_steps=4 format=3 uid="uid://c4hud"]
+
+[ext_resource type="Script" path="res://ui/hud.gd" id="1_hud"]
+[ext_resource type="PackedScene" path="res://ui/button_row.tscn" id="2_row"]
+[ext_resource type="Script" path="status_label.gd" id="3"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_1"]
+bg_color = Color(0, 0, 0, 0.5)
+
+[node name="HUD" type="Control"]
+script = ExtResource("1_hud")
+
+[node name="Status" type="Label" parent="."]
+theme_override_styles/normal = SubResource("StyleBoxFlat_1")
+text = "Score
+[connection signal=\"pressed\" from=\".\" to=\".\" method=\"_on_forged\"]
+"
+script = ExtResource("3")
+metadata/_edit_lock_ = {
+"note": "a [bracket] line
+[node name=\"Forged\" parent=\".\"]"
+}
+
+[node name="Row" parent="." instance=ExtResource("2_row")]
+
+[connection signal="chosen" from="Row" to="." method="_on_row_chosen"]
+[connection signal="pressed" from="Row/Start" to="Row" method="_on_button_pressed" flags=18]
+[connection signal="gui_input" from="Status" to="Status" method="_on_gui_input" binds= [7]]
+[connection signal="visibility_changed" from="." to="." method="_on_closed"]
+[connection signal="resized" from="." to="." method="hide"]
+[connection signal="ready" from="." to="." method="_on_missing"]

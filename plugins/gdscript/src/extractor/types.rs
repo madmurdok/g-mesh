@@ -38,7 +38,7 @@ pub(crate) struct ClassRef {
 }
 
 impl ClassRef {
-    fn script_class(script: &str) -> Self {
+    pub(crate) fn script_class(script: &str) -> Self {
         Self { script: script.to_string(), local: String::new() }
     }
 

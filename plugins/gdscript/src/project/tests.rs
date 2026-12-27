@@ -63,7 +63,7 @@ fn a_path_escaping_the_project_is_outside_and_a_non_script_or_foreign_scheme_nam
     assert_eq!(resolve("res://../y.gd"), ResourcePath::Outside);
     assert_eq!(resolve("/abs/y.gd"), ResourcePath::Outside);
     assert_eq!(resolve("res://art/a.png"), ResourcePath::NotScript);
-    assert_eq!(resolve("res://scenes/a.tscn"), ResourcePath::NotScript);
+    assert_eq!(resolve("res://scenes/a.tscn"), ResourcePath::Scene("game/scenes/a.tscn".to_string()));
     assert_eq!(resolve("uid://abc"), ResourcePath::NotScript);
 }
 
@@ -331,4 +331,120 @@ fn facts_of_another_format_are_unknown() {
     let after = Fixture::new(AUTOLOAD_PROJECT);
     let delta = facts::resolution_delta("{\"format\":1}", &after.model);
     assert!(matches!(delta, ResolutionDelta::Unknown { .. }), "{delta:?}");
+}
+
+const HUD_GD: &str = "class_name Hud\nextends Node\n\nfunc _on_pressed():\n\tpass\n";
+const HUD_TSCN: &str = "[ext_resource type=\"Script\" path=\"res://hud.gd\" id=\"1\"]\n\n[node name=\"Hud\" type=\"Control\"]\nscript = ExtResource(\"1\")\n\n[node name=\"Start\" type=\"Button\" parent=\".\"]\n\n[connection signal=\"pressed\" from=\"Start\" to=\".\" method=\"_on_pressed\"]\n";
+const MAIN_TSCN: &str = "[ext_resource type=\"PackedScene\" path=\"res://hud.tscn\" id=\"1\"]\n\n[node name=\"Main\" type=\"Node\"]\n\n[node name=\"Hud\" parent=\".\" instance=ExtResource(\"1\")]\n";
+
+fn scene_project() -> Fixture {
+    Fixture::new(&[
+        ("game/project.godot", ""),
+        ("game/hud.gd", HUD_GD),
+        ("game/other.gd", "class_name Other\nextends Node\n"),
+        ("game/hud.tscn", HUD_TSCN),
+        ("game/main.tscn", MAIN_TSCN),
+        ("game/unrelated.tscn", "[node name=\"U\" type=\"Node\"]\n"),
+    ])
+}
+
+fn files(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
+
+#[test]
+fn a_member_rename_in_a_script_selects_the_scene_attaching_it_and_the_scenes_instancing_that_scene() {
+    let mut fixture = scene_project();
+    let renamed = HUD_GD.replace("_on_pressed", "_on_clicked");
+    let delta = changed(&mut fixture.model, "game/hud.gd", Some(&renamed));
+    assert_eq!(affected(delta), files(&["game/hud.tscn", "game/main.tscn"]));
+}
+
+#[test]
+fn a_body_only_edit_of_an_attached_script_selects_no_scene() {
+    let mut fixture = scene_project();
+    let body = HUD_GD.replace("\tpass", "\tvar x := 1\n\tprint(x)");
+    assert_eq!(changed(&mut fixture.model, "game/hud.gd", Some(&body)), None);
+}
+
+#[test]
+fn a_scene_s_attachment_change_selects_the_scenes_instancing_it_and_no_script() {
+    let mut fixture = scene_project();
+    let reattached = HUD_TSCN.replace("res://hud.gd", "res://other.gd");
+    let delta = changed(&mut fixture.model, "game/hud.tscn", Some(&reattached));
+    assert_eq!(affected(delta), files(&["game/main.tscn"]));
+}
+
+#[test]
+fn a_connection_only_edit_of_a_scene_selects_nothing() {
+    let mut fixture = scene_project();
+    let edited = HUD_TSCN.replace("method=\"_on_pressed\"", "method=\"_on_other\"");
+    assert_eq!(changed(&mut fixture.model, "game/hud.tscn", Some(&edited)), None);
+    let dropped = HUD_TSCN.split("[connection").next().unwrap();
+    assert_eq!(changed(&mut fixture.model, "game/hud.tscn", Some(dropped)), None);
+}
+
+#[test]
+fn a_scriptless_plain_node_added_to_an_instanced_scene_selects_nothing() {
+    let mut fixture = scene_project();
+    let added = format!("{HUD_TSCN}\n[node name=\"Label\" type=\"Label\" parent=\".\"]\ntext = \"hi\"\n");
+    assert_eq!(changed(&mut fixture.model, "game/hud.tscn", Some(&added)), None);
+}
+
+#[test]
+fn a_scene_created_or_deleted_selects_the_scenes_naming_it() {
+    let mut fixture = scene_project();
+    let delta = changed(&mut fixture.model, "game/hud.tscn", None);
+    assert_eq!(affected(delta), files(&["game/main.tscn"]));
+    let delta = changed(&mut fixture.model, "game/hud.tscn", Some(HUD_TSCN));
+    assert_eq!(affected(delta), files(&["game/main.tscn"]));
+}
+
+#[test]
+fn a_node_that_gains_an_instance_selects_the_scenes_instancing_the_scene() {
+    let mut fixture = scene_project();
+    let added = format!(
+        "[ext_resource type=\"PackedScene\" path=\"res://unrelated.tscn\" id=\"9\"]\n{HUD_TSCN}\n[node name=\"U\" parent=\".\" instance=ExtResource(\"9\")]\n"
+    );
+    let delta = changed(&mut fixture.model, "game/hud.tscn", Some(&added));
+    assert_eq!(affected(delta), files(&["game/main.tscn"]));
+}
+
+#[test]
+fn an_instance_cycle_does_not_loop_the_scene_selection() {
+    let mut fixture = Fixture::new(&[
+        ("game/project.godot", ""),
+        ("game/a.tscn", "[ext_resource type=\"PackedScene\" path=\"res://b.tscn\" id=\"1\"]\n\n[node name=\"A\" type=\"Node\"]\n\n[node name=\"B\" parent=\".\" instance=ExtResource(\"1\")]\n"),
+        ("game/b.tscn", "[ext_resource type=\"PackedScene\" path=\"res://a.tscn\" id=\"1\"]\n\n[node name=\"B\" type=\"Node\"]\n\n[node name=\"A\" parent=\".\" instance=ExtResource(\"1\")]\n"),
+    ]);
+    let delta = changed(&mut fixture.model, "game/a.tscn", None);
+    assert_eq!(affected(delta), files(&["game/b.tscn"]));
+    let node = fixture.model.node_script("game/a.tscn", &Default::default(), "B/A/B/A/B");
+    assert_eq!(node, None);
+}
+
+/// Runs `work` on its own thread so a lookup that loops fails the test
+/// instead of hanging it.
+fn returns_within_seconds<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.recv_timeout(std::time::Duration::from_secs(5)).expect("the node lookup did not return")
+}
+
+#[test]
+fn root_instance_and_inherited_scene_cycles_that_keep_the_node_path_end() {
+    let found = returns_within_seconds(|| {
+        let fixture = Fixture::new(&[
+            ("game/project.godot", ""),
+            ("game/a.tscn", "[ext_resource type=\"PackedScene\" path=\"res://b.tscn\" id=\"1\"]\n\n[node name=\"A\" instance=ExtResource(\"1\")]\n"),
+            ("game/b.tscn", "[ext_resource type=\"PackedScene\" path=\"res://a.tscn\" id=\"1\"]\n\n[node name=\"B\" instance=ExtResource(\"1\")]\n"),
+        ]);
+        ["game/a.tscn", "game/b.tscn"].map(|scene| {
+            let own = &fixture.model.scenes[scene];
+            [".", "Missing"].map(|node| fixture.model.node_script(scene, own, node))
+        })
+    });
+    assert_eq!(found, [[None, None], [None, None]]);
 }

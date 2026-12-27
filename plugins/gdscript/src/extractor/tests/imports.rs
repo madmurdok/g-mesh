@@ -71,7 +71,7 @@ fn preload_and_load_with_a_literal_path_import_it_resolved_against_the_godot_roo
 }
 
 #[test]
-fn a_path_that_escapes_the_project_is_external_and_a_non_script_path_draws_nothing() {
+fn a_path_that_escapes_the_project_is_external_a_scene_is_imported_and_another_resource_draws_nothing() {
     let fixture = Fixture::new(&[
         GODOT,
         (
@@ -80,7 +80,13 @@ fn a_path_that_escapes_the_project_is_external_and_a_non_script_path_draws_nothi
         ),
     ]);
     let graph = fixture.extract("game/sim/boss.gd");
-    assert_eq!(imports(&graph), set(&["external:../../elsewhere/x.gd [../../elsewhere/x.gd]"]));
+    assert_eq!(
+        imports(&graph),
+        set(&[
+            "external:../../elsewhere/x.gd [../../elsewhere/x.gd]",
+            "game/scenes/boss.tscn [res://scenes/boss.tscn]",
+        ])
+    );
 }
 
 #[test]
@@ -143,4 +149,16 @@ fn an_engine_class_draws_no_import_and_no_supertype() {
     )])
     .extract("a.gd");
     assert!(graph.edges.iter().all(|edge| !matches!(edge.kind, EdgeKind::Imports | EdgeKind::SupertypeOf)));
+}
+
+#[test]
+fn extends_a_scene_path_is_not_a_script_and_draws_no_edge() {
+    let fixture = Fixture::new(&[
+        GODOT,
+        ("game/ui/hud.tscn", "[gd_scene format=3]\n\n[node name=\"Hud\" type=\"Node\"]\n"),
+        ("game/ui/by_scene.gd", "extends \"res://ui/hud.tscn\"\n"),
+    ]);
+    let graph = fixture.extract("game/ui/by_scene.gd");
+    assert_eq!(edges(&graph, EdgeKind::SupertypeOf), set(&[]));
+    assert_eq!(imports(&graph), set(&[]));
 }
