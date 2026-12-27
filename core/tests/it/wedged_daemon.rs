@@ -9,7 +9,7 @@
 //! how these tests *force* it - by unlinking a live daemon's socket file from
 //! outside the process. A named pipe has no file to unlink and its name is
 //! held by the daemon's own open handle, so nothing outside that process can
-//! take its endpoint away from it (see `g_mesh::ipc::windows`). Rather than
+//! take its endpoint away from it (see `g_mesh::testkit::ipc::windows`). Rather than
 //! assert a weaker version of the same thing on Windows, this file is skipped
 //! there and the coverage gap is stated plainly.
 //!
@@ -50,11 +50,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 
-use g_mesh::cli::status::{self, CoreState};
-use g_mesh::daemon::{self, DaemonLock};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::cli::status::{self, CoreState};
+use g_mesh::testkit::daemon::{self, DaemonLock};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use serde_json::{json, Value};
 
 use crate::common;
@@ -176,8 +176,8 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env(g_mesh::shim::DAEMON_LOG_ENV, self.daemon_log())
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, self.daemon_log())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -203,7 +203,9 @@ impl Project {
 
         assert!(daemon::is_process_alive(pid), "the wedged daemon must still be alive");
         assert!(
-            !StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap(),
+            !StateDir::of(self.root())
+                .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+                .unwrap(),
             "the wedged daemon must be unreachable - that is what makes it a wedge"
         );
         assert_eq!(
@@ -419,7 +421,7 @@ fn a_shim_bootstrap_recovers_a_wedged_project_rather_than_timing_out() {
     wait_for("the shim to bring a working daemon up", || {
         project.pid_file().exists()
             && StateDir::of(project.root())
-                .and_then(|sd| g_mesh::control::lock::is_listening(&sd))
+                .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
                 .unwrap_or(false)
     });
     let replacement = read_pid(&project.pid_file());

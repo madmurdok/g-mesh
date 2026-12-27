@@ -18,9 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -185,11 +184,11 @@ impl Harness {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 .env_remove("G_MESH_SEED")
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
-                .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             for (key, value) in &env {
                 cmd.env(key, value);
             }
@@ -285,7 +284,7 @@ impl Index {
     }
 
     fn semantic_pass_completed(&self) -> bool {
-        g_mesh::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
+        g_mesh::testkit::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
     }
 
     /// Whether the seed's first-start reconcile is stamped; a failed read

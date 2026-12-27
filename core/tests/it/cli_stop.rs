@@ -12,9 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -46,7 +46,7 @@ impl Project {
     /// the file rather than about the daemon. Unix-only on purpose: on
     /// Windows the endpoint is a pipe name with no filesystem presence, so
     /// there is no file whose existence could be asserted - see
-    /// `g_mesh::ipc::windows`. The behavioural half of each of those
+    /// `g_mesh::testkit::ipc::windows`. The behavioural half of each of those
     /// assertions is checked through [`Project::is_listening`] on both
     /// platforms.
     #[cfg(unix)]
@@ -60,7 +60,7 @@ impl Project {
     /// platform-independent form of "the socket is (not) held".
     fn is_listening(&self) -> bool {
         StateDir::of(self.root())
-            .and_then(|sd| g_mesh::control::lock::is_listening(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
             .expect("failed to probe the daemon endpoint")
     }
 
@@ -70,7 +70,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -87,7 +87,7 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -294,7 +294,7 @@ impl Drop for Folder {
             let Ok(state) = project_dir(&dir) else { continue };
             for path in [
                 StateDir::of(&dir).map(|sd| sd.pid_file()),
-                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
             ]
             .into_iter()
             .flatten()
@@ -304,7 +304,9 @@ impl Drop for Folder {
             for (_, plugin_pid) in StateDir::at(&state).plugin_pid_files() {
                 common::kill_pid_file(&plugin_pid);
             }
-            if let Ok(endpoint) = StateDir::of(&dir).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+            if let Ok(endpoint) =
+                StateDir::of(&dir).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+            {
                 endpoint.clear_stale();
             }
             let _ = std::fs::remove_dir_all(state);
@@ -323,10 +325,10 @@ fn folder_shim(dir: &Path, plugins: &Path) -> rmcp::transport::TokioChildProcess
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by every daemon the shim bootstraps.
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", &plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .expect("failed to spawn the shim")
 }
@@ -394,7 +396,7 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
     tokio::task::spawn_blocking(move || stop_in(&stopper)).await.expect("the stop task panicked");
     assert!(!daemon::is_process_alive(first), "a's daemon (pid {first}) must be gone, not a zombie");
     assert!(
-        !StateDir::of(&a).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(true),
+        !StateDir::of(&a).and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd)).unwrap_or(true),
         "a's endpoint must be released"
     );
 
@@ -404,7 +406,7 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
     let second = daemon_pid(&a);
     assert_ne!(second, first, "reselecting a must bootstrap a new daemon");
     assert!(
-        StateDir::of(&a).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(false),
+        StateDir::of(&a).and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd)).unwrap_or(false),
         "a's new daemon must be reachable"
     );
 

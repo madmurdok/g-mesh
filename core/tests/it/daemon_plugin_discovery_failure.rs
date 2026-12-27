@@ -19,9 +19,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -145,7 +145,9 @@ fn two_plugins_claiming_the_same_extension_fails_daemon_startup_with_a_clear_err
     // decided by the bind alone - see that function's own doc comment) that
     // other startup failures can still leave a socket *file* behind.
     assert!(
-        !StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap(),
+        !StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap(),
         "a daemon that failed to start must not be answering connections"
     );
 }

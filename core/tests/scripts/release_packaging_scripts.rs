@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use g_mesh::plugin_manifest::read_manifest;
+use g_mesh::testkit::plugin_manifest::read_manifest;
 
 const HOST: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
@@ -909,7 +909,7 @@ fn bundled_plugins_are_the_catalogue_languages() {
     let published_set: BTreeSet<String> = published.iter().cloned().collect();
     assert_eq!(published_set.len(), published.len(), "duplicate language in --plugins: {published:?}");
     let catalogue: BTreeSet<String> =
-        g_mesh::languages::CATALOGUE.iter().map(|entry| entry.language.to_owned()).collect();
+        g_mesh::testkit::languages::CATALOGUE.iter().map(|entry| entry.language.to_owned()).collect();
     assert_eq!(published_set, catalogue);
     let bundled = build_targets_query(&["--bundled"]);
     let expected: Vec<String> = published.iter().filter(|lang| *lang != "gdscript").cloned().collect();

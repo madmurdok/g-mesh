@@ -23,13 +23,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::{read_manifest, DiscoveredPlugins};
-use g_mesh::daemon::plugin::PluginProcess;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::daemon::PluginProcess;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins};
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 
 const PACKAGE: &str = "[package]\nname = \"NAME\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
 
@@ -87,7 +87,7 @@ impl Project {
         std::fs::write(path, text).unwrap();
     }
 
-    fn manifest() -> g_mesh::daemon::manifest::PluginManifest {
+    fn manifest() -> g_mesh::testkit::plugin_manifest::PluginManifest {
         let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
         read_manifest(&plugins.join("rust")).unwrap_or_else(|err| panic!("rust manifest: {err:#}"))
     }

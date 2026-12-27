@@ -38,13 +38,13 @@ use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::schema;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION;
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 /// Generous next to the sub-second walks these fixtures produce; it is a
@@ -184,7 +184,7 @@ pub fn trigger_activation(root: &Path) {
 /// ended, so the handler still reaches `prepare`'s `request_activation`.
 fn try_trigger_activation(root: &Path) -> Result<(), String> {
     let endpoint = StateDir::of(root)
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .map_err(|err| format!("no endpoint: {err:#}"))?;
     let stream = ipc::Stream::connect(&endpoint).map_err(|err| format!("connecting to {endpoint}: {err}"))?;
     let mut writer = stream.try_clone().map_err(|err| format!("cloning the connection: {err}"))?;
@@ -375,13 +375,13 @@ pub trait Lifeline {
 
 impl Lifeline for std::process::Command {
     fn lifeline(&mut self) -> &mut Self {
-        self.env(daemon::lifecycle::LIFELINE_PID_ENV, std::process::id().to_string())
+        self.env(daemon::LIFELINE_PID_ENV, std::process::id().to_string())
     }
 }
 
 impl Lifeline for tokio::process::Command {
     fn lifeline(&mut self) -> &mut Self {
-        self.env(daemon::lifecycle::LIFELINE_PID_ENV, std::process::id().to_string())
+        self.env(daemon::LIFELINE_PID_ENV, std::process::id().to_string())
     }
 }
 
@@ -503,11 +503,11 @@ pub fn rust_and_missing_python_plugin_root() -> (tempfile::TempDir, PathBuf) {
 /// tiers the plugin turns on. `${G_MESH_BIN_DIR}` resolves to this test
 /// binary's `target/<profile>/`, where `cargo build --workspace` puts
 /// `g-mesh-plugin-typescript`.
-pub fn typescript_manifest() -> daemon::manifest::PluginManifest {
+pub fn typescript_manifest() -> g_mesh::testkit::plugin_manifest::PluginManifest {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript");
-    let manifest = daemon::manifest::read_manifest(&dir)
+    let manifest = g_mesh::testkit::plugin_manifest::read_manifest(&dir)
         .unwrap_or_else(|err| panic!("plugins/typescript/plugin.toml: {err:#}"));
-    daemon::manifest::PluginManifest { capabilities: Default::default(), ..manifest }
+    g_mesh::testkit::plugin_manifest::PluginManifest { capabilities: Default::default(), ..manifest }
 }
 
 /// A `G_MESH_HOME` belonging to one test and nothing else. Without it a test
@@ -516,7 +516,7 @@ pub fn typescript_manifest() -> daemon::manifest::PluginManifest {
 /// create and remove files in the very state directory the test is deleting,
 /// and a sweeping delete would take out someone else's fixtures.
 ///
-/// Set it on the `Command` ([`g_mesh::paths::HOME_ENV`]), not on this process:
+/// Set it on the `Command` ([`g_mesh::testkit::paths::HOME_ENV`]), not on this process:
 /// no `set_var`, so no race with the test threads cargo runs in parallel.
 pub struct IsolatedHome {
     pub dir: PathBuf,

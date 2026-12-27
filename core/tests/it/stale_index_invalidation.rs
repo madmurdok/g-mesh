@@ -14,9 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -90,7 +90,7 @@ impl Project {
     fn stop(&self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
@@ -103,7 +103,9 @@ impl Project {
         // The socket file outlives the process it belonged to; leaving it
         // would only prove that the shim handles a stale one, which is not
         // this test's subject.
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
     }
@@ -157,8 +159,8 @@ async fn importers_of_after(project: &Project, file_path: &str, wait_for_reconci
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env(g_mesh::shim::DAEMON_LOG_ENV, &log);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log);
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");

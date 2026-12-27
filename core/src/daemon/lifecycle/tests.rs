@@ -92,7 +92,7 @@ fn a_timed_out_file_change_relaunches_the_plugin_and_replays_the_dirty_file_with
     .expect("the stalling fixture plugin must still shake hands and start normally");
     // The short budget goes to the stalling plugin alone (GM-355): the
     // responsive plugin's round trip below has to *succeed*. Given to this
-    // supervisor rather than set through `FILE_CHANGED_TIMEOUT_ENV`, which
+    // supervisor rather than set through `knobs::FILE_CHANGED_TIMEOUT_MS`, which
     // every plugin spawned anywhere in the process reads.
     stalling.set_round_trip_timeouts(crate::daemon::plugin::RoundTripTimeouts {
         file_changed: Duration::from_millis(150),
@@ -350,12 +350,12 @@ fn a_deleted_project_root_is_an_orphan() {
 
     assert_eq!(
         orphan_check(&root, Ok(exe.path().to_path_buf()), None),
-        Some(Orphaned::ProjectRootGone(root.clone()))
+        Some(Orphaned::ProjectRoot(root.clone()))
     );
     // The log line has to name the root, or an operator with several
     // daemons cannot tell which one just went.
     assert!(
-        Orphaned::ProjectRootGone(root.clone()).to_string().contains(&root.display().to_string()),
+        Orphaned::ProjectRoot(root.clone()).to_string().contains(&root.display().to_string()),
         "the reason must name the root it judged"
     );
 }
@@ -373,7 +373,7 @@ fn a_deleted_executable_is_an_orphan_even_with_the_project_root_intact() {
     assert_eq!(orphan_check(project.path(), Ok(exe.clone()), None), None, "nothing is missing yet");
 
     fs::remove_file(&exe).expect("failed to delete the stand-in executable");
-    assert_eq!(orphan_check(project.path(), Ok(exe.clone()), None), Some(Orphaned::ExecutableGone(exe)));
+    assert_eq!(orphan_check(project.path(), Ok(exe.clone()), None), Some(Orphaned::Executable(exe)));
 }
 
 /// A `current_exe()` that failed is not evidence that anything is missing,
@@ -398,7 +398,7 @@ fn a_root_that_is_gone_is_reported_ahead_of_an_executable_that_is_also_gone() {
     let exe = root.join("target/debug/g-mesh");
     project.close().expect("failed to delete the project root");
 
-    assert_eq!(orphan_check(&root, Ok(exe), None), Some(Orphaned::ProjectRootGone(root)));
+    assert_eq!(orphan_check(&root, Ok(exe), None), Some(Orphaned::ProjectRoot(root)));
 }
 
 /// The pid of a process that has run, exited and been reaped by this test,
@@ -453,7 +453,7 @@ fn an_exited_lifeline_is_an_orphan() {
 
     assert_eq!(
         orphan_check(project.path(), Ok(exe.path().to_path_buf()), Some(gone)),
-        Some(Orphaned::LifelineGone(gone))
+        Some(Orphaned::Lifeline(gone))
     );
 }
 
@@ -461,7 +461,7 @@ fn an_exited_lifeline_is_an_orphan() {
 /// or a daemon that stopped for this reason looks like it stopped for none.
 #[test]
 fn a_gone_lifeline_names_its_pid_and_variable() {
-    let reason = Orphaned::LifelineGone(4242).to_string();
+    let reason = Orphaned::Lifeline(4242).to_string();
     assert!(reason.contains("4242"), "the reason must name the pid: {reason}");
     assert!(reason.contains(LIFELINE_PID_ENV), "the reason must name the variable: {reason}");
 }
@@ -490,7 +490,7 @@ fn a_root_that_is_gone_is_reported_ahead_of_a_lifeline_that_is_also_gone() {
 
     assert_eq!(
         orphan_check(&root, Ok(exe.path().to_path_buf()), Some(gone)),
-        Some(Orphaned::ProjectRootGone(root))
+        Some(Orphaned::ProjectRoot(root))
     );
 }
 
@@ -502,10 +502,7 @@ fn an_executable_that_is_gone_is_reported_ahead_of_a_lifeline_that_is_also_gone(
     let exe = exe_dir.path().join("g-mesh");
     let gone = an_exited_and_reaped_pid();
 
-    assert_eq!(
-        orphan_check(project.path(), Ok(exe.clone()), Some(gone)),
-        Some(Orphaned::ExecutableGone(exe))
-    );
+    assert_eq!(orphan_check(project.path(), Ok(exe.clone()), Some(gone)), Some(Orphaned::Executable(exe)));
 }
 
 /// A `current_exe()` that failed says nothing about the executable, and it
@@ -516,7 +513,7 @@ fn an_unresolvable_executable_does_not_hide_a_gone_lifeline() {
     let gone = an_exited_and_reaped_pid();
 
     let unresolvable = Err(io::Error::new(io::ErrorKind::PermissionDenied, "cannot read /proc/self/exe"));
-    assert_eq!(orphan_check(project.path(), unresolvable, Some(gone)), Some(Orphaned::LifelineGone(gone)));
+    assert_eq!(orphan_check(project.path(), unresolvable, Some(gone)), Some(Orphaned::Lifeline(gone)));
 
     let unresolvable = Err(io::Error::new(io::ErrorKind::PermissionDenied, "cannot read /proc/self/exe"));
     assert_eq!(orphan_check(project.path(), unresolvable, Some(std::process::id())), None);
@@ -1056,7 +1053,7 @@ fn supervise_exit_leaves_no_state_file_behind(orphan: bool) {
     let exit = supervise(&project_root, state_dir, &registry, &core, Some(&indexing), timeouts, accept_loop)
         .expect("supervise must exit cleanly");
     if orphan {
-        assert_eq!(exit, Exit::Orphaned(Orphaned::ProjectRootGone(project_root)));
+        assert_eq!(exit, Exit::Orphaned(Orphaned::ProjectRoot(project_root)));
     } else {
         assert_eq!(exit, Exit::Idle);
     }

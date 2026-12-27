@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::fsutil::mtime_millis;
-use crate::index_health::discover_source_files;
+use crate::index_health::{discover_source_files, Coverage};
 use crate::indexing_status::{EmbedProgress, SemanticProgress, WalkProgress};
 use crate::paths::state_dir::project_dir;
 use crate::plugin_manifest::DiscoveredPlugins;

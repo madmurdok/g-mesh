@@ -1,15 +1,15 @@
 use std::io::{BufReader, Cursor};
 use std::time::Duration;
 
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::ingest::apply::apply_semantic_pass;
-use g_mesh::model::{Diff, EdgeRecord, NodeRecord};
-use g_mesh::protocol::conformance::{check_bulk_output, check_control_plane_output};
-use g_mesh::protocol::jsonrpc::read_message;
-use g_mesh::protocol::types::{ControlEnvelope, ControlMessage, RequestId};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
-use g_mesh::storage::write::apply_diff;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::ingest::apply_semantic_pass;
+use g_mesh::testkit::model::{Diff, EdgeRecord, NodeRecord};
+use g_mesh::testkit::protocol::conformance::{check_bulk_output, check_control_plane_output};
+use g_mesh::testkit::protocol::jsonrpc::read_message;
+use g_mesh::testkit::protocol::types::{ControlEnvelope, ControlMessage, RequestId};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
+use g_mesh::testkit::storage::write::apply_diff;
 use rusqlite::Connection;
 
 fn fixture(name: &str) -> Vec<u8> {

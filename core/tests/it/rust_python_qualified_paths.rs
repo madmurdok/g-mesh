@@ -11,12 +11,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::{read_manifest, DiscoveredPlugins};
-use g_mesh::graph::queries::find_by_qualified_suffix;
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::graph::queries::find_by_qualified_suffix;
+use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins};
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 const LIB_RS: &str = "pub mod store;\n";

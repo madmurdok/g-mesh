@@ -23,12 +23,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::DiscoveredPlugins;
-use g_mesh::daemon::plugin::BUNDLED_LANGUAGE;
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::daemon::BUNDLED_LANGUAGE;
+use g_mesh::testkit::plugin_manifest::DiscoveredPlugins;
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 /// One `declarations` row as this test reads it: ordinal, the four span

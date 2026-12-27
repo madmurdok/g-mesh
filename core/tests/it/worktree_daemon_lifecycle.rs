@@ -33,11 +33,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::daemon::identity::{project_hash, record_project_root};
-use g_mesh::daemon::lifecycle::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::daemon::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::paths::state_dir::{project_hash, record_project_root};
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -72,7 +72,7 @@ fn short_tick_env(cmd: &mut Command) -> &mut Command {
     cmd.env(PLUGIN_IDLE_ENV, PLUGIN_IDLE_MS)
         .env(CORE_IDLE_ENV, CORE_IDLE_MS)
         // No real model: keeps the embedding backfill pass a no-op.
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
 }
 
 /// A project whose root can be deleted, with every path that resolves
@@ -104,7 +104,7 @@ impl Project {
         let mut shim = short_tick_env(Command::new(BIN).lifeline())
             .arg("mcp-shim")
             .current_dir(&self.root)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -118,7 +118,7 @@ impl Project {
         let core = daemon::read_pid_file(&self.pid_file()).unwrap();
         assert!(daemon::is_process_alive(core), "the daemon must be running");
         assert_eq!(
-            g_mesh::process::own_group_of(core),
+            g_mesh::testkit::process::own_group_of(core),
             Some(core),
             "a daemon a shim started leads its own process group"
         );
@@ -300,8 +300,8 @@ async fn shim_in(dir: &Path, env: &[(&str, &str)]) -> RunningService<RoleClient,
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         for (key, value) in &env {
             cmd.env(key, value);
         }
@@ -548,8 +548,8 @@ fn a_shim_start_sweeps_the_state_of_deleted_projects() {
     let mut shim = short_tick_env(Command::new(BIN).lifeline())
         .arg("mcp-shim")
         .current_dir(project.path())
-        .env(g_mesh::paths::HOME_ENV, &home.0)
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env(g_mesh::testkit::paths::HOME_ENV, &home.0)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(fs::File::create(&stderr_path).unwrap())

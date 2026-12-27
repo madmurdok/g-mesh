@@ -1,4 +1,5 @@
 pub mod batch;
+#[cfg(test)]
 pub mod burst;
 pub mod debounce;
 pub mod ignore_layers;
@@ -24,8 +25,6 @@ use ignore_layers::{IgnoreLayers, GITIGNORE_FILE_NAME};
 /// the filesystem - the fallback only engages for the specific subtree that
 /// couldn't get a real watch, not the whole project.
 const POLL_FALLBACK_INTERVAL: Duration = Duration::from_secs(2);
-
-pub use g_mesh_walk::BASELINE_EXCLUDED_DIRS;
 
 /// Watches a project root for filesystem changes, filtering out anything
 /// a `.gitignore` at any level ignores (plus `.git` and `.claude`, which
@@ -70,6 +69,7 @@ pub struct ProjectWatcher {
 }
 
 impl ProjectWatcher {
+    #[cfg(test)]
     pub fn new(root: impl AsRef<Path>) -> Result<Self> {
         Self::new_inner(root, None, None)
     }
@@ -231,6 +231,7 @@ impl ProjectWatcher {
 
     /// Whether the project's walks would leave `path` out, by the layers as
     /// last (re)loaded: see [`IgnoreLayers::is_ignored`].
+    #[cfg(test)]
     pub fn is_ignored(&self, path: &Path) -> bool {
         self.ignores.read().unwrap_or_else(|poisoned| poisoned.into_inner()).is_ignored(path)
     }
@@ -450,6 +451,7 @@ pub enum Change {
 
 impl Change {
     /// The path either variant names.
+    #[cfg(test)]
     pub fn into_path(self) -> PathBuf {
         match self {
             Change::Path(path) | Change::Rescan(path) => path,

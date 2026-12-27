@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -105,7 +105,7 @@ impl Drop for Project {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()).unwrap(),
             StateDir::of(self.root())
-                .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+                .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
                 .unwrap(),
         ] {
             common::kill_pid_file(&path);
@@ -206,7 +206,7 @@ fn init_with_agent_claude_writes_agents_md_and_a_claude_md_bridge_and_is_idempot
     assert_contains(&stdout, "CLAUDE.md:  wrote the @AGENTS.md bridge line");
 
     let agents_md = project.read("AGENTS.md");
-    assert!(agents_md.contains(g_mesh::cli::agent_instructions::AGENTS_MD_SNIPPET), "{agents_md}");
+    assert!(agents_md.contains(g_mesh::testkit::cli::AGENTS_MD_SNIPPET), "{agents_md}");
     let claude_md = project.read("CLAUDE.md");
     assert!(claude_md.starts_with("@AGENTS.md"), "{claude_md}");
 
@@ -249,7 +249,7 @@ fn init_without_agent_writes_no_agent_instruction_files() {
 #[test]
 fn init_refuses_a_project_whose_daemon_lock_is_held() {
     let project = Project::new();
-    let state = g_mesh::storage::connection::ensure_project_dir(project.root()).unwrap();
+    let state = g_mesh::testkit::storage::connection::ensure_project_dir(project.root()).unwrap();
     let lock = std::fs::File::options()
         .create(true)
         .write(true)

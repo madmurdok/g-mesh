@@ -32,12 +32,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use g_mesh::daemon;
-use g_mesh::daemon::lifecycle::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
-use g_mesh::daemon::manifest;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::shim::DAEMON_LOG_FILE;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::daemon::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest as manifest;
+use g_mesh::testkit::shim::DAEMON_LOG_FILE;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -130,7 +130,7 @@ impl Project {
     }
 
     fn plugin_pid_file(&self) -> PathBuf {
-        StateDir::at(&self.state_dir).plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)
+        StateDir::at(&self.state_dir).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)
     }
 }
 
@@ -307,7 +307,7 @@ const SWEEP_ATTEMPT: Duration = Duration::from_secs(10);
 /// any shim start in the suite would: the state of projects whose directory
 /// is gone, with nothing running for them.
 fn sweep_with_a_shim(state_dir: &Path) {
-    let home = g_mesh::paths::g_mesh_home().expect("failed to resolve the g-mesh home");
+    let home = g_mesh::testkit::paths::g_mesh_home().expect("failed to resolve the g-mesh home");
     // A live project for the shim to serve: it connects (bootstrapping a
     // daemon this fixture's `Drop` stops) before it starts the sweep.
     let shim_project = Project::new();
@@ -322,7 +322,7 @@ fn sweep_with_a_shim(state_dir: &Path) {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(shim_project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&stderr_path).expect("failed to create the shim's stderr file"))
@@ -654,7 +654,7 @@ fn a_daemon_whose_project_root_still_exists_is_left_alone() {
     );
     assert!(
         StateDir::of(project.root())
-            .and_then(|sd| g_mesh::control::lock::is_listening(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
             .expect("the endpoint must be resolvable"),
         "and must still be serving its endpoint"
     );

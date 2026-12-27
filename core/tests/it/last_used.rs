@@ -13,11 +13,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use g_mesh::gc::last_used::{self, LastUsed};
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::gc::last_used::{self, LastUsed};
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use serde_json::{json, Value};
 
 use crate::common;
@@ -59,7 +59,7 @@ impl Project {
 
     fn endpoint(&self) -> ipc::Endpoint {
         StateDir::of(self.root())
-            .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
             .expect("failed to resolve the daemon endpoint")
     }
 

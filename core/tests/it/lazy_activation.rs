@@ -14,9 +14,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::schema;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::schema;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -90,8 +90,8 @@ impl Project {
         let init = std::process::Command::new(BIN)
             .arg("init")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
             .output()
             .expect("failed to run `g-mesh init`");
         assert!(init.status.success(), "g-mesh init failed: {}", String::from_utf8_lossy(&init.stderr));
@@ -128,11 +128,11 @@ impl Project {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
                 // No real model: keeps the embedding backfill pass a no-op, so
                 // nothing here depends on this machine's model cache.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             for (key, value) in &env {
                 cmd.env(key, value);
             }
@@ -146,14 +146,16 @@ impl Drop for Project {
     fn drop(&mut self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -396,7 +398,7 @@ async fn an_incomplete_index_says_so() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_walk_is_a_tool_error_and_is_retried() {
-    use g_mesh::protocol::types::{
+    use g_mesh::testkit::protocol::types::{
         EdgeKind, NodeKind, Position, Range, SourceTier, Visibility, WireEdge, WireNode,
     };
     use std::os::unix::fs::PermissionsExt;
@@ -502,8 +504,9 @@ async fn a_failed_walk_is_a_tool_error_and_is_retried() {
 #[tokio::test]
 async fn a_panicking_embedding_pass_does_not_fail_structural_tools() {
     let project = Project::new();
-    let client =
-        project.connect(&[(g_mesh::embedding::backfill::PANIC_ENV, std::ffi::OsStr::new("1"))]).await;
+    let client = project
+        .connect(&[(g_mesh::testkit::embedding::backfill::PANIC_ENV, std::ffi::OsStr::new("1"))])
+        .await;
 
     let outline = body(&call(&client, "get_file_outline", json!({ "file_path": "src/index.ts" })).await);
     let names: Vec<&str> = outline["results"]

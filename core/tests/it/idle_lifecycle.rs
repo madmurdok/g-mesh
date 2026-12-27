@@ -26,12 +26,12 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::daemon::lifecycle::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::daemon::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 
@@ -332,10 +332,11 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
     let mut daemon_process = Daemon::spawn(project.root(), PLUGIN_IDLE, CORE_IDLE_EFFECTIVELY_NEVER);
 
     let plugin_pid_file = StateDir::of(project.root())
-        .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+        .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
         .unwrap();
     let core_pid_file = StateDir::of(project.root()).map(|sd| sd.pid_file()).unwrap();
-    let endpoint = StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)).unwrap();
+    let endpoint =
+        StateDir::of(project.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd)).unwrap();
     // Read before the walk is waited on, not after: the control-plane plugin
     // is idle for the whole cold start (the walk runs in a process of its
     // own), so it is entitled to fall asleep while that walk is still going.
@@ -359,7 +360,9 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
     assert!(daemon_process.is_running(), "the core must outlive the plugin's shorter timeout");
     assert_eq!(recorded_pid(&core_pid_file), daemon_process.pid(), "the core is the same process");
     assert!(
-        StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap(),
+        StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap(),
         "the core must still be serving its endpoint with its plugin asleep"
     );
 
@@ -474,7 +477,7 @@ fn the_core_exits_on_its_own_longer_timeout_with_nothing_attached() {
     // here, after `started_waiting`, precisely so this wait's own duration
     // doesn't get excluded from what `started_waiting.elapsed()` measures.
     let plugin_pid_file = StateDir::of(project.root())
-        .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+        .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
         .unwrap();
     wait_for("the plugin to start", || plugin_pid_file.exists());
     let plugin_pid = recorded_pid(&plugin_pid_file);
@@ -493,20 +496,22 @@ fn the_core_exits_on_its_own_longer_timeout_with_nothing_attached() {
 
     wait_for("the plugin to go with its core", || !daemon::is_process_alive(plugin_pid));
     assert!(
-        !StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap(),
+        !StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap(),
         "an exited core must leave nothing listening on its endpoint"
     );
     // The socket file is in this list only on Unix: on Windows the endpoint is
     // a pipe name the kernel reclaims with the process, so "released" is what
     // the `is_listening` assertion above already proves and there is no file
-    // left to check (see `g_mesh::ipc::windows`).
+    // left to check (see `g_mesh::testkit::ipc::windows`).
     // `mut` is only used by the `cfg(unix)` push below; on Windows the list is
     // final as built.
     #[allow(unused_mut)]
     let mut leftovers = vec![
         StateDir::of(project.root()).map(|sd| sd.pid_file()).unwrap(),
         StateDir::of(project.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
             .unwrap(),
         StateDir::of(project.root()).map(|sd| sd.build_stamp_file()).unwrap(),
     ];

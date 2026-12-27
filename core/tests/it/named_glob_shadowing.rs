@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
@@ -87,7 +87,7 @@ impl Project {
             .arg("init")
             .current_dir(self.root())
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", self.plugins.path())
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
             .output()
             .expect("failed to run `g-mesh init`");
         assert!(

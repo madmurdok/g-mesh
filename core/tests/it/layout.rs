@@ -11,6 +11,10 @@
 //!    `it/common/foo.rs` without `mod foo;` in `it/common/mod.rs`) is never
 //!    compiled at all, so its tests silently never run.
 //!
+//! 3. A test file that names a core internal (`g_mesh::daemon::...`) instead of
+//!    going through `g_mesh::testkit`. Core's modules are `pub(crate)`; the
+//!    tests reach them only through the `#[doc(hidden)]` `testkit` module.
+//!
 //! Plain file reading, no build and no process: it runs in milliseconds.
 
 use std::collections::BTreeSet;
@@ -158,4 +162,252 @@ fn scripts_binary_is_unix_only_at_crate_level() {
          line: every script under test is bash or python3, so the binary must compile to nothing \
          on Windows (GM-683)"
     );
+}
+
+/// Source with comments, string literals and char literals blanked to spaces
+/// (newlines kept, so offsets and line numbers stay valid). Prose and format
+/// strings that mention `g_mesh::...` are not code and must not trip the
+/// internal-path check.
+fn mask_non_code(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for byte in &mut out[from..to] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &b[i..];
+        if rest.starts_with(b"//") {
+            let end = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| i + n);
+            blank(&mut out, i, end);
+            i = end;
+        } else if rest.starts_with(b"/*") {
+            let (mut depth, mut j) = (1, i + 2);
+            while j < b.len() && depth > 0 {
+                if b[j..].starts_with(b"/*") {
+                    depth += 1;
+                    j += 2;
+                } else if b[j..].starts_with(b"*/") {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            blank(&mut out, i, j);
+            i = j;
+        } else if b[i] == b'r' && (i == 0 || !is_ident(b[i - 1])) && raw_string_open(rest).is_some() {
+            let hashes = raw_string_open(rest).unwrap_or(0);
+            let close: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();
+            let body = i + 2 + hashes;
+            let end =
+                (body..b.len()).find(|&j| b[j..].starts_with(&close)).map_or(b.len(), |j| j + close.len());
+            blank(&mut out, i, end);
+            i = end;
+        } else if b[i] == b'"' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let end = (j + 1).min(b.len());
+            blank(&mut out, i, end);
+            i = end;
+        } else if b[i] == b'\'' {
+            // A char literal is `'x'` or `'\...'`; anything else is a lifetime.
+            let end = if rest.get(1) == Some(&b'\\') {
+                (i + 2..b.len().min(i + 12)).find(|&j| b[j] == b'\'').map(|j| j + 1)
+            } else if rest.get(2) == Some(&b'\'') {
+                Some(i + 3)
+            } else {
+                None
+            };
+            match end {
+                Some(end) => {
+                    blank(&mut out, i, end);
+                    i = end;
+                }
+                None => i += 1,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("blanking ASCII bytes keeps the text UTF-8 only if non-ASCII is untouched")
+}
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// `r"`, `r#"`, `r##"`... at the start of `rest`: the number of `#`.
+fn raw_string_open(rest: &[u8]) -> Option<usize> {
+    let hashes = rest[1..].iter().take_while(|&&c| c == b'#').count();
+    (rest.get(1 + hashes) == Some(&b'"')).then_some(hashes)
+}
+
+/// The first path segment after a `g_mesh::` (offset `pos` in masked source),
+/// for a plain path and for every item of a `{..}` group, nested groups
+/// included: `(segment, offset)` pairs.
+fn first_segments(code: &[u8], mut pos: usize, out: &mut Vec<(String, usize)>) -> usize {
+    let skip_ws = |mut p: usize| {
+        while p < code.len() && code[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        p
+    };
+    pos = skip_ws(pos);
+    if code.get(pos) == Some(&b'{') {
+        pos += 1;
+        loop {
+            pos = skip_ws(pos);
+            match code.get(pos) {
+                None => return pos,
+                Some(b'}') => return pos + 1,
+                Some(b',') => pos += 1,
+                Some(_) => {
+                    pos = first_segments(code, pos, out);
+                    // Skip the rest of this item up to its `,` or the group's `}`.
+                    let mut depth = 0;
+                    while let Some(&c) = code.get(pos) {
+                        match c {
+                            b'{' => depth += 1,
+                            b'}' if depth == 0 => break,
+                            b'}' => depth -= 1,
+                            b',' if depth == 0 => break,
+                            _ => {}
+                        }
+                        pos += 1;
+                    }
+                }
+            }
+        }
+    }
+    let start = pos;
+    while pos < code.len() && (is_ident(code[pos]) || code[pos] == b'*') {
+        pos += 1;
+    }
+    out.push((String::from_utf8_lossy(&code[start..pos]).into_owned(), start));
+    pos
+}
+
+/// Every `g_mesh::<segment>` in `src` whose segment is not `testkit`, as
+/// `(line, segment)`. Comments and literals are ignored.
+fn internal_paths(src: &str) -> Vec<(usize, String)> {
+    let masked = mask_non_code(src);
+    let code = masked.as_bytes();
+    let mut found = Vec::new();
+    for (at, _) in masked.match_indices("g_mesh") {
+        if at > 0 && is_ident(code[at - 1]) {
+            continue;
+        }
+        let mut p = at + "g_mesh".len();
+        while code.get(p).is_some_and(u8::is_ascii_whitespace) {
+            p += 1;
+        }
+        if !code[p..].starts_with(b"::") {
+            continue;
+        }
+        let mut segments = Vec::new();
+        first_segments(code, p + 2, &mut segments);
+        for (segment, offset) in segments {
+            if segment != "testkit" {
+                let line = masked[..offset].matches('\n').count() + 1;
+                found.push((line, segment));
+            }
+        }
+    }
+    found
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for (path, is_dir) in entries(dir) {
+        if is_dir {
+            // A fixture is a crate of its own, not a user of `g_mesh`.
+            if file_name(&path) != "fixtures" {
+                rust_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Core's modules are `pub(crate)`: a test reaches core internals only as
+/// `g_mesh::testkit::...`. Any other `g_mesh::<name>` in `core/tests` (a plain
+/// path, a `use g_mesh::{..}` group, `use g_mesh::daemon;`) fails here.
+#[test]
+fn core_tests_name_the_library_only_through_testkit() {
+    let tests = tests_dir();
+    let mut files = Vec::new();
+    rust_files(&tests, &mut files);
+    assert!(!files.is_empty(), "no .rs file found under {}", tests.display());
+    let mut problems = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let rel = file.strip_prefix(&tests).unwrap_or(&file).display().to_string();
+        for (line, segment) in internal_paths(&text) {
+            problems.push(format!("core/tests/{rel}:{line}: `g_mesh::{segment}` is not `g_mesh::testkit`"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "core/tests names core internals outside the testkit: {problems:#?}\nCore's modules are \
+         `pub(crate)`; re-export what a test needs from `core/src/testkit.rs` and name it as \
+         `g_mesh::testkit::...`."
+    );
+}
+
+#[test]
+fn internal_path_parser_reads_every_form() {
+    let paths = |src: &str| internal_paths(src).into_iter().map(|(_, s)| s).collect::<Vec<_>>();
+    assert_eq!(paths("use g_mesh::daemon::Foo;"), ["daemon"]);
+    assert_eq!(paths("let x = g_mesh::cli::run();"), ["cli"]);
+    assert_eq!(paths("use g_mesh::daemon;"), ["daemon"]);
+    assert_eq!(paths("use g_mesh::{testkit::a, daemon::b};"), ["daemon"]);
+    assert_eq!(
+        paths("use g_mesh::{\n    testkit::{a, b},\n    shim,\n    watcher::{x, y},\n};"),
+        ["shim", "watcher"]
+    );
+    assert_eq!(paths("use g_mesh::{testkit::{a, ingest::b}, {cli}};"), ["cli"]);
+    assert_eq!(paths("use g_mesh::{self, testkit};"), ["self"]);
+    assert_eq!(paths("g_mesh :: language_servers::x"), ["language_servers"]);
+    assert_eq!(paths("g_mesh::log_line!(\"x\");"), ["log_line"]);
+    // Allowed or not a path into the library.
+    assert!(paths("use g_mesh::testkit::daemon::Foo;\nuse g_mesh::{testkit, testkit::x};").is_empty());
+    assert!(paths("use g_mesh_plugin_sdk::log_line; my_g_mesh::daemon::x;").is_empty());
+    // Comments and literals are not code.
+    assert!(paths("// g_mesh::daemon\n/* g_mesh::cli /* g_mesh::shim */ */ let a = 1;").is_empty());
+    assert!(paths("let s = \"g_mesh::{{..}} g_mesh::daemon\"; let r = r#\"g_mesh::cli\"#;").is_empty());
+    assert!(
+        paths("fn f<'a>(x: &'a str) { let c = '\"'; } use g_mesh::watcher;").contains(&"watcher".to_string())
+    );
+}
+
+#[test]
+fn internal_path_parser_reports_the_line() {
+    let hits =
+        internal_paths("use g_mesh::testkit::a;\n\nuse g_mesh::{\n    testkit::b,\n    daemon::c,\n};\n");
+    assert_eq!(hits, [(5, "daemon".to_string())]);
+}
+
+/// The modules that hold core's internals are `pub(crate)` in `lib.rs`; a
+/// `pub mod` there would let a test (or a dependent) skip the testkit.
+#[test]
+fn core_internal_modules_are_pub_crate() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("lib.rs");
+    let text = fs::read_to_string(&lib).unwrap_or_else(|e| panic!("{}: {e}", lib.display()));
+    let code = mask_non_code(&text);
+    for name in ["cli", "daemon", "ingest", "language_servers", "shim", "watcher"] {
+        let decl = format!("mod {name};");
+        let line = code
+            .lines()
+            .map(str::trim)
+            .find(|l| l.ends_with(&decl))
+            .unwrap_or_else(|| panic!("core/src/lib.rs declares no `{decl}`"));
+        assert_eq!(line, format!("pub(crate) {decl}"), "core/src/lib.rs: `{name}` must be `pub(crate)`");
+    }
 }

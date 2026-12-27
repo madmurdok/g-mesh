@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -66,7 +66,7 @@ fn clean_up(dir: &Path) {
     for (_, plugin_pid) in StateDir::at(&state).plugin_pid_files() {
         common::kill_pid_file(&plugin_pid);
     }
-    if let Ok(endpoint) = StateDir::of(dir).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+    if let Ok(endpoint) = StateDir::of(dir).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd)) {
         endpoint.clear_stale();
     }
     let _ = std::fs::remove_dir_all(state);
@@ -115,10 +115,10 @@ fn shim(project: &Project, path: &str) -> TokioChildProcess {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env("PATH", &path)
-            .env(g_mesh::daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR);
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR);
     }))
     .expect("failed to spawn the shim")
 }

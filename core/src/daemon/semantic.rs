@@ -385,6 +385,7 @@ impl OwedPass {
 /// is held awake ([`AwakeHold`]) until its own pass has been asked. It is
 /// still recorded as the language's reason ([`NOT_RUN_REASON`]), so status
 /// says why the language is owed rather than "never completed".
+#[cfg(test)]
 pub fn run_with_registry(registry: &PluginRegistry, conn: &IndexStore) -> SemanticPassRun {
     run_with_registry_and_progress(registry, conn, None)
 }
@@ -941,7 +942,7 @@ mod tests {
     /// language with nothing else asked of it yet is exactly the
     /// `semanticPass` request this test sends. The short
     /// `RoundTripTimeouts::semantic_pass_project` given to `alpha`'s
-    /// supervisor here (not set through `SEMANTIC_PASS_PROJECT_TIMEOUT_ENV`,
+    /// supervisor here (not set through `knobs::SEMANTIC_PASS_PROJECT_TIMEOUT_MS`,
     /// which every plugin spawned anywhere in the process reads) does not
     /// shorten the
     /// wait to its own value - with one `File` node present, `plugin::

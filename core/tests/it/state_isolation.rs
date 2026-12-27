@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use g_mesh::storage::connection::projects_root;
+use g_mesh::testkit::storage::connection::projects_root;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 

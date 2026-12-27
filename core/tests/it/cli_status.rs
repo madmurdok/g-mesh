@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
-use g_mesh::config::{self, CleanupConfig, GlobalConfig};
-use g_mesh::daemon;
-use g_mesh::daemon::{manifest, registry};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::schema;
+use g_mesh::testkit::config::{self, CleanupConfig, GlobalConfig};
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::daemon::indexer_version;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest as manifest;
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 use crate::common;
@@ -95,7 +96,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -146,7 +147,7 @@ impl Project {
         // `lastUsed` this fixture is about alone, instead of wiping it.
         let discovered =
             manifest::discover(&manifest::default_roots()).expect("failed to discover language plugins");
-        schema::ensure_current(&conn, &registry::indexer_version(&discovered))
+        schema::ensure_current(&conn, &indexer_version(&discovered))
             .expect("failed to initialize the schema");
         conn.execute(
             "UPDATE meta SET lastUsed = datetime('now', ?1) WHERE id = 1",
@@ -311,7 +312,7 @@ fn status_does_not_show_a_dead_daemons_leftover_phase_and_progress_as_live() {
     std::fs::write(StateDir::at(&state_dir).progress_file(), progress)
         .expect("failed to write index.progress");
     assert!(
-        g_mesh::indexing_status::read_progress(&StateDir::at(&state_dir)).is_some(),
+        g_mesh::testkit::indexing_status::read_progress(&StateDir::at(&state_dir)).is_some(),
         "the fixture must parse as a progress snapshot"
     );
 
@@ -491,7 +492,7 @@ fn status_without_a_daemon_reports_the_rerank_model_on_disk() {
     let project = Project::new();
     let models = tempfile::tempdir().expect("failed to create a model root");
     let missing = models.path().join("no-rerank-model-here");
-    let dir_env = [(g_mesh::embedding::rerank::RERANK_MODEL_DIR_ENV, missing.as_path())];
+    let dir_env = [(g_mesh::testkit::embedding::rerank::RERANK_MODEL_DIR_ENV, missing.as_path())];
 
     assert_contains(
         &status_text(project.root(), &dir_env),
@@ -502,7 +503,7 @@ fn status_without_a_daemon_reports_the_rerank_model_on_disk() {
         serde_json::json!({ "daemon": null, "onDisk": "missing", "variant": "l6", "fallback": false, "unpublished": null })
     );
 
-    let off = [dir_env[0], (g_mesh::embedding::rerank::RERANK_ENV, Path::new("off"))];
+    let off = [dir_env[0], (g_mesh::testkit::embedding::rerank::RERANK_ENV, Path::new("off"))];
     assert_contains(
         &status_text(project.root(), &off),
         "rerank model:    no daemon running; on disk: disabled (",
@@ -515,7 +516,7 @@ fn status_without_a_daemon_reports_the_rerank_model_on_disk() {
     let home = tempfile::tempdir().expect("failed to create a g-mesh home");
     std::fs::write(home.path().join("config.toml"), "[rerank]\nenabled = false\n")
         .expect("failed to write the global config");
-    let configured = [dir_env[0], (g_mesh::paths::HOME_ENV, home.path())];
+    let configured = [dir_env[0], (g_mesh::testkit::paths::HOME_ENV, home.path())];
     assert_contains(
         &status_text(project.root(), &configured),
         "rerank model:    no daemon running; on disk: disabled (",

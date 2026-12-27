@@ -74,7 +74,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use g_mesh::daemon::manifest::ReceiverCallResolution;
+use g_mesh::testkit::plugin_manifest::ReceiverCallResolution;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
@@ -180,7 +180,7 @@ fn install_fake_with(defect: &str, semantic_pass: bool, files_created: bool) -> 
     let root = tempfile::tempdir().expect("failed to create a temp dir for the fake plugin");
     let dir = root.path().join("fake");
     fs::create_dir_all(&dir).unwrap();
-    let protocol = g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION;
+    let protocol = g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION;
     fs::write(
         dir.join("plugin.toml"),
         format!(
@@ -969,7 +969,7 @@ fn the_go_plugin_without_a_toolchain_fails_the_session_check_with_an_incomplete_
 /// read this same file rather than a transcription of it.
 #[test]
 fn the_go_manifest_declares_a_semantic_tier_that_resolves_receiver_calls() {
-    let manifest = g_mesh::daemon::manifest::read_manifest(&go_plugin_dir())
+    let manifest = g_mesh::testkit::plugin_manifest::read_manifest(&go_plugin_dir())
         .expect("the bundled Go plugin's manifest must be readable");
     assert_eq!(manifest.language, "go");
     assert!(manifest.capabilities.semantic_pass, "core must keep sending semanticPass to the Go plugin");
