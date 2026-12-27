@@ -80,7 +80,7 @@ def last_read(row, lines, tok):
     start, end = row["startLine"], row["endLine"]
     if row["kind"] not in T.BODY_KINDS or not lines:
         return start
-    se = T.signature_end(lines, start, end, row["language"])
+    se = T.header_end(lines, start, end, row["kind"], row["language"])
     idx = list(range(se + 1, min(end, len(lines) - 1) + 1))
     if row["language"] == "python":
         skip = T._skip_docstring([lines[i] for i in idx])
@@ -214,6 +214,21 @@ def synthetic():
     add("gdscript script class without a header",
         node("Type", "script", "util", "res://util.gd", "util.gd", 0, 4, "gdscript"),
         ["@tool", "var cache := {}", "func f():", "\treturn cache", "extends_x()"])
+    add("gdscript column-0 extends inside a function's string", gd(end=4),
+        ["func f():", '\tvar s = """', "extends Node", '"""', "\tprint(s)"])
+    add("gdscript script class with an annotation before extends",
+        node("Type", "script", "tool", "res://tool.gd", "tool.gd", 0, 2, "gdscript"),
+        ["@tool extends Node", "var a := {}", "func f():"])
+    add("gdscript script class with annotations before class_name",
+        node("Type", "class", "Foo", "Foo", "foo.gd", 0, 3, "gdscript"),
+        ['@tool @icon("res://x.svg") class_name Foo', "extends Node", "signal s", "var a := {}"])
+    add("gdscript script class after a bom", node("Type", "script", "b", "res://b.gd", "b.gd", 0, 2, "gdscript"),
+        data="\ufeffextends Node\nvar a := {}\nfunc f():\n".encode())
+    add("gdscript header with a trailing comment", gd(end=2),
+        ["func f() -> int:  # note: {x}", "\tvar d := {}", "\treturn 1"])
+    add("gdscript hash inside strings", gd(end=2),
+        ['func f(s := "#a:"):', '\tvar t = "# {not a comment"', "\treturn t"])
+    add("gdscript one-line enum", gd("Type", "enum", "State", end=0), ["enum State {A, B}"])
     # body budget and kinds
     many = ["fn f() {"] + ["    " + " ".join(f"w{i}_{j}" for j in range(7)) for i in range(10)] + ["}"]
     add("stops at the first line that does not fit", node(end=len(many) - 1), many)

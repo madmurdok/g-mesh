@@ -1154,6 +1154,163 @@
    "minilm": "script res util gd\nutil gd\nreturn cache\nextends_x()"
   },
   {
+   "label": "gdscript column-0 extends inside a function's string",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 4,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f():",
+    "\tvar s = \"\"\"",
+    "extends Node",
+    "\"\"\"",
+    "\tprint(s)"
+   ],
+   "words": "method enemy\nscenes enemy gd\nvar s = \"\"\"\nextends Node\n\"\"\"\nprint(s)",
+   "minilm": "method enemy\nscenes enemy gd\nvar s = \"\"\"\nextends Node\n\"\"\"\nprint(s)"
+  },
+  {
+   "label": "gdscript script class with an annotation before extends",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "script",
+    "name": "tool",
+    "qualifiedName": "res://tool.gd",
+    "filePath": "tool.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "@tool extends Node",
+    "var a := {}",
+    "func f():"
+   ],
+   "words": "script res tool gd\ntool gd\nvar a := {}\nfunc f():",
+   "minilm": "script res tool gd\ntool gd\nvar a := {}\nfunc f():"
+  },
+  {
+   "label": "gdscript script class with annotations before class_name",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "class",
+    "name": "Foo",
+    "qualifiedName": "Foo",
+    "filePath": "foo.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "@tool @icon(\"res://x.svg\") class_name Foo",
+    "extends Node",
+    "signal s",
+    "var a := {}"
+   ],
+   "words": "class\nfoo gd\nsignal s\nvar a := {}",
+   "minilm": "class\nfoo gd\nsignal s\nvar a := {}"
+  },
+  {
+   "label": "gdscript script class after a bom",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "script",
+    "name": "b",
+    "qualifiedName": "res://b.gd",
+    "filePath": "b.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcBytes": "77u/ZXh0ZW5kcyBOb2RlCnZhciBhIDo9IHt9CmZ1bmMgZigpOgo=",
+   "srcLines": [
+    "﻿extends Node",
+    "var a := {}",
+    "func f():",
+    ""
+   ],
+   "words": "script res b gd\nb gd\nvar a := {}\nfunc f():",
+   "minilm": "script res b gd\nb gd\nvar a := {}\nfunc f():"
+  },
+  {
+   "label": "gdscript header with a trailing comment",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f() -> int:  # note: {x}",
+    "\tvar d := {}",
+    "\treturn 1"
+   ],
+   "words": "method enemy\nscenes enemy gd\nvar d := {}\nreturn 1",
+   "minilm": "method enemy\nscenes enemy gd\nvar d := {}\nreturn 1"
+  },
+  {
+   "label": "gdscript hash inside strings",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f(s := \"#a:\"):",
+    "\tvar t = \"# {not a comment\"",
+    "\treturn t"
+   ],
+   "words": "method enemy\nscenes enemy gd\nvar t = \"# {not a comment\"\nreturn t",
+   "minilm": "method enemy\nscenes enemy gd\nvar t = \"# {not a comment\"\nreturn t"
+  },
+  {
+   "label": "gdscript one-line enum",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "enum",
+    "name": "State",
+    "qualifiedName": "Enemy.State",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 0,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "enum State {A, B}"
+   ],
+   "words": "enum enemy\nscenes enemy gd",
+   "minilm": "enum enemy\nscenes enemy gd"
+  },
+  {
    "label": "stops at the first line that does not fit",
    "node": {
     "kind": "Function",

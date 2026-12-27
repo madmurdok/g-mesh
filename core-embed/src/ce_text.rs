@@ -151,18 +151,10 @@ pub fn path_words(file_path: Option<&str>) -> String {
 /// comments (`#` in Python and GDScript, `//` elsewhere) are skipped;
 /// outside Python and GDScript only `"` and `` ` `` open a string (`'` is a
 /// Rust lifetime).
-///
-/// A GDScript span holding a script's `class_name`/`extends` statements (a
-/// script class, which spans its whole file) ends its header at the last of
-/// them instead ([`script_header_end`]).
 pub fn signature_end(lines: &[String], start: usize, end: usize, language: Option<&str>) -> usize {
-    let gd = language == Some("gdscript");
-    let py = gd || language == Some("python");
+    let py = language == Some("python") || language == Some("gdscript");
     let quotes: [char; 2] = if py { ['"', '\''] } else { ['"', '`'] };
     let Some(last) = lines.len().checked_sub(1).map(|last| last.min(end)) else { return start };
-    if let Some(i) = gd.then(|| script_header_end(lines, start, last)).flatten() {
-        return i;
-    }
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     for (i, line) in lines.iter().enumerate().take(last + 1).skip(start) {
@@ -205,18 +197,50 @@ pub fn signature_end(lines: &[String], start: usize, end: usize, language: Optio
     start
 }
 
-/// Index of the last line in `start..=last` that begins, at column 0, with
-/// the word `class_name` or `extends` (ASCII word boundary). Only a
-/// script's own header statements sit at column 0 with those words: an
-/// inner class writes `extends` on its `class` line or indented.
-fn script_header_end(lines: &[String], start: usize, last: usize) -> Option<usize> {
-    let header = |line: &str| {
-        ["class_name", "extends"].iter().any(|word| {
-            line.strip_prefix(word)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-        })
-    };
-    (start..=last).rev().find(|&i| header(&lines[i]))
+/// Index of the header's last line: for a GDScript `Type` whose span holds
+/// a script header line ([`is_script_header`]) the last such line (a script
+/// class spans its whole file, and its body is its members); otherwise
+/// [`signature_end`].
+pub fn header_end(
+    lines: &[String],
+    start: usize,
+    end: usize,
+    kind: Option<&str>,
+    language: Option<&str>,
+) -> usize {
+    let script = kind == Some("Type") && language == Some("gdscript");
+    let last = lines.len().checked_sub(1).map(|last| last.min(end));
+    let found =
+        last.filter(|_| script).and_then(|last| (start..=last).rev().find(|&i| is_script_header(&lines[i])));
+    found.unwrap_or_else(|| signature_end(lines, start, end, language))
+}
+
+/// Whether `line` is a GDScript script header statement: at column 0, after
+/// an optional BOM and any annotations (`@name` or `@name(...)`, spaces or
+/// tabs between), the word `class_name` or `extends`. Words and names are
+/// ASCII. Only a script's own header sits at column 0 like this: an inner
+/// class writes `extends` on its `class` line or indented.
+fn is_script_header(line: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut rest = line.strip_prefix('\u{feff}').unwrap_or(line);
+    loop {
+        let keyword = ["class_name", "extends"]
+            .iter()
+            .any(|word| rest.strip_prefix(word).is_some_and(|after| !after.starts_with(is_word)));
+        if keyword {
+            return true;
+        }
+        let Some(annotation) = rest.strip_prefix('@') else { return false };
+        if !annotation.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return false;
+        }
+        let mut after = annotation.trim_start_matches(is_word);
+        if let Some(args) = after.strip_prefix('(') {
+            let Some(close) = args.find(')') else { return false };
+            after = &args[close + 1..];
+        }
+        rest = after.trim_start_matches([' ', '\t']);
+    }
 }
 
 /// Index of the first line after a leading Python docstring in `lines`
@@ -242,12 +266,18 @@ fn punctuation_only(line: &str) -> bool {
     line.chars().all(|c| is_py_space(c) || "{}()[];,".contains(c))
 }
 
-/// Source lines after the signature ([`signature_end`]) up to `end`
+/// Source lines after the header ([`header_end`]) up to `end`
 /// (0-based, inclusive, clipped to the file), a leading Python docstring
 /// skipped, lines of only whitespace and `{}()[];,` dropped, whitespace runs
 /// collapsed to one space, each line cut at [`LINE_CHARS`] characters.
-pub fn body_lines(lines: &[String], start: usize, end: usize, language: Option<&str>) -> Vec<String> {
-    let from = signature_end(lines, start, end, language).saturating_add(1);
+pub fn body_lines(
+    lines: &[String],
+    start: usize,
+    end: usize,
+    kind: Option<&str>,
+    language: Option<&str>,
+) -> Vec<String> {
+    let from = header_end(lines, start, end, kind, language).saturating_add(1);
     let to = end.saturating_add(1).min(lines.len());
     let mut span = if from < to { &lines[from..to] } else { &[][..] };
     if language == Some("python") {
@@ -279,7 +309,7 @@ pub fn body(
     }
     let mut out: Vec<String> = Vec::new();
     let mut tokens = 0usize;
-    for line in body_lines(lines, start, end, language) {
+    for line in body_lines(lines, start, end, kind, language) {
         tokens = tokens.saturating_add(tok(&line));
         if tokens > BODY_BUDGET {
             break;
