@@ -96,7 +96,7 @@ def guard_learned_verdict(repo=REPO, language="gdscript"):
     """STOP when the learned verdict has a threshold for `language`: the page warning would then depend
     on the reranker and C1's premise (one warning for every arm) would not hold."""
     src = (repo / "core-mcp/src/nl_verdict_model.rs").read_text()
-    i = src.index("THRESHOLD_BY_LANGUAGE")
+    i = src.index("pub const THRESHOLD_BY_LANGUAGE")
     block = src[i:src.index("];", i)]
     if f'"{language}"' in block:
         sys.exit(f"STOP: nl_verdict_model.rs THRESHOLD_BY_LANGUAGE names {language}; the warning differs by arm")
@@ -175,6 +175,9 @@ def arm_rows(name, outs, floors, tops, cuts):
         o = by[k]
         r.update(rank=o["rank"], rr=R.rr(o), hit10=float(R.hit10(o)), top=tops.get(k), body_cut=bool(cuts.get(k, False)))
         rows[k] = r
+    missing = sorted(set(by) - set(rows))
+    if missing:
+        sys.exit(f"STOP: arm {name}: {len(missing)} queries have no row (empty results or no floor), e.g. {missing[:3]}")
     return rows
 
 

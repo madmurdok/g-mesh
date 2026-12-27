@@ -502,6 +502,13 @@ End-to-end controls (no revert):
    {shipped,python}` for building pair texts; the Rust scoring dumps run once
    per reranker per rule (four dumps). The product fix itself is a separate
    task.
+5. Decision arms: "Решать по варианту с исправлением (Recommended)". The
+   header fix ships in the same release (GM-799), so the section 5 rule
+   (R1-R3, C1-C2, verdicts) is evaluated on the fixed-header arms (L6-fixed
+   vs QAT-fixed); the shipped-rule arms are reported beside them as context.
+   Before the measurement, the driver's `--header-rule python` must match
+   the rule GM-799 ships (script classes included); a mismatch is fixed in
+   the driver first.
 
 ## Appendix: cross-file answers and the g-mesh calls behind them
 
