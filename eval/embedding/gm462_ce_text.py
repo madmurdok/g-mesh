@@ -23,6 +23,7 @@ body and then the end of `base`, never the header.
 tokens (`token_counter` makes one from a tokenizers.Tokenizer). The rules are
 specified in docs/design/GM-462-richer-reranker-input.md, section 2.
 """
+import contextlib
 import re
 
 from gm423_token_lengths import form_text, text_to_embed
@@ -37,6 +38,13 @@ _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PUNCT_ONLY = re.compile(r"^[\s{}()\[\];,]*$")
 _DOCSTRING_OPEN = re.compile(r"^[rRbBuUfF]{0,2}(\"\"\"|''')")
+
+# Languages whose header `signature_end` reads with the Python rule besides
+# Python itself. Empty outside `header_rule("python")`, so the text equals
+# Rust `ce_text` (ADR 0042); the docstring skip stays Python-only either way.
+HEADER_RULES = ("shipped", "python")
+HEADER_AS_PYTHON = ("gdscript",)
+_python_header = frozenset()
 
 # Copied from core-embed/src/text.rs `SIGNATURE_KEYWORDS`; compared lowercased.
 SIGNATURE_KEYWORDS = frozenset([
@@ -116,7 +124,7 @@ def signature_end(lines, start, end, language):
     line exists up to `end`. String contents and line comments are ignored;
     outside Python only double quotes and backticks open a string, since a
     single quote is a Rust lifetime."""
-    py = language == "python"
+    py = language == "python" or language in _python_header
     quotes = "\"'" if py else "\"`"
     depth, q = 0, None
     for i in range(start, min(end, len(lines) - 1) + 1):
@@ -147,6 +155,22 @@ def signature_end(lines, start, end, language):
         if py and depth == 0 and tail == ":":
             return i
     return start
+
+
+@contextlib.contextmanager
+def header_rule(rule):
+    """Within the block, `signature_end` reads HEADER_AS_PYTHON languages
+    with the Python rule (`python`) or as shipped (`shipped`, the default
+    outside any block)."""
+    global _python_header
+    if rule not in HEADER_RULES:
+        raise ValueError(f"unknown header rule {rule!r}; known: {HEADER_RULES}")
+    saved = _python_header
+    _python_header = frozenset(HEADER_AS_PYTHON) if rule == "python" else frozenset()
+    try:
+        yield
+    finally:
+        _python_header = saved
 
 
 def body_lines(lines, start, end, language):
