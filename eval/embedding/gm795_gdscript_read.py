@@ -10,9 +10,11 @@ nothing.
 
 Arms (all on the shown order: reranked window, then the embedding tail):
   OFF        embedding order
-  L6, QAT    blend order at the shipped beta, pair texts built with the shipped header rule
+  L6, QAT    blend order at the shipped beta, GDScript pair texts built with the header rule as
+             shipped before 4.45 (--header-rule shipped: brace rule, no script-class rule)
   L6-fixed, QAT-fixed
-             the same with GDScript pair texts built by the Python header rule (--header-rule python)
+             the same with the header rule the product ships from 4.45 (--header-rule python: the
+             Python header rule plus the script-class header of a GDScript Type)
 
 Decision (section 5, on the L6/QAT pair of the --decide-on header rule, default python, the rule the
 product ships with the header fix; the other rule's pair is context; deltas QAT minus L6, paired bootstrap stratified by
@@ -27,7 +29,7 @@ corpus, seed 795, 10,000 resamples):
       [--header-rule shipped] [--header-rule python] [--decide-on python|shipped] [--resamples 10000]
   python3 gm795_gdscript_read.py --v2-control --work <v2 work> --out DIR [--l6-cache C1] [--qat-cache C2]
 
---header-rule (repeatable, default shipped) picks the pair-text rules whose arms are built; the verdict
+--header-rule (repeatable, default python) picks the pair-text rules whose arms are built; the verdict
 needs the --decide-on rule among them, and each needs its Rust-scored pairs in the caches
 (gm700_rust_pairs.py dump/import with the same --header-rule). Outputs: DIR/per_query.jsonl
 (gm461_learned_verdict.per_query_rows format plus rank, rr, hit10, top, body_cut), DIR/verdict.json,
@@ -137,8 +139,8 @@ def top_ids(cs, sc, flags, beta):
 
 
 def body_cut(cs, work, ce, corpora_dir):
-    """(corpus, id) -> True when an expected symbol's CE body field (B48) differs between the shipped and
-    the Python header rule."""
+    """(corpus, id) -> True when an expected symbol's CE body field (B48) differs between the header rule
+    as shipped before 4.45 and the product's (python)."""
     tok = T.token_counter(B.counter_tokenizer(work, R.SHIPPED_CE[ce]["py"]))
     budget = E.ARMS["ship"][1]
     out = {}
@@ -158,9 +160,10 @@ def body_cut(cs, work, ce, corpora_dir):
                 p = corpora_dir / c.name / fp
                 src[fp] = p.read_text(errors="replace").split("\n") if p.exists() else None
             args = (src[fp], d["startLine"], d["endLine"], d["kind"], d["language"], tok, budget)
-            shipped = T.body(*args)
+            with T.header_rule("shipped"):
+                pre = T.body(*args)
             with T.header_rule("python"):
-                cut[nid] = T.body(*args) != shipped
+                cut[nid] = T.body(*args) != pre
         for q in c.qids:
             out[(c.name, q)] = any(cut.get(n, False) for n in c.expected[q])
     return out
@@ -265,7 +268,7 @@ def read(a):
     guard_learned_verdict()
     betas = shipped_betas()
     caches = {"l6": a.l6_cache, "qat": a.qat_cache}
-    rules = list(dict.fromkeys(a.header_rule or ["shipped"]))
+    rules = list(dict.fromkeys(a.header_rule or ["python"]))
     pq, cuts, off, floors, info, beta_fit = {}, None, None, None, {}, {}
     for rule in rules:
         for ce in CES:
@@ -285,7 +288,7 @@ def read(a):
                 off = True
             pq[ARM[(ce, rule)]] = nl(arm_rows(ARM[(ce, rule)], f4, floors, top_ids(cs, sc, flags, betas[ce]), cuts))
             info.setdefault("model_sha256", {})[ce] = sha
-            if rule == "shipped":
+            if rule == a.decide_on:
                 beta_fit[ce] = best_betas(cs, sc, flags)
     res = dict(seed=SEED, resamples=a.resamples, betas=betas, floors=floors, header_rules=rules, **info,
                arms={k: arm_summary(v) for k, v in pq.items()}, in_sample_best_beta=beta_fit)
@@ -422,10 +425,11 @@ def main():
     ap.add_argument("--l6-cache", type=Path, help="Rust-scored cache of L6 (v2 control default: work/rerank_cache_gm700_rust)")
     ap.add_argument("--qat-cache", type=Path, help="Rust-scored cache of QAT (v2 control default: work/rerank_cache_gm741_qat)")
     ap.add_argument("--header-rule", action="append", choices=T.HEADER_RULES,
-                    help="pair-text rule whose arms are built (repeatable; default shipped)")
+                    help="pair-text rule whose arms are built (repeatable; default python, the product's rule; "
+                         "shipped = the GDScript rule as shipped before 4.45)")
     ap.add_argument("--decide-on", choices=T.HEADER_RULES, default="python",
                     help="header rule whose L6/QAT arms the section 5 rule is evaluated on (design 9.1 item 5: python, "
-                         "the rule the product ships with the header fix); the other rule's arms are context")
+                         "the rule the product ships from 4.45); the other rule's arms are context")
     ap.add_argument("--resamples", type=int, default=RESAMPLES)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--v2-control", action="store_true", help="V1: reproduce GM-741 on the v2 eval, print the RR-difference sd")

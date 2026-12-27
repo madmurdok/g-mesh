@@ -41,11 +41,12 @@ def name_held_out(qid):
     return hashlib.sha256(qid.encode()).digest()[0] % 2 == 1
 
 
-def setup(work, cache_dir, st_runs=None, ce=R.DEFAULT_CE, eval_dir=HERE / "v2", header_rule="shipped"):
+def setup(work, cache_dir, st_runs=None, ce=R.DEFAULT_CE, eval_dir=HERE / "v2", header_rule="python"):
     """st_runs: the recall arm's runs dir (absolute, or relative to work); default runs/<B.ST>.
     ce: the shipped cross-encoder (rerank_eval.SHIPPED_CE) whose Rust-scored cache is read.
     eval_dir: the eval dir holding queries/ (and variants.toml) of the corpora under work.
-    header_rule: gm462_ce_text.HEADER_RULES entry the ship texts are built with."""
+    header_rule: gm462_ce_text.HEADER_RULES entry the ship texts are built with (python, the default,
+    is the product's rule; shipped the GDScript rule as shipped before 4.45)."""
     py, rust = R.SHIPPED_CE[ce]["py"], R.SHIPPED_CE[ce]["rust"]
     sha = R.check_shipped_ce(work, ce)
     ns = argparse.Namespace(work=work, eval_dir=Path(eval_dir), st_runs=st_runs or f"runs/{B.ST}", corpora=None)

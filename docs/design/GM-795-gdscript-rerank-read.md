@@ -362,9 +362,12 @@ owner question 4; if wanted, it is measured as a context arm by building the
 pair texts with the fixed rule for both rerankers (two extra Rust scoring
 dumps, about 5 minutes each at GM-741's rate), not by changing the product first.
 
-`gm698_ce_text_fixture.py` has no GDScript case. It needs none for this
-read, since GDScript takes the same branch as TypeScript, whose cases are
-pinned. Any fix adds GDScript cases there.
+`gm698_ce_text_fixture.py` had no GDScript case when this note was
+written. The fix shipped in 4.45 (GM-799): GDScript takes the Python header
+rule, a script class's header is its column-0 `class_name`/`extends` lines,
+and the fixture gained GDScript cases. The decision above was superseded by
+9.1 items 4-5: the verdict is read on the product's (fixed) text, and the
+pre-4.45 text is a context arm (`--header-rule shipped`).
 
 ### 6.2 Do the eval scripts accept gdscript?
 
@@ -426,18 +429,30 @@ Rust dumps for L6 and QAT (`gm700_rust_pairs.py dump/import --eval-dir gd`
 
 ### 7.1 What the verify slice controls
 
-Revert-controls (each reverts the code, never the test; the test must fail):
+Revert-controls (each reverts the code, never the test; the test must fail;
+tests in `eval/embedding/test_gm795_read.py`). Ten, not eight: the merge of
+GM-799 added two behaviours (kind reaches the header rule, `body_cut` against
+the pre-4.45 rule).
 
-1. E1: drop the `--exclude-path` filter -> the sampler test with an
-   `addons/` row fails.
-2. E5: make `paired` ignore `--langs` -> the test with gdscript rows fails.
-3. E3/E4: put the v2 literal back -> the test pointing `setup` at a temp
-   eval dir fails.
-4. E6 floor: hard-code 0.57 instead of parsing `DEFAULT_FLOOR` -> the
-   parse test fails.
-5. E6 betas: swap the QAT/L6 parse -> the beta test fails.
-6. E6 guard: a fake `nl_verdict_model.rs` naming gdscript -> the driver
-   must STOP; removing the guard fails the test.
+1. E1: drop the `--exclude-path` filter in `sample_targets.py` ->
+   `ExcludePath.test_prefix_drops_rows_and_is_recorded`.
+2. E3/E4: put the v2 literal back in `gm701_floor_or_blend.setup` ->
+   `EvalDirParameters.test_gm701_eval_dir_and_rule_are_honoured`.
+3. E5: make `gm452_paired_bootstrap.paired` loop over `LANGS` (ignore
+   `--langs`) -> `Langs.test_gdscript_rows_kept_with_langs`.
+4. Header rule: make `header_rule("shipped")` a no-op in `gm462_ce_text.py`
+   (`_pre_fix` stays False) -> `HeaderRule.test_shipped_reads_gdscript_with_the_brace_rule`
+   and `test_script_class_header_only_in_the_product_rule`.
+5. E6 betas: swap the QAT/L6 parse -> `RustConstants.test_beta_parse_does_not_swap_qat_and_l6`.
+6. E6 guard: search the whole source instead of the threshold table ->
+   `Guard.test_doc_comment_naming_gdscript_does_not_stop`.
+7. Driver: disable the STOP in `arm_rows` on a query with no row ->
+   `ArmRows.test_a_query_without_a_row_stops`.
+8. Driver: `read` ignores `--decide-on` -> `Read.test_decide_on_python_uses_the_fixed_pair`.
+9. Port: `body` calls `body_lines` without the kind ->
+   `HeaderRule.test_kind_reaches_the_header_rule`.
+10. Driver: `body_cut` builds its reference body outside
+    `header_rule("shipped")` -> `BodyCut.test_marks_queries_whose_expected_body_differs_between_the_rules`.
 
 End-to-end controls (no revert):
 
@@ -509,6 +524,17 @@ End-to-end controls (no revert):
    Before the measurement, the driver's `--header-rule python` must match
    the rule GM-799 ships (script classes included); a mismatch is fixed in
    the driver first.
+   Done after GM-799 merged: the port `gm462_ce_text.py` is GM-799's, so
+   with no rule set (and under `--header-rule python`) it builds exactly the
+   product's text (`core-embed/src/testdata/ce_text.json` pins it). The rule
+   names stay: `python` = the product's rule from 4.45 (L6-fixed,
+   QAT-fixed; the default of the driver, `gm700_rust_pairs.py` and
+   `gm701_floor_or_blend.setup`), `shipped` = the GDScript rule as shipped
+   before 4.45 (brace branch of `signature_end`, no script-class rule; arms
+   L6, QAT, context). Every text builder passes the node's kind, so a
+   script class gets its `class_name`/`extends` header. The `body_cut`
+   column marks queries whose expected symbol's body differs between the
+   two rules.
 
 ## Appendix: cross-file answers and the g-mesh calls behind them
 

@@ -93,7 +93,8 @@ class FakeCorpus:
 
 class EvalDirParameters(unittest.TestCase):
     def patched(self, rules):
-        """Patch the loaders G.setup/P.setup call; record eval_dir and the header rule seen by build_model_texts."""
+        """Patch the loaders G.setup/P.setup call; record eval_dir and whether build_model_texts ran under the
+        pre-4.45 header rule (T._pre_fix)."""
         seen = {}
 
         def load_corpora(work, eval_dir, st_dir, corpora_dir, k):
@@ -101,7 +102,7 @@ class EvalDirParameters(unittest.TestCase):
             return [FakeCorpus()]
 
         def build(cs, work, py, switches):
-            seen.setdefault("rules", []).append(T._python_header)
+            seen.setdefault("rules", []).append(T._pre_fix)
             for c in cs:
                 c.atext_by[py] = {}
 
@@ -124,26 +125,27 @@ class EvalDirParameters(unittest.TestCase):
         seen = self.patched(None)
         G.setup(Path("w"), Path("cache"))
         self.assertEqual(seen["eval_dir"], HERE / "v2")
-        self.assertEqual(seen["rules"], [frozenset()])
+        self.assertEqual(seen["rules"], [False], "the default builds the product's texts")
 
     def test_gm701_eval_dir_and_rule_are_honoured(self):
         seen = self.patched(None)
-        G.setup(Path("w"), Path("cache"), eval_dir=Path("/x/gd"), header_rule="python")
+        G.setup(Path("w"), Path("cache"), eval_dir=Path("/x/gd"), header_rule="shipped")
         self.assertEqual(seen["eval_dir"], Path("/x/gd"))
-        self.assertEqual(seen["rules"], [frozenset(T.HEADER_AS_PYTHON)])
-        self.assertEqual(T._python_header, frozenset(), "the rule must not leak out of setup")
+        self.assertEqual(seen["rules"], [True])
+        self.assertFalse(T._pre_fix, "the rule must not leak out of setup")
 
     def test_gm700_default_eval_dir_is_v2_and_old_namespace_works(self):
         seen = self.patched(None)
         P.setup(argparse.Namespace(work=Path("w"), ce="l6", st_runs=None))  # no eval_dir / header_rule attributes
         self.assertEqual(seen["eval_dir"], HERE / "v2")
-        self.assertEqual(seen["rules"], [frozenset()])
+        self.assertEqual(seen["rules"], [False], "the default builds the product's texts")
 
     def test_gm700_eval_dir_and_rule_are_honoured(self):
         seen = self.patched(None)
-        P.setup(argparse.Namespace(work=Path("w"), ce="qat", st_runs=None, eval_dir=Path("/x/gd"), header_rule="python"))
+        P.setup(argparse.Namespace(work=Path("w"), ce="qat", st_runs=None, eval_dir=Path("/x/gd"), header_rule="shipped"))
         self.assertEqual(seen["eval_dir"], Path("/x/gd"))
-        self.assertEqual(seen["rules"], [frozenset(T.HEADER_AS_PYTHON)])
+        self.assertEqual(seen["rules"], [True])
+        self.assertFalse(T._pre_fix, "the rule must not leak out of setup")
 
     def test_gm700_cli_takes_eval_dir_and_header_rule(self):
         for mode in ("dump", "import"):
@@ -196,37 +198,92 @@ class Langs(unittest.TestCase):
 GD = ["func f():", "\tvar d := {}", "\treturn d"]
 RS = ["fn f() {", "    let x = 1;", "}"]
 PYS = ["def f():", '    """doc"""', "    return {}"]
+SCRIPT = ["@tool", "class_name Enemy", "extends Node2D", "var hp := 3", "func _ready():", "\tpass"]
 tok = lambda s: len(s.split())
 
 
 class HeaderRule(unittest.TestCase):
-    def test_python_rule_reads_the_gdscript_header_to_the_colon(self):
-        self.assertEqual(T.signature_end(GD, 0, 2, "gdscript"), 1)
+    """`python` and the default are the product's rule (= release-4.45.0's port, = Rust ce_text);
+    `shipped` is the GDScript rule as shipped before 4.45."""
+
+    def test_default_and_python_read_the_gdscript_header_to_the_colon(self):
+        self.assertEqual(T.signature_end(GD, 0, 2, "gdscript"), 0)
+        self.assertEqual(T.body(GD, 0, 2, "Function", "gdscript", tok), "var d := {}\nreturn d")
         with T.header_rule("python"):
             self.assertEqual(T.signature_end(GD, 0, 2, "gdscript"), 0)
             self.assertEqual(T.body(GD, 0, 2, "Function", "gdscript", tok), "var d := {}\nreturn d")
-        self.assertEqual(T.body(GD, 0, 2, "Function", "gdscript", tok), "return d")
+
+    def test_shipped_reads_gdscript_with_the_brace_rule(self):
+        with T.header_rule("shipped"):
+            self.assertEqual(T.signature_end(GD, 0, 2, "gdscript"), 1)
+            self.assertEqual(T.body(GD, 0, 2, "Function", "gdscript", tok), "return d")
+            # `#` is no comment in the brace branch
+            src = ["func f():", "\t# {", "\treturn 1"]
+            self.assertEqual(T.signature_end(src, 0, 2, "gdscript"), 1)
+
+    def test_script_class_header_only_in_the_product_rule(self):
+        self.assertEqual(T.header_end(SCRIPT, 0, 5, "Type", "gdscript"), 2)
+        self.assertEqual(T.body(SCRIPT, 0, 5, "Type", "gdscript", tok), "var hp := 3\nfunc _ready():\npass")
+        with T.header_rule("shipped"):
+            # no script-class rule, and no `{`/`;` in the span: the brace branch returns the start line
+            self.assertEqual(T.header_end(SCRIPT, 0, 5, "Type", "gdscript"), 0)
+            self.assertEqual(T.body(SCRIPT, 0, 5, "Type", "gdscript", tok),
+                             "class_name Enemy\nextends Node2D\nvar hp := 3\nfunc _ready():\npass")
+
+    def test_kind_reaches_the_header_rule(self):
+        # the same span read as a Function takes the Python header rule (first `:` line), not the script header
+        self.assertEqual(T.body(SCRIPT, 0, 5, "Function", "gdscript", tok), "pass")
+        self.assertNotEqual(T.body(SCRIPT, 0, 5, "Function", "gdscript", tok),
+                            T.body(SCRIPT, 0, 5, "Type", "gdscript", tok))
 
     def test_only_gdscript_texts_change(self):
-        want = {lang: T.body(src, 0, 2, "Function", lang, tok) for lang, src in
-                (("rust", RS), ("python", PYS), ("go", RS), ("typescript", RS))}
-        with T.header_rule("python"):
-            for lang, src in (("rust", RS), ("python", PYS), ("go", RS), ("typescript", RS)):
-                self.assertEqual(T.body(src, 0, 2, "Function", lang, tok), want[lang], lang)
+        cases = (("rust", RS), ("python", PYS), ("go", RS), ("typescript", RS))
+        want = {lang: T.body(src, 0, 2, "Function", lang, tok) for lang, src in cases}
+        for rule in T.HEADER_RULES:
+            with T.header_rule(rule):
+                for lang, src in cases:
+                    self.assertEqual(T.body(src, 0, 2, "Function", lang, tok), want[lang], (rule, lang))
 
     def test_docstring_not_skipped_for_gdscript(self):
         src = ["func f():", '\t"""x"""', "\treturn 1"]
-        with T.header_rule("python"):
-            self.assertIn('"""x"""', T.body(src, 0, 2, "Function", "gdscript", tok))
+        self.assertIn('"""x"""', T.body(src, 0, 2, "Function", "gdscript", tok))
+        for rule in T.HEADER_RULES:
+            with T.header_rule(rule):
+                self.assertIn('"""x"""', T.body(src, 0, 2, "Function", "gdscript", tok))
 
     def test_state_restored_and_unknown_rule_rejected(self):
         with self.assertRaises(RuntimeError):
-            with T.header_rule("python"):
+            with T.header_rule("shipped"):
                 raise RuntimeError
-        self.assertEqual(T._python_header, frozenset())
+        self.assertFalse(T._pre_fix)
         with self.assertRaises(ValueError):
             with T.header_rule("nope"):
                 pass
+
+
+class BodyCut(unittest.TestCase):
+    def test_marks_queries_whose_expected_body_differs_between_the_rules(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            write(d / "co" / "c1" / "a.gd", "\n".join(GD) + "\n")
+            write(d / "co" / "c1" / "s.gd", "\n".join(SCRIPT) + "\n")
+            write(d / "co" / "c1" / "p.gd", "func g():\n\treturn 1\n")
+            db = d / "c1.sqlite"
+            con = sqlite3.connect(db)
+            con.execute(f"CREATE TABLE nodes ({', '.join(D.E.NODE_COLS)})")
+            for nid, kind, fp, end in (("f", "Function", "a.gd", 2), ("s", "Type", "s.gd", 5), ("p", "Function", "p.gd", 1)):
+                con.execute(f"INSERT INTO nodes VALUES ({', '.join('?' * len(D.E.NODE_COLS))})",
+                            (nid, kind, "x", nid, nid, fp, 0, end, "", "", "gdscript"))
+            con.commit()
+            con.close()
+            c = SimpleNamespace(name="c1", db=db, qids=["q1", "q2", "q3"],
+                                expected={"q1": {"f"}, "q2": {"s"}, "q3": {"p"}})
+            with mock.patch.object(D.B, "counter_tokenizer", return_value=None), \
+                    mock.patch.object(D.T, "token_counter", return_value=tok):
+                cut = D.body_cut([c], Path("w"), "l6", d / "co")
+        # f: dict literal moves the brace-rule header; s: script-class header; p: same under both rules
+        self.assertEqual(cut, {("c1", "q1"): True, ("c1", "q2"): True, ("c1", "q3"): False})
+        self.assertFalse(T._pre_fix)
 
 
 # ---- E6: constants read from Rust ------------------------------------------------------------------
@@ -408,7 +465,7 @@ class Read(unittest.TestCase):
                     code = e.code
         return code, json.loads((out / "verdict.json").read_text())
 
-    # shipped QAT is clearly worse than shipped L6; the fixed pair is equal
+    # QAT is clearly worse than L6 on the pre-4.45 rule; the fixed (product) pair is equal
     Q = {"L6": 1.0, "QAT": 0.0, "L6-fixed": 1.0, "QAT-fixed": 1.0, "OFF": 0.5}
 
     def test_decide_on_python_uses_the_fixed_pair(self):

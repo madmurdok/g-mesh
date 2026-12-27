@@ -29,7 +29,9 @@ python3 eval/embedding/sample_targets.py --corpus pixelorama --language gdscript
 python3 eval/embedding/check_queries.py pixelorama --checkout $W/corpora/pixelorama \
     --eval-dir eval/embedding/gd --seed 795
 
-# Rust scores: once per reranker (l6, qat) per header rule (shipped, python): four dumps.
+# Rust scores: once per reranker (l6, qat) per header rule: four dumps. `python` is the rule the
+# product ships from 4.45 (GM-799: Python header rule plus the script-class header of a Type) and
+# the default; `shipped` is the GDScript rule as shipped before 4.45 (brace rule), context only.
 python3 eval/embedding/gm700_rust_pairs.py dump --work $W --eval-dir $P --ce <ce> \
     --header-rule <rule> --out $W/dump-<ce>-<rule>
 RERANK_DUMP_IN=$W/dump-<ce>-<rule>/pairs.jsonl RERANK_DUMP_OUT=$W/dump-<ce>-<rule>/logits.jsonl \
@@ -40,5 +42,6 @@ python3 eval/embedding/gm700_rust_pairs.py import --work $W --eval-dir $P --ce <
     --header-rule <rule> --dir $W/dump-<ce>-<rule> --cache-dir $W/rerank_cache_<ce>
 
 python3 eval/embedding/gm795_gdscript_read.py --work $W --eval-dir $P \
-    --l6-cache $W/rerank_cache_l6 --qat-cache $W/rerank_cache_qat --out <dir>
+    --l6-cache $W/rerank_cache_l6 --qat-cache $W/rerank_cache_qat \
+    --header-rule shipped --header-rule python --decide-on python --out <dir>
 ```
