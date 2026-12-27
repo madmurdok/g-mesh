@@ -829,6 +829,331 @@
    "minilm": "function\na py\nreturn 1"
   },
   {
+   "label": "gdscript dict literal in the body",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func _ready() -> void:",
+    "\tvar roots := {}",
+    "\tfor r in roots:",
+    "\t\tprint(r)"
+   ],
+   "words": "method enemy\nscenes enemy gd\nvar roots := {}\nfor r in roots:\nprint(r)",
+   "minilm": "method enemy\nscenes enemy gd\nvar roots := {}\nfor r in roots:\nprint(r)"
+  },
+  {
+   "label": "gdscript brace in a body comment",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f(a: int) -> int:",
+    "\t# keeps {a} as is",
+    "\tvar b = a; b += 1",
+    "\treturn b"
+   ],
+   "words": "method enemy\nscenes enemy gd\n# keeps {a} as is\nvar b = a; b += 1\nreturn b",
+   "minilm": "method enemy\nscenes enemy gd\n# keeps {a} as is\nvar b = a; b += 1\nreturn b"
+  },
+  {
+   "label": "gdscript semicolon in the body",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f(a: int) -> int:",
+    "\tvar b = a; b += 1",
+    "\treturn b"
+   ],
+   "words": "method enemy\nscenes enemy gd\nvar b = a; b += 1\nreturn b",
+   "minilm": "method enemy\nscenes enemy gd\nvar b = a; b += 1\nreturn b"
+  },
+  {
+   "label": "gdscript annotation and multi-line static header",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "static_method",
+    "name": "make",
+    "qualifiedName": "Enemy.make",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 5,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "@rpc(\"any_peer\", \"call_local\")",
+    "static func make(",
+    "\t\tname: String,",
+    "\t\topts := {\"k\": 1}",
+    ") -> Node:",
+    "\treturn null"
+   ],
+   "words": "static method enemy\nscenes enemy gd\nreturn null",
+   "minilm": "static method enemy\nscenes enemy gd\nreturn null"
+  },
+  {
+   "label": "gdscript colon in a string or comment inside the header",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f(s := 'a:',  # c:",
+    "\t\tt := 1):",
+    "\treturn s"
+   ],
+   "words": "method enemy\nscenes enemy gd\nreturn s",
+   "minilm": "method enemy\nscenes enemy gd\nreturn s"
+  },
+  {
+   "label": "gdscript lambda in the body",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f():",
+    "\tvar g := func(x):",
+    "\t\treturn {x: 1}",
+    "\treturn g"
+   ],
+   "words": "method enemy\nscenes enemy gd\nvar g := func(x):\nreturn {x: 1}\nreturn g",
+   "minilm": "method enemy\nscenes enemy gd\nvar g := func(x):\nreturn {x: 1}\nreturn g"
+  },
+  {
+   "label": "gdscript one-line function",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 0,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f(): return {}"
+   ],
+   "words": "method enemy\nscenes enemy gd",
+   "minilm": "method enemy\nscenes enemy gd"
+  },
+  {
+   "label": "gdscript string statement is not a docstring",
+   "node": {
+    "kind": "Function",
+    "nativeKind": "method",
+    "name": "f",
+    "qualifiedName": "Enemy.f",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "func f():",
+    "\t\"\"\"Not a doc.\"\"\"",
+    "\treturn 1"
+   ],
+   "words": "method enemy\nscenes enemy gd\n\"\"\"Not a doc.\"\"\"\nreturn 1",
+   "minilm": "method enemy\nscenes enemy gd\n\"\"\"Not a doc.\"\"\"\nreturn 1"
+  },
+  {
+   "label": "gdscript inner class",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "class",
+    "name": "Loot",
+    "qualifiedName": "Enemy.Loot",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "class Loot extends RefCounted:",
+    "\tvar gold := {}",
+    "\tfunc take():",
+    "\t\treturn gold"
+   ],
+   "words": "class enemy\nscenes enemy gd\nvar gold := {}\nfunc take():\nreturn gold",
+   "minilm": "class enemy\nscenes enemy gd\nvar gold := {}\nfunc take():\nreturn gold"
+  },
+  {
+   "label": "gdscript indented extends is no script header",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "class",
+    "name": "Loot",
+    "qualifiedName": "Enemy.Loot",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 2,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "class Loot:",
+    "\textends Node",
+    "\tvar v := {}"
+   ],
+   "words": "class enemy\nscenes enemy gd\nextends Node\nvar v := {}",
+   "minilm": "class enemy\nscenes enemy gd\nextends Node\nvar v := {}"
+  },
+  {
+   "label": "gdscript enum",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "enum",
+    "name": "State",
+    "qualifiedName": "Enemy.State",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "enum State {",
+    "\tIDLE,  # {",
+    "\tRUN,",
+    "}"
+   ],
+   "words": "enum enemy\nscenes enemy gd\nIDLE, # {\nRUN,",
+   "minilm": "enum enemy\nscenes enemy gd\nIDLE, # {\nRUN,"
+  },
+  {
+   "label": "gdscript script class",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "class",
+    "name": "Enemy",
+    "qualifiedName": "Enemy",
+    "filePath": "scenes/enemy.gd",
+    "startLine": 0,
+    "endLine": 10,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "@tool",
+    "## An enemy.",
+    "class_name Enemy",
+    "extends Node2D",
+    "",
+    "signal hit(n: int)",
+    "const LOOT := {\"a\": 1}",
+    "var hp := 3",
+    "",
+    "func _ready():",
+    "\tpass"
+   ],
+   "words": "class\nscenes enemy gd\nsignal hit(n: int)\nconst LOOT := {\"a\": 1}\nvar hp := 3\nfunc _ready():\npass",
+   "minilm": "class\nscenes enemy gd\nsignal hit(n: int)\nconst LOOT := {\"a\": 1}\nvar hp := 3\nfunc _ready():\npass"
+  },
+  {
+   "label": "gdscript script class with inline extends",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "class",
+    "name": "Foo",
+    "qualifiedName": "Foo",
+    "filePath": "foo.gd",
+    "startLine": 0,
+    "endLine": 3,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "class_name Foo extends Node",
+    "## Speed.",
+    "@export var speed := 1.0",
+    "var extends_count := {}"
+   ],
+   "words": "class\nfoo gd\n## Speed.\n@export var speed := 1.0\nvar extends_count := {}",
+   "minilm": "class\nfoo gd\n## Speed.\n@export var speed := 1.0\nvar extends_count := {}"
+  },
+  {
+   "label": "gdscript script class without a header",
+   "node": {
+    "kind": "Type",
+    "nativeKind": "script",
+    "name": "util",
+    "qualifiedName": "res://util.gd",
+    "filePath": "util.gd",
+    "startLine": 0,
+    "endLine": 4,
+    "language": "gdscript",
+    "signature": null,
+    "docComment": null
+   },
+   "srcLines": [
+    "@tool",
+    "var cache := {}",
+    "func f():",
+    "\treturn cache",
+    "extends_x()"
+   ],
+   "words": "script res util gd\nutil gd\nreturn cache\nextends_x()",
+   "minilm": "script res util gd\nutil gd\nreturn cache\nextends_x()"
+  },
+  {
    "label": "stops at the first line that does not fit",
    "node": {
     "kind": "Function",

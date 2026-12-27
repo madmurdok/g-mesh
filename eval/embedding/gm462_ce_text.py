@@ -37,6 +37,7 @@ _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PUNCT_ONLY = re.compile(r"^[\s{}()\[\];,]*$")
 _DOCSTRING_OPEN = re.compile(r"^[rRbBuUfF]{0,2}(\"\"\"|''')")
+_SCRIPT_HEADER = re.compile(r"(class_name|extends)(?![A-Za-z0-9_])")
 
 # Copied from core-embed/src/text.rs `SIGNATURE_KEYWORDS`; compared lowercased.
 SIGNATURE_KEYWORDS = frozenset([
@@ -107,16 +108,38 @@ def _skip_docstring(lines):
     return i + 1
 
 
+def _script_header_end(lines, start, last):
+    """Index of the last line in start..last that begins, at column 0, with
+    the word `class_name` or `extends` (ASCII word boundary), or None. Only a
+    script's own header statements sit at column 0 with those words: an
+    inner class writes `extends` on its `class` line or indented."""
+    found = None
+    for i in range(start, last + 1):
+        if _SCRIPT_HEADER.match(lines[i]):
+            found = i
+    return found
+
+
 def signature_end(lines, start, end, language):
     """Index of the signature's last line, scanning from `start` (0-based):
-    for Python the first line that ends in `:` at bracket depth 0, which
-    skips decorators and a multi-line header; for the other languages the
-    first line holding a `{`, `;` or `=>` at bracket depth 0 (the arrow ends
-    an expression-bodied arrow function's signature). `start` when no such
-    line exists up to `end`. String contents and line comments are ignored;
-    outside Python only double quotes and backticks open a string, since a
-    single quote is a Rust lifetime."""
-    py = language == "python"
+    for Python and GDScript the first line that ends in `:` at bracket depth
+    0, which skips decorators or annotations and a multi-line header; for the
+    other languages the first line holding a `{`, `;` or `=>` at bracket
+    depth 0 (the arrow ends an expression-bodied arrow function's signature).
+    `start` when no such line exists up to `end`. String contents and line
+    comments (`#` in Python and GDScript, `//` elsewhere) are ignored; outside
+    Python and GDScript only double quotes and backticks open a string, since
+    a single quote is a Rust lifetime.
+
+    A GDScript span holding a script's `class_name`/`extends` statements (a
+    script class, which spans its whole file) ends its header at the last of
+    them instead (`_script_header_end`)."""
+    gd = language == "gdscript"
+    if gd:
+        found = _script_header_end(lines, start, min(end, len(lines) - 1))
+        if found is not None:
+            return found
+    py = gd or language == "python"
     quotes = "\"'" if py else "\"`"
     depth, q = 0, None
     for i in range(start, min(end, len(lines) - 1) + 1):

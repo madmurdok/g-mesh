@@ -144,16 +144,25 @@ pub fn path_words(file_path: Option<&str>) -> String {
 }
 
 /// Index of the signature's last line, scanning from `start` (0-based): for
-/// Python the first line that ends in `:` at bracket depth 0 (past
-/// decorators and a multi-line header); for the other languages the first
-/// line holding a `{`, `;` or `=>` at bracket depth 0. `start` when no such
-/// line exists up to `end`. String contents and line comments are skipped;
-/// outside Python only `"` and `` ` `` open a string (`'` is a Rust
-/// lifetime).
+/// Python and GDScript the first line that ends in `:` at bracket depth 0
+/// (past decorators or annotations and a multi-line header); for the other
+/// languages the first line holding a `{`, `;` or `=>` at bracket depth 0.
+/// `start` when no such line exists up to `end`. String contents and line
+/// comments (`#` in Python and GDScript, `//` elsewhere) are skipped;
+/// outside Python and GDScript only `"` and `` ` `` open a string (`'` is a
+/// Rust lifetime).
+///
+/// A GDScript span holding a script's `class_name`/`extends` statements (a
+/// script class, which spans its whole file) ends its header at the last of
+/// them instead ([`script_header_end`]).
 pub fn signature_end(lines: &[String], start: usize, end: usize, language: Option<&str>) -> usize {
-    let py = language == Some("python");
+    let gd = language == Some("gdscript");
+    let py = gd || language == Some("python");
     let quotes: [char; 2] = if py { ['"', '\''] } else { ['"', '`'] };
     let Some(last) = lines.len().checked_sub(1).map(|last| last.min(end)) else { return start };
+    if let Some(i) = gd.then(|| script_header_end(lines, start, last)).flatten() {
+        return i;
+    }
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     for (i, line) in lines.iter().enumerate().take(last + 1).skip(start) {
@@ -186,7 +195,7 @@ pub fn signature_end(lines: &[String], start: usize, end: usize, language: Optio
             j += 1;
         }
         if py {
-            // A Python string does not continue past its line.
+            // A Python or GDScript string does not continue past its line.
             quote = None;
             if depth == 0 && tail == Some(':') {
                 return i;
@@ -194,6 +203,20 @@ pub fn signature_end(lines: &[String], start: usize, end: usize, language: Optio
         }
     }
     start
+}
+
+/// Index of the last line in `start..=last` that begins, at column 0, with
+/// the word `class_name` or `extends` (ASCII word boundary). Only a
+/// script's own header statements sit at column 0 with those words: an
+/// inner class writes `extends` on its `class` line or indented.
+fn script_header_end(lines: &[String], start: usize, last: usize) -> Option<usize> {
+    let header = |line: &str| {
+        ["class_name", "extends"].iter().any(|word| {
+            line.strip_prefix(word)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        })
+    };
+    (start..=last).rev().find(|&i| header(&lines[i]))
 }
 
 /// Index of the first line after a leading Python docstring in `lines`
