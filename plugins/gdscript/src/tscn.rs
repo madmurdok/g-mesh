@@ -389,3 +389,209 @@ fn script_property(line: &str) -> Option<(String, Span)> {
     }
     Some((value.text, Span { line: 0, start, end }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nodes(scene: &Scene) -> Vec<(&str, Option<&str>, Option<&str>)> {
+        scene
+            .nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.path.as_str(),
+                    node.instance.as_deref(),
+                    node.script.as_ref().map(|(id, _)| id.as_str()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ext_resources_of_both_id_styles_and_their_path_spans() {
+        let source = "[gd_scene load_steps=3 format=3 uid=\"uid://abc\"]\n\n\
+            [ext_resource type=\"Script\" path=\"res://a.gd\" id=\"1_ab12c\"]\n\
+            [ext_resource type=\"PackedScene\" uid=\"uid://x\" path=\"res://b.tscn\" id=\"2\"]\n\
+            [ext_resource path=\"res://c.png\" type=\"Texture2D\" id=3]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        assert_eq!(scene.ext_resources.len(), 3);
+        let first = &scene.ext_resources["1_ab12c"];
+        assert_eq!((first.kind.as_str(), first.path.as_str()), ("Script", "res://a.gd"));
+        let at = first.path_at;
+        assert_eq!(at.line, 2);
+        assert_eq!(&source.split('\n').nth(2).unwrap()[at.start..at.end], "res://a.gd");
+        assert_eq!(scene.ext_resources["2"].path, "res://b.tscn");
+        assert_eq!(scene.ext_resources["3"].kind, "Texture2D");
+    }
+
+    #[test]
+    fn node_paths_for_the_root_a_child_and_a_grandchild() {
+        let source = "[node name=\"Root\" type=\"Control\"]\n\
+            [node name=\"Child\" type=\"Control\" parent=\".\"]\n\
+            [node name=\"Grand\" type=\"Label\" parent=\"Child\"]\n\
+            [node name=\"Deep\" type=\"Label\" parent=\"Child/Grand\"]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        let paths: Vec<&str> = scene.nodes.iter().map(|node| node.path.as_str()).collect();
+        assert_eq!(paths, [".", "Child", "Child/Grand", "Child/Grand/Deep"]);
+        assert_eq!(scene.root().map(|node| node.path.as_str()), Some("."));
+    }
+
+    #[test]
+    fn a_script_line_binds_to_the_node_above_it_and_an_instance_id_is_kept() {
+        let source = "[node name=\"Root\" type=\"Control\"]\n\
+            script = ExtResource(\"1_a\")\n\
+            \n\
+            [node name=\"Plain\" type=\"Label\" parent=\".\"]\n\
+            text = \"x\"\n\
+            \n\
+            [node name=\"Row\" parent=\".\" instance=ExtResource(\"2_b\")]\n\
+            \n\
+            [node name=\"Late\" type=\"Label\" parent=\".\"]\n\
+            script = ExtResource(\"3\")\n";
+        let (scene, _) = parse(source);
+        assert_eq!(
+            nodes(&scene),
+            [
+                (".", None, Some("1_a")),
+                ("Plain", None, None),
+                ("Row", Some("2_b"), None),
+                ("Late", None, Some("3"))
+            ]
+        );
+        let (id, at) = scene.nodes[0].script.clone().unwrap();
+        assert_eq!(id, "1_a");
+        assert_eq!(at.line, 1);
+        assert_eq!(&source.split('\n').nth(1).unwrap()[at.start..at.end], "ExtResource(\"1_a\")");
+    }
+
+    #[test]
+    fn a_script_line_after_a_non_node_section_binds_to_no_node() {
+        let source = "[node name=\"Root\" type=\"Control\"]\n[sub_resource type=\"X\" id=\"s\"]\nscript = ExtResource(\"1\")\n";
+        let (scene, _) = parse(source);
+        assert_eq!(nodes(&scene), [(".", None, None)]);
+    }
+
+    #[test]
+    fn a_connection_keeps_its_fields_and_the_method_span() {
+        let source = "[connection signal=\"gui_input\" from=\"Status\" to=\".\" method=\"_on_gui_input\" binds= [7] flags=18]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        let [connection] = scene.connections.as_slice() else { panic!("{scene:?}") };
+        assert_eq!(
+            (connection.signal.as_str(), connection.from.as_str(), connection.to.as_str()),
+            ("gui_input", "Status", ".")
+        );
+        assert_eq!(connection.method, "_on_gui_input");
+        let at = connection.method_at;
+        assert_eq!(&source[at.start..at.end], "_on_gui_input");
+    }
+
+    #[test]
+    fn a_bracket_line_inside_a_multi_line_string_is_not_a_header() {
+        let source = "[node name=\"A\" type=\"Label\"]\n\
+            text = \"one\n\
+            [node name=\\\"Forged\\\" parent=\\\".\\\"]\n\
+            [connection signal=\\\"s\\\" from=\\\".\\\" to=\\\".\\\" method=\\\"m\\\"]\n\
+            \"\n\
+            [node name=\"B\" type=\"Label\" parent=\".\"]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        assert_eq!(nodes(&scene), [(".", None, None), ("B", None, None)]);
+        assert!(scene.connections.is_empty());
+    }
+
+    #[test]
+    fn a_bracket_line_inside_a_multi_line_dictionary_is_not_a_header() {
+        let source = "[node name=\"A\" type=\"Label\"]\n\
+            metadata/x = {\n\
+            \"a\": 1,\n\
+            [node name=\"Forged\" parent=\".\"]\n\
+            [connection signal=\"s\" from=\".\" to=\".\" method=\"m\"]\n\
+            }\n\
+            script = ExtResource(\"1\")\n\
+            [node name=\"B\" type=\"Label\" parent=\".\"]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        assert_eq!(nodes(&scene), [(".", None, Some("1")), ("B", None, None)]);
+        assert!(scene.connections.is_empty());
+    }
+
+    #[test]
+    fn an_escaped_quote_and_backslash_do_not_end_a_string_early() {
+        // `\\` ends the escape, so the quote after it closes the string; `\"` does not.
+        let source = "[node name=\"A\" type=\"Label\"]\n\
+            text = \"a \\\" b\n\
+            [node name=\"Forged1\" parent=\".\"]\n\
+            c\"\n\
+            other = \"back \\\\\"\n\
+            [node name=\"B\" parent=\".\"]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        assert_eq!(nodes(&scene), [(".", None, None), ("B", None, None)]);
+    }
+
+    #[test]
+    fn a_value_left_open_at_the_end_keeps_the_records_before_it() {
+        let source = "[ext_resource type=\"Script\" path=\"res://a.gd\" id=\"1\"]\n\
+            [node name=\"A\" type=\"Label\"]\n\
+            script = ExtResource(\"1\")\n\
+            text = \"never closed\n\
+            [node name=Forged parent=.]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(scene.ext_resources.len(), 1);
+        assert_eq!(nodes(&scene), [(".", None, Some("1"))]);
+        let malformed = malformed.expect("an open value is malformed");
+        assert_eq!(malformed.line, 4);
+    }
+
+    #[test]
+    fn an_open_dictionary_at_the_end_is_malformed() {
+        let (scene, malformed) = parse("[node name=\"A\" type=\"Label\"]\nmetadata/x = {\n\"a\": 1,\n");
+        assert_eq!(scene.nodes.len(), 1);
+        assert_eq!(malformed.map(|malformed| malformed.line), Some(2));
+    }
+
+    #[test]
+    fn a_malformed_header_drops_only_its_own_record() {
+        let source = "[node name=\"A\" type=\"Label\"]\n\
+            [ext_resource type=\"Script\" id=\"1\"]\n\
+            [node type=\"Label\" parent=\".\"]\n\
+            [connection signal=\"s\" from=\".\" to=\".\"]\n\
+            [node name=\"Unclosed\" parent=\".\"\n\
+            [node name=\"B\" parent=\".\"]\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(nodes(&scene), [(".", None, None), ("B", None, None)]);
+        assert!(scene.ext_resources.is_empty() && scene.connections.is_empty());
+        assert_eq!(malformed.map(|malformed| malformed.line), Some(2));
+    }
+
+    #[test]
+    fn crlf_line_endings_and_unknown_sections_are_read() {
+        let source = "[gd_scene format=3]\r\n[ext_resource type=\"Script\" path=\"res://a.gd\" id=\"1\"]\r\n[sub_resource type=\"X\" id=\"s\"]\r\nv = PackedByteArray(1, 2)\r\n[node name=\"A\" type=\"Label\"]\r\nscript = ExtResource(\"1\")\r\n";
+        let (scene, malformed) = parse(source);
+        assert_eq!(malformed, None);
+        assert_eq!(scene.ext_resources["1"].path, "res://a.gd");
+        assert_eq!(nodes(&scene), [(".", None, Some("1"))]);
+    }
+
+    #[test]
+    fn garbage_and_empty_input_do_not_panic() {
+        for source in [
+            "",
+            "[",
+            "[]",
+            "]]]",
+            "[node",
+            "\"",
+            "{{{",
+            "[node name=\"",
+            "script =",
+            "\u{feff}[node name=\"é\"]",
+        ] {
+            let _ = parse(source);
+        }
+    }
+}

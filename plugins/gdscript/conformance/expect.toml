@@ -217,6 +217,11 @@ symbol = "ButtonRow.chosen"
 expect = ["game/ui/hud.tscn:", "game/ui/button_row.gd:ButtonRow._on_button_pressed"]
 
 [[references]]
+symbol = "ButtonRow"
+# A script with class_name, attached to the root of its own scene.
+expect = ["game/ui/button_row.tscn:"]
+
+[[references]]
 symbol = "res://ui/hud.gd"
 # A script without class_name, attached only in a scene.
 expect = ["game/ui/hud.tscn:"]

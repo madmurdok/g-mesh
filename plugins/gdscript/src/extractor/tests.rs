@@ -6,6 +6,7 @@ mod calls;
 mod decls;
 mod imports;
 mod robustness;
+mod scenes;
 
 #[test]
 fn a_file_is_its_own_file_node() {
