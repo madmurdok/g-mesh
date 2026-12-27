@@ -291,3 +291,112 @@ func probe() -> void:
     assert_eq!(untyped_calls(&graph, "Tower.probe"), vec!["attack".to_string(), "heal".to_string()]);
     assert_eq!(edges(&graph, EdgeKind::Calls), set(&[]));
 }
+
+fn chain_fixture(tower: &str) -> Fixture {
+    Fixture::new(&[
+        ("item.gd", "class_name Item\nextends Node\n\n\nfunc f() -> Item:\n\treturn self\n\n\nfunc g() -> void:\n\tpass\n"),
+        ("maker.gd", "class_name Maker\nextends Node\n\n\nfunc f(c: int) -> Item:\n\treturn null\n"),
+        (
+            "holder.gd",
+            "class_name Holder\nextends Node\n\nvar items: Array[Item]\nvar inner: Item\nvar maker: Maker\n",
+        ),
+        ("tower.gd", tower),
+    ])
+}
+
+fn chain_calls(tower: &str) -> BTreeSet<String> {
+    edges(&chain_fixture(tower).extract("tower.gd"), EdgeKind::Calls)
+}
+
+#[test]
+fn a_member_then_call_behind_a_binary_operator_is_a_call() {
+    let calls = chain_calls(
+        "class_name Tower\nextends Node\n\n\nfunc t(a: bool, x: Holder) -> void:\n\tif a or x.inner.f():\n\t\tpass\n",
+    );
+    assert_eq!(calls, set(&["Tower.t -> item.gd::Item.f"]));
+}
+
+#[test]
+fn a_member_then_call_behind_a_unary_operator_is_a_call() {
+    let calls = chain_calls(
+        "class_name Tower\nextends Node\n\n\nfunc t(x: Holder) -> void:\n\tif not x.inner.f():\n\t\tpass\n",
+    );
+    assert_eq!(calls, set(&["Tower.t -> item.gd::Item.f"]));
+}
+
+#[test]
+fn a_lifted_trailing_call_is_typed_by_the_call_before_it_and_that_call_is_drawn_once() {
+    let graph = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(a: bool, x: Holder) -> void:\n\tif a or x.maker.f(1).g():\n\t\tpass\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(
+        edges(&graph, EdgeKind::Calls),
+        set(&["Tower.t -> maker.gd::Maker.f", "Tower.t -> item.gd::Item.g"])
+    );
+    let drawn = graph.edges.iter().filter(|edge| edge.kind == EdgeKind::Calls).count();
+    assert_eq!(drawn, 2);
+
+    // The operand itself ends in a call (`m.f(1)`), only `.g()` is lifted.
+    let graph = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(a: bool, m: Maker) -> void:\n\tif a or m.f(1).g():\n\t\tpass\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(
+        edges(&graph, EdgeKind::Calls),
+        set(&["Tower.t -> maker.gd::Maker.f", "Tower.t -> item.gd::Item.g"])
+    );
+    let drawn = graph.edges.iter().filter(|edge| edge.kind == EdgeKind::Calls).count();
+    assert_eq!(drawn, 2);
+}
+
+#[test]
+fn an_operator_expression_is_not_typed_by_its_operand_chain() {
+    let calls = chain_calls(
+        "class_name Tower\nextends Node\n\n\nfunc t(a: Item, x: Holder) -> void:\n\tvar ok := a == x.inner.f()\n\tok.g()\n",
+    );
+    assert_eq!(calls, set(&["Tower.t -> item.gd::Item.f"]));
+}
+
+#[test]
+fn a_typed_array_member_subscript_types_the_element_and_references_the_member() {
+    let graph = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(d: Holder, i: int) -> void:\n\tvar t := d.items[i]\n\tt.f()\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(edges(&graph, EdgeKind::Calls), set(&["Tower.t -> item.gd::Item.f"]));
+    let references = edges(&graph, EdgeKind::References);
+    assert!(references.contains("Tower.t -> holder.gd::Holder.items"), "{references:?}");
+}
+
+#[test]
+fn a_typed_array_subscript_receiver_is_a_call_and_other_containers_stay_open() {
+    let typed = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(i: int) -> void:\n\tvar xs: Array[Item] = []\n\txs[i].f()\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(edges(&typed, EdgeKind::Calls), set(&["Tower.t -> item.gd::Item.f"]));
+
+    let open = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t() -> void:\n\tvar d: Dictionary = {}\n\tvar u: Array = []\n\td[\"k\"].f()\n\tu[0].g()\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(edges(&open, EdgeKind::Calls), set(&[]));
+    assert_eq!(untyped_calls(&open, "Tower.t"), vec!["f".to_string(), "g".to_string()]);
+}
+
+#[test]
+fn a_loop_over_an_untyped_array_stays_open_and_over_a_typed_one_binds_the_element() {
+    let open = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(v: Array) -> void:\n\tfor x in v:\n\t\tx.f()\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(edges(&open, EdgeKind::Calls), set(&[]));
+    assert_eq!(untyped_calls(&open, "Tower.t"), vec!["f".to_string()]);
+
+    let typed = chain_fixture(
+        "class_name Tower\nextends Node\n\n\nfunc t(v: Array[Item]) -> void:\n\tfor x in v:\n\t\tx.f()\n",
+    )
+    .extract("tower.gd");
+    assert_eq!(edges(&typed, EdgeKind::Calls), set(&["Tower.t -> item.gd::Item.f"]));
+}
