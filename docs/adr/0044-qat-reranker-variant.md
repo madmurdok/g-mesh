@@ -67,7 +67,8 @@ is 5.0 (fitted in GM-741). If that artifact must be withdrawn:
   `[rerank] model = "l6"`, then restart the daemon. `l6` is already in
   `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` for anyone who fetched it, at its
   own beta.
-- **Release side.** Set `RerankVariant::DEFAULT` back to `L6`, and put
+- **Release side.** If `qat` is the default by then, set
+  `RerankVariant::DEFAULT` back to `L6`; in any case put
   `QAT`'s `repo` and `revision` back to `UNPUBLISHED` placeholders (a repo
   starting with `UNPUBLISHED`). The stand-in rule then returns: selecting
   `qat` loads `l6`, `model fetch` refuses to download `qat`, and
