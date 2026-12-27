@@ -594,14 +594,9 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
             }
             return;
         }
-        let mut path = self.resolver.class_path(&found.owner);
-        for segment in found.name.split('.') {
-            path = path.child(".", segment);
-        }
-        let last = found.name.rsplit('.').next().unwrap_or(&found.name);
+        let (last, target) = remote_member(self.resolver, found);
         let range = self.columns.node_range(at);
-        let target = member_target(&found.owner.script, path);
-        let to = self.emitter.placeholder(PlaceholderKind::PendingSymbol, last, target, range);
+        let to = self.emitter.placeholder(PlaceholderKind::PendingSymbol, &last, target, range);
         self.emitter.placeholder_edge(kind, from, &to);
     }
 
@@ -614,15 +609,7 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
             }
             return;
         }
-        let path = self.resolver.class_path(class);
-        let mut target = member_target(&class.script, path.clone());
-        // A script class without `class_name` is qualified by its `res://`
-        // path, and its node carries no path to match segments against.
-        if class.local.is_empty() && !self.resolver.has_class_name(&class.script) {
-            target.key_path = None;
-        }
-        let name = class.local.rsplit('.').next().filter(|name| !name.is_empty());
-        let name = name.map_or_else(|| path.display(), str::to_string);
+        let (name, target) = remote_class(self.resolver, class);
         let range = self.columns.node_range(at);
         let to = self.emitter.placeholder(PlaceholderKind::PendingSymbol, &name, target, range);
         self.emitter.placeholder_edge(EdgeKind::References, from, &to);
@@ -636,6 +623,31 @@ fn unknown_or_other(receiver: &Typed) -> Typed {
         Typed::Unknown => Typed::Unknown,
         _ => Typed::Other,
     }
+}
+
+/// The name and target of a placeholder for the member `found`, declared in
+/// another file than the one extracted.
+pub(super) fn remote_member(resolver: &Resolver, found: &Found) -> (String, PlaceholderTarget) {
+    let mut path = resolver.class_path(&found.owner);
+    for segment in found.name.split('.') {
+        path = path.child(".", segment);
+    }
+    let last = found.name.rsplit('.').next().unwrap_or(&found.name);
+    (last.to_string(), member_target(&found.owner.script, path))
+}
+
+/// The name and target of a placeholder for the class `class`, declared in
+/// another file than the one extracted.
+pub(super) fn remote_class(resolver: &Resolver, class: &ClassRef) -> (String, PlaceholderTarget) {
+    let path = resolver.class_path(class);
+    let mut target = member_target(&class.script, path.clone());
+    // A script class without `class_name` is qualified by its `res://`
+    // path, and its node carries no path to match segments against.
+    if class.local.is_empty() && !resolver.has_class_name(&class.script) {
+        target.key_path = None;
+    }
+    let name = class.local.rsplit('.').next().filter(|name| !name.is_empty());
+    (name.map_or_else(|| path.display(), str::to_string), target)
 }
 
 /// A placeholder target: the declaration qualified `path` in the file

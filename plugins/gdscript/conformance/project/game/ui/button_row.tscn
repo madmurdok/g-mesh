@@ -1,0 +1,11 @@
+[gd_scene load_steps=2 format=3 uid="uid://b7row"]
+
+[ext_resource type="Script" path="res://ui/button_row.gd" id="1_row"]
+
+[node name="ButtonRow" type="HBoxContainer"]
+script = ExtResource("1_row")
+
+[node name="Start" type="Button" parent="."]
+text = "Start"
+
+[connection signal="pressed" from="Start" to="." method="_on_button_pressed"]

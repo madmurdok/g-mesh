@@ -63,7 +63,7 @@ fn a_path_escaping_the_project_is_outside_and_a_non_script_or_foreign_scheme_nam
     assert_eq!(resolve("res://../y.gd"), ResourcePath::Outside);
     assert_eq!(resolve("/abs/y.gd"), ResourcePath::Outside);
     assert_eq!(resolve("res://art/a.png"), ResourcePath::NotScript);
-    assert_eq!(resolve("res://scenes/a.tscn"), ResourcePath::NotScript);
+    assert_eq!(resolve("res://scenes/a.tscn"), ResourcePath::Scene("game/scenes/a.tscn".to_string()));
     assert_eq!(resolve("uid://abc"), ResourcePath::NotScript);
 }
 

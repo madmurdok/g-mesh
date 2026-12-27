@@ -8,26 +8,31 @@
 //! - **Class table**: `class_name` -> script, per Godot root. A name two
 //!   scripts of one root declare (a Godot error) resolves to neither.
 //! - **Autoloads**: per Godot root, from its `project.godot` `[autoload]`.
+//! - **Scenes**: per `.tscn` file, its [`SceneFacts`] (node scripts,
+//!   instanced scenes, base scene, the paths it names), read with the
+//!   [`tscn`](crate::tscn) scanner. A scene never selects a script for
+//!   re-extraction: no script reads a scene's facts.
 //!
 //! Scripts under a directory holding a `.gdignore` are invisible to Godot:
 //! their `class_name` is not in the class table and their extraction is a
 //! bare `File` node. A `.gdignore` is a watch file, so one appearing or
 //! vanishing reloads the model ([`facts::resolution_delta`]).
 //!
-//! A `res://` or relative path names a script by its exact spelling. On a
-//! case-insensitive volume, as Godot's editor does there, a path that names
-//! no script exactly names the one script it matches ignoring case
+//! A `res://` or relative path names a script or scene by its exact
+//! spelling. On a case-insensitive volume, as Godot's editor does there, a
+//! path that names no file exactly names the one it matches ignoring case
 //! ([`ProjectContext::script_path`]); on a case-sensitive volume, as in
 //! Godot's exported builds, it names none.
 //!
 //! The model reads the disk only in [`ProjectContext::load`]; afterwards it
 //! follows saves through [`ProjectContext::source_changed`]. A presence event
-//! changes nothing here: a deleted script's facts must survive until
+//! changes nothing here: a deleted file's facts must survive until
 //! `source_changed(None)`, which names the files their removal affects.
 
 pub mod classes;
 pub mod facts;
 mod godot;
+pub mod scenes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -38,6 +43,7 @@ use g_mesh_plugin_sdk::{walk_project, RelPath};
 use crate::syntax::{extends_target, is_mention, is_under, parse, resolve_resource, resource_call, text};
 use crate::syntax::{Extends, ResourcePath};
 use classes::{extends_text, scan_classes, ClassFacts};
+pub use scenes::SceneFacts;
 
 /// The manifest's `exclude_dirs`.
 const EXCLUDE_DIRS: [&str; 1] = [".godot"];
@@ -129,6 +135,8 @@ pub struct ProjectContext {
     ignored_dirs: BTreeSet<String>,
     /// Every script whose source the model has read.
     scripts: BTreeMap<String, ScriptFacts>,
+    /// Every scene whose source the model has read.
+    scenes: BTreeMap<String, SceneFacts>,
     /// Godot root -> `class_name` -> the scripts declaring it. Kept equal to
     /// what `scripts` says, outside `ignored_dirs`.
     classes: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
@@ -138,14 +146,15 @@ pub struct ProjectContext {
 
 impl ProjectContext {
     /// The model of the project at `root`: its Godot roots and autoloads, and
-    /// the facts of every script the walk finds.
+    /// the facts of every script and scene the walk finds.
     pub fn load(root: &Path) -> anyhow::Result<Self> {
-        let extensions = [".gd", ".godot", ".gdignore"].map(str::to_string);
+        let extensions = [".gd", ".tscn", ".godot", ".gdignore"].map(str::to_string);
         let exclude = EXCLUDE_DIRS.map(str::to_string);
         let walked = walk_project(root, &extensions, &exclude);
         let mut context = Self { folds_case: folds_case(root), ..Self::default() };
         let mut project_files = Vec::new();
         let mut scripts = Vec::new();
+        let mut scenes = Vec::new();
         for path in walked {
             let (dir, name) = path.as_str().rsplit_once('/').unwrap_or(("", path.as_str()));
             match name {
@@ -157,6 +166,7 @@ impl ProjectContext {
                     context.ignored_dirs.insert(dir.to_string());
                 }
                 _ if path.extension().as_deref() == Some(".gd") => scripts.push(path),
+                _ if is_scene(path.as_str()) => scenes.push(path),
                 _ => {}
             }
         }
@@ -170,6 +180,11 @@ impl ProjectContext {
             let Ok(source) = std::fs::read_to_string(path.to_absolute(root)) else { continue };
             let facts = ScriptFacts::scan(path.as_str(), &source, context.res_root(path.as_str()));
             context.set_facts(path.as_str(), Some(facts));
+        }
+        for path in scenes {
+            let Ok(source) = std::fs::read_to_string(path.to_absolute(root)) else { continue };
+            let facts = context.scene_facts(path.as_str(), &source);
+            context.scenes.insert(path.as_str().to_string(), facts);
         }
         for (path, res_root, specs) in autoload_specs {
             let entries = specs
@@ -207,27 +222,30 @@ impl ProjectContext {
         &self.ignored_dirs
     }
 
-    /// The script a resolved path `target` names: `target` when a script has
-    /// that exact path or when the volume is case-sensitive, else the one
-    /// script whose path equals it ignoring case (`target` when none or
-    /// several do).
+    /// The script or scene a resolved path `target` names: `target` when a
+    /// file has that exact path or when the volume is case-sensitive, else
+    /// the one script or scene whose path equals it ignoring case (`target`
+    /// when none or several do).
     pub fn script_path<'p>(&'p self, target: &'p str) -> &'p str {
-        if !self.folds_case || self.scripts.contains_key(target) {
+        if !self.folds_case || self.scripts.contains_key(target) || self.scenes.contains_key(target) {
             return target;
         }
         let folded = target.to_lowercase();
-        let mut matches = self.scripts.keys().filter(|path| path.to_lowercase() == folded);
+        let mut matches =
+            self.scripts.keys().chain(self.scenes.keys()).filter(|path| path.to_lowercase() == folded);
         match (matches.next(), matches.next()) {
             (Some(only), None) => only,
             _ => target,
         }
     }
 
-    /// `spec`, written in the script `from`, resolved against `from`'s Godot
-    /// root, a script path made [`script_path`](Self::script_path).
+    /// `spec`, written in the script or scene `from`, resolved against
+    /// `from`'s Godot root, a script or scene path made
+    /// [`script_path`](Self::script_path).
     pub fn resolve_resource(&self, spec: &str, from: &str) -> ResourcePath {
         match resolve_resource(spec, from, self.res_root(from)) {
             ResourcePath::Script(target) => ResourcePath::Script(self.script_path(&target).to_string()),
+            ResourcePath::Scene(target) => ResourcePath::Scene(self.script_path(&target).to_string()),
             other => other,
         }
     }
@@ -263,6 +281,11 @@ impl ProjectContext {
         self.scripts.get(path)
     }
 
+    /// The facts of the scene `path`'s `source`.
+    pub fn scene_facts(&self, path: &str, source: &str) -> SceneFacts {
+        SceneFacts::of(&crate::tscn::parse(source).0, path, self.res_root(path))
+    }
+
     /// The Godot roots, for the resolution facts.
     pub(crate) fn godot_roots(&self) -> &BTreeSet<String> {
         &self.godot_roots
@@ -287,12 +310,16 @@ impl ProjectContext {
     }
 
     /// Re-reads `path`'s facts from its new `source` (`None`: gone) and
-    /// names the other files whose extraction that may change. When its
-    /// class facts changed (`class_name`, `extends`, members, member types),
-    /// that is every script that may reach its classes ([`Self::dependents`]);
-    /// otherwise none.
+    /// names the other files whose extraction that may change. For a script
+    /// whose class facts changed (`class_name`, `extends`, members, member
+    /// types), that is every script and scene that may reach its classes
+    /// ([`Self::dependents`]); for a scene whose facts changed, every scene
+    /// that names it, transitively; otherwise none.
     pub fn source_changed(&mut self, path: &RelPath, source: Option<&str>) -> Option<ResolutionDelta> {
         let path = path.as_str();
+        if is_scene(path) {
+            return self.scene_changed(path, source);
+        }
         let res_root = self.res_root(path).to_string();
         let new = source.map(|source| ScriptFacts::scan(path, source, &res_root));
         let old = self.scripts.get(path).cloned();
@@ -309,13 +336,20 @@ impl ProjectContext {
         }
         let mut files = self.dependents(&res_root, path, names);
         files.remove(path);
-        if files.is_empty() {
+        affected(files)
+    }
+
+    /// [`Self::source_changed`] for the scene `path`.
+    fn scene_changed(&mut self, path: &str, source: Option<&str>) -> Option<ResolutionDelta> {
+        let new = source.map(|source| self.scene_facts(path, source));
+        let old = match &new {
+            Some(new) => self.scenes.insert(path.to_string(), new.clone()),
+            None => self.scenes.remove(path),
+        };
+        if old == new {
             return None;
         }
-        Some(ResolutionDelta::Affected {
-            files: files.into_iter().map(|file| PathScope { under: file, not_under: Vec::new() }).collect(),
-            imports: Vec::new(),
-        })
+        affected(self.scene_dependents(&BTreeSet::from([path.to_string()])))
     }
 
     /// `path` and every script that may reach one of its classes, a
@@ -325,7 +359,9 @@ impl ProjectContext {
     /// closure runs over every selected script, not only `path`, because a
     /// class is also reached through other scripts' member and return types
     /// (`level.grid.f()` reaches `Grid` from a file that names only
-    /// `Level`). `names` holds `path`'s old and new class names.
+    /// `Level`). `names` holds `path`'s old and new class names. Then the
+    /// scenes naming a selected script, and the scenes naming those
+    /// ([`Self::scene_dependents`]).
     fn dependents(&self, res_root: &str, path: &str, mut names: BTreeSet<String>) -> BTreeSet<String> {
         let mut selected = BTreeSet::from([path.to_string()]);
         loop {
@@ -352,6 +388,8 @@ impl ProjectContext {
                 .map(|(other, _)| other.as_str())
                 .collect();
             if found.is_empty() {
+                let scenes = self.scene_dependents(&selected);
+                selected.extend(scenes);
                 return selected;
             }
             for other in found {
@@ -414,6 +452,22 @@ impl ProjectContext {
             }
         }
     }
+}
+
+/// Whether `path` is a scene file.
+fn is_scene(path: &str) -> bool {
+    path.ends_with(".tscn")
+}
+
+/// `files` as the delta naming them; `None` when empty.
+fn affected(files: BTreeSet<String>) -> Option<ResolutionDelta> {
+    if files.is_empty() {
+        return None;
+    }
+    Some(ResolutionDelta::Affected {
+        files: files.into_iter().map(|file| PathScope { under: file, not_under: Vec::new() }).collect(),
+        imports: Vec::new(),
+    })
 }
 
 /// Whether the volume holding `root` ignores case in file names: `root`'s

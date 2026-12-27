@@ -14,7 +14,7 @@ plugin_version = "4.44.0"
 command = "${G_MESH_BIN_DIR}/g-mesh-plugin-gdscript"
 
 [plugin.languages]
-extensions = [".gd"]
+extensions = [".gd", ".tscn"]
 
 [plugin.capabilities]
 semantic_pass = false
