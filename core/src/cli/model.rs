@@ -1647,6 +1647,127 @@ mod tests {
         );
     }
 
+    /// The published `qat` is fetched from its pinned revision: the Hugging
+    /// Face URLs of its two files, and a flat mirror keeping them apart under
+    /// `qat`'s own directory.
+    ///
+    /// *Control (lib):* restore `UNPUBLISHED` as `QAT.repo` or `QAT.revision`
+    /// -> the URLs name the placeholder.
+    #[test]
+    fn the_qat_rerank_files_download_from_the_pinned_revision() {
+        let [onnx, tokenizer] = &QAT_FILES;
+        let base = "https://huggingface.co/madmurdok/g-mesh-reranker-l6-qat/resolve/571bcbacd27c2999bb7b06bb765c6cd8a17bd8bc";
+        assert_eq!(Source::Upstream.url(onnx), format!("{base}/onnx/model_quint8.onnx"));
+        assert_eq!(Source::Upstream.url(tokenizer), format!("{base}/tokenizer.json"));
+        assert_eq!(
+            Source::Flat("https://mirror.test/g".to_string()).url(onnx),
+            "https://mirror.test/g/g-mesh-reranker-l6-qat/model.onnx"
+        );
+        assert_eq!((onnx.size, tokenizer.size), (23_172_943, 711_396));
+        assert_eq!(onnx.sha256, "9eb66866978b8b7bf02e7f46cd6f005019151a1ebf03b65e0de4883ab44ea633");
+        assert_eq!(tokenizer.sha256, "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66");
+    }
+
+    /// `fetch_rerank` accepts the published `qat` (its files already in place
+    /// need no download), and refuses it, before creating a directory, once
+    /// it is marked unpublished.
+    ///
+    /// *Control (lib):* drop `variant.spec().check_published()?` from
+    /// `fetch_rerank` -> the rolled-back arm creates the directory.
+    #[test]
+    fn fetch_rerank_refuses_qat_only_when_it_is_unpublished() {
+        let dir = tempfile::tempdir().unwrap();
+        let qat_dir = dir.path().join("qat");
+        fs::create_dir_all(&qat_dir).unwrap();
+        for file in &QAT_FILES {
+            File::create(qat_dir.join(file.local_name)).unwrap().set_len(file.size).unwrap();
+        }
+        let agent = ureq::AgentBuilder::new().build();
+        let mut out = Vec::new();
+        fetch_rerank(&agent, RerankVariant::Qat, &qat_dir, &[], &mut out).unwrap();
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains(&format!("rerank model qat ready in {}", qat_dir.display())), "{said}");
+        assert!(!said.contains("downloading"), "{said}");
+
+        let fresh = dir.path().join("fresh");
+        crate::embedding::rerank::pretend_unpublished(|| {
+            let error = fetch_rerank(&agent, RerankVariant::Qat, &fresh, &[], &mut Vec::new()).unwrap_err();
+            assert!(error.to_string().contains("not published yet"), "{error}");
+        });
+        assert!(!fresh.exists(), "a refused fetch creates nothing");
+    }
+
+    /// The rolled-back `qat`: `fetch` prints the stand-in note first, then
+    /// fetches `l6` into its own directory, downloads nothing and succeeds;
+    /// `status` puts the note right after `l6`'s line.
+    ///
+    /// *Control (lib):* make `note_unpublished` print nothing for
+    /// `unpublished: Some(_)` -> no note.
+    #[test]
+    fn a_rolled_back_qat_fetch_and_status_say_l6_stands_in() {
+        const NOTE: &str = "rerank model qat is not published yet - using l6, at its own beta";
+        let dir = tempfile::tempdir().unwrap();
+        let rerank = tempfile::tempdir().unwrap();
+        for file in &FILES {
+            File::create(dir.path().join(file.local_name)).unwrap().set_len(file.size).unwrap();
+        }
+        for file in &L6_FILES {
+            File::create(rerank.path().join(file.local_name)).unwrap().set_len(file.size).unwrap();
+        }
+        let target = RerankTarget { unpublished: Some(RerankVariant::Qat), ..l6_target(rerank.path()) };
+
+        let mut out = Vec::new();
+        fetch(Some(dir.path()), Some(&target), &mut out).unwrap();
+        let fetched = String::from_utf8(out).unwrap();
+        assert_eq!(fetched.lines().next(), Some(NOTE), "{fetched}");
+        assert!(
+            fetched.contains(&format!("rerank model l6 ready in {}", rerank.path().display())),
+            "{fetched}"
+        );
+        assert!(!fetched.contains("downloading") && !fetched.contains("UNPUBLISHED"), "{fetched}");
+
+        let mut out = Vec::new();
+        status(Some(dir.path()), Some(&target), &mut out).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = shown.lines().collect();
+        let at = lines.iter().position(|line| line.starts_with("rerank model: l6 (")).expect("an l6 line");
+        assert_eq!(lines.get(at + 1), Some(&NOTE), "{shown}");
+    }
+
+    /// A missing `qat`: `status` sends the reader to `model fetch` while it
+    /// is published; rolled back (the measurement setup), it reports `qat`
+    /// with no stand-in note and says the fetch cannot download it.
+    ///
+    /// *Control (lib):* drop the `published()` branch of `status` -> the
+    /// rolled-back arm is told to run `model fetch`.
+    #[test]
+    fn status_of_a_missing_qat_sends_the_reader_to_fetch_only_while_it_is_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let rerank = tempfile::tempdir().unwrap();
+        for file in &FILES {
+            File::create(dir.path().join(file.local_name)).unwrap().set_len(file.size).unwrap();
+        }
+        let target = RerankTarget { variant: RerankVariant::Qat, ..l6_target(rerank.path()) };
+        let shown_with = |target: &RerankTarget| {
+            let mut out = Vec::new();
+            status(Some(dir.path()), Some(target), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+
+        let published = shown_with(&target);
+        assert!(published.contains("rerank model: qat ("), "{published}");
+        assert!(published.contains("run `g-mesh model fetch` to download it"), "{published}");
+
+        let rolled_back = crate::embedding::rerank::pretend_unpublished(|| shown_with(&target));
+        assert!(rolled_back.contains("rerank model: qat ("), "{rolled_back}");
+        assert!(!rolled_back.contains("is not published yet - using"), "{rolled_back}");
+        assert!(
+            rolled_back.contains("not published yet, so `g-mesh model fetch` cannot download it"),
+            "{rolled_back}"
+        );
+        assert!(!rolled_back.contains("run `g-mesh model fetch`"), "{rolled_back}");
+    }
+
     /// An fp32 `model.onnx` in the model directory is not "already present":
     /// `fetch` replaces it, or `g-mesh model fetch` could never deliver the
     /// pinned int8 weights over it. Judged on `on_disk`, the decision `fetch`
