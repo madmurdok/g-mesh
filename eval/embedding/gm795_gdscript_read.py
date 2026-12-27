@@ -12,10 +12,10 @@ Arms (all on the shown order: reranked window, then the embedding tail):
   OFF        embedding order
   L6, QAT    blend order at the shipped beta, pair texts built with the shipped header rule
   L6-fixed, QAT-fixed
-             the same with GDScript pair texts built by the Python header rule (--header-rule python;
-             context only, never in the decision rule)
+             the same with GDScript pair texts built by the Python header rule (--header-rule python)
 
-Decision (section 5, on L6 vs QAT, shipped texts; deltas QAT minus L6, paired bootstrap stratified by
+Decision (section 5, on the L6/QAT pair of the --decide-on header rule, default python, the rule the
+product ships with the header fix; the other rule's pair is context; deltas QAT minus L6, paired bootstrap stratified by
 corpus, seed 795, 10,000 resamples):
   R1 MRR delta lower 95% bound >= -5 pts; R2 r@10 delta point >= -3 pts; R3 CW positives point <= +3 pts.
   C1 the warning of every query identical in every arm (else harness defect: STOP, no verdict).
@@ -24,11 +24,11 @@ corpus, seed 795, 10,000 resamples):
   else GDSCRIPT EXCEPTION when the MRR point is below 0; else INCONCLUSIVE.
 
   python3 gm795_gdscript_read.py --work W --eval-dir P --l6-cache C1 --qat-cache C2 --out DIR
-      [--header-rule shipped] [--header-rule python] [--resamples 10000]
+      [--header-rule shipped] [--header-rule python] [--decide-on python|shipped] [--resamples 10000]
   python3 gm795_gdscript_read.py --v2-control --work <v2 work> --out DIR [--l6-cache C1] [--qat-cache C2]
 
 --header-rule (repeatable, default shipped) picks the pair-text rules whose arms are built; the verdict
-needs shipped, the fixed arms need python, and each needs its Rust-scored pairs in the caches
+needs the --decide-on rule among them, and each needs its Rust-scored pairs in the caches
 (gm700_rust_pairs.py dump/import with the same --header-rule). Outputs: DIR/per_query.jsonl
 (gm461_learned_verdict.per_query_rows format plus rank, rr, hit10, top, body_cut), DIR/verdict.json,
 DIR/verdict.md. Exit 2 on a STOP or a failed control.
@@ -299,32 +299,38 @@ def read(a):
     stop = []
     if differ or missing:
         stop.append(f"C1: the warning differs on {len(differ)} queries / ids differ in {missing}")
-    if "shipped" in rules:
-        main = cmp("L6", "QAT")
-        res["compare"]["QAT-L6"] = main
+    dec = a.decide_on
+    l6, qat = ARM[("l6", dec)], ARM[("qat", dec)]
+    res["decide_on"] = dec
+    if dec in rules:
+        main = cmp(l6, qat)
+        res["compare"][f"{qat} - {l6}"] = main
         if main.get("cw_abs") and (main["cw_abs"]["point"], main["cw_abs"]["lo"], main["cw_abs"]["hi"]) != (0.0, 0.0, 0.0):
             stop.append("C1: CW absent delta is not exactly 0")
-        c2 = sum(pq["L6"][k]["top"] != pq["QAT"][k]["top"] for k in pq["L6"] if k in pq["QAT"])
-        c2_pos = sum(pq["L6"][k]["top"] != pq["QAT"][k]["top"] for k in pq["L6"] if k in pq["QAT"] and pq["L6"][k]["positive"])
+        c2 = sum(pq[l6][k]["top"] != pq[qat][k]["top"] for k in pq[l6] if k in pq[qat])
+        c2_pos = sum(pq[l6][k]["top"] != pq[qat][k]["top"] for k in pq[l6] if k in pq[qat] and pq[l6][k]["positive"])
         res["C2"] = dict(top_differs=c2, top_differs_positives=c2_pos)
         if c2 == 0:
-            stop.append("C2: no query's top row differs between L6 and QAT")
-        res["compare"]["L6-OFF"] = cmp("OFF", "L6")
-        res["compare"]["QAT-OFF"] = cmp("OFF", "QAT")
+            stop.append(f"C2: no query's top row differs between {l6} and {qat}")
+        res["compare"][f"{l6} - OFF"] = cmp("OFF", l6)
+        res["compare"][f"{qat} - OFF"] = cmp("OFF", qat)
         for x in res.get("corpora", []):
-            res["compare"][f"QAT-L6 {x}"] = cmp("L6", "QAT", lambda r, x=x: r["corpus"] == x)
-        pos = [r for r in pq["L6"].values() if r["positive"]]
+            res["compare"][f"{qat} - {l6} {x}"] = cmp(l6, qat, lambda r, x=x: r["corpus"] == x)
+        pos = [r for r in pq[l6].values() if r["positive"]]
         res["body_cut_share"] = dict(k=sum(r["body_cut"] for r in pos), n=len(pos))
-        res["compare"]["QAT-L6 body_cut"] = cmp("L6", "QAT", lambda r: r["body_cut"])
+        res["compare"][f"{qat} - {l6} body_cut"] = cmp(l6, qat, lambda r: r["body_cut"])
         if not stop:
             v, rr_ = decide(main)
             res["verdict"], res["rules"] = v, rr_
-    if "python" in rules:
-        res["compare"]["QAT-fixed - L6-fixed"] = cmp("L6-fixed", "QAT-fixed")
-        if "shipped" in rules:
-            res["compare"]["L6-fixed - L6"] = cmp("L6", "L6-fixed")
-            res["compare"]["QAT-fixed - QAT"] = cmp("QAT", "QAT-fixed")
-            res["compare"]["QAT-fixed - L6-fixed body_cut"] = cmp("L6-fixed", "QAT-fixed", lambda r: r["body_cut"])
+    else:
+        stop.append(f"decision arms ({dec} header rule) not run")
+    other = "shipped" if dec == "python" else "python"
+    if other in rules:
+        ol6, oqat = ARM[("l6", other)], ARM[("qat", other)]
+        res["compare"][f"{oqat} - {ol6} (context)"] = cmp(ol6, oqat)
+        if dec in rules:
+            res["compare"][f"{ARM[('l6', 'python')]} - {ARM[('l6', 'shipped')]}"] = cmp(ARM[("l6", "shipped")], ARM[("l6", "python")])
+            res["compare"][f"{ARM[('qat', 'python')]} - {ARM[('qat', 'shipped')]}"] = cmp(ARM[("qat", "shipped")], ARM[("qat", "python")])
     res["stop"] = stop
     a.out.mkdir(parents=True, exist_ok=True)
     with open(a.out / "per_query.jsonl", "w") as f:
@@ -346,7 +352,7 @@ def pts3(d):
 
 def markdown(res):
     L_ = ["# GM-795 GDScript rerank read", "",
-          f"betas {res['betas']}, header rules {res['header_rules']}, seed {res['seed']}, resamples {res['resamples']}", "",
+          f"betas {res['betas']}, header rules {res['header_rules']}, decision on {res.get('decide_on')}, seed {res['seed']}, resamples {res['resamples']}", "",
           "| arm | n | positives | absent | r@10 | MRR | CW pos | CW absent | misled |", "|---|---|---|---|---|---|---|---|---|"]
     f = lambda x: "-" if x is None else f"{100 * x:.2f}"
     for arm, s in res["arms"].items():
@@ -364,7 +370,7 @@ def markdown(res):
     if res.get("verdict"):
         L_.append(f"**Verdict: {res['verdict']}** (rules {res['rules']})")
     else:
-        L_.append(f"No verdict. Stop: {res['stop'] or 'shipped arms not run'}")
+        L_.append(f"No verdict. Stop: {res['stop']}")
     return "\n".join(L_) + "\n"
 
 
@@ -417,6 +423,9 @@ def main():
     ap.add_argument("--qat-cache", type=Path, help="Rust-scored cache of QAT (v2 control default: work/rerank_cache_gm741_qat)")
     ap.add_argument("--header-rule", action="append", choices=T.HEADER_RULES,
                     help="pair-text rule whose arms are built (repeatable; default shipped)")
+    ap.add_argument("--decide-on", choices=T.HEADER_RULES, default="python",
+                    help="header rule whose L6/QAT arms the section 5 rule is evaluated on (design 9.1 item 5: python, "
+                         "the rule the product ships with the header fix); the other rule's arms are context")
     ap.add_argument("--resamples", type=int, default=RESAMPLES)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--v2-control", action="store_true", help="V1: reproduce GM-741 on the v2 eval, print the RR-difference sd")
