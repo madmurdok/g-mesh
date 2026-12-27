@@ -43,7 +43,7 @@ regression needs a way back that does not need a rebuild or a download.
   fallback or a stand-in always ranks at its own beta.
 - **Unpublished pins.** Until the upload, `qat`'s repo and commit are
   `UNPUBLISHED` placeholders and `model fetch` refuses to download it; its
-  beta is `UNFITTED_BETA` (NaN), and the daemon refuses to rerank with it
+  beta is NaN (not fitted), and the daemon refuses to rerank with it
   unless `G_MESH_RERANK_BETA` is set.
 - **Unpublished variant stands in (deviates from D3).** While `qat` is
   unpublished (`RerankVariant::published`), selecting it, explicitly or as
@@ -57,6 +57,21 @@ regression needs a way back that does not need a rebuild or a download.
   `G_MESH_RERANK_MODEL_DIR` and `G_MESH_RERANK_BETA` set, for measurement.
   Publishing is the pin change plus flipping `RerankVariant::DEFAULT`; the
   stand-in rule then goes dormant.
+
+## Withdrawing the published `qat` artifact
+`qat` is pinned to `madmurdok/g-mesh-reranker-l6-qat` at commit
+`571bcbacd27c2999bb7b06bb765c6cd8a17bd8bc`; its blend beta over jina cosines
+is 5.0 (fitted in GM-741). If that artifact must be withdrawn:
+
+- **User side, no rebuild or download.** `G_MESH_RERANK_MODEL=l6` or
+  `[rerank] model = "l6"`, then restart the daemon. `l6` is already in
+  `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` for anyone who fetched it, at its
+  own beta.
+- **Release side.** Set `RerankVariant::DEFAULT` back to `L6`, and put
+  `QAT`'s `repo` and `revision` back to `UNPUBLISHED` placeholders (a repo
+  starting with `UNPUBLISHED`). The stand-in rule then returns: selecting
+  `qat` loads `l6`, `model fetch` refuses to download `qat`, and
+  `g-mesh status` says `qat` is not published.
 
 ## Consequences
 - Two pinned models to maintain until `l6` is retired by a later task.

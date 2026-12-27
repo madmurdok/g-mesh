@@ -146,15 +146,20 @@ fn the_measurement_setup_loads_qat_at_the_given_beta() {
 #[test]
 fn an_unpublished_variant_that_fails_to_load_is_not_sent_to_model_fetch() {
     let empty = tempfile::tempdir().unwrap();
-    let (qat, seen) = reranker(
-        RerankSettings { beta_override: Some(5.0), ..settings(RerankVariant::Qat, empty.path()) },
-        false,
-    );
-    assert_eq!(qat.take_unavailable_hint(), Some(RerankOutcome::Absent));
-    let lines = seen.lines.lock().unwrap().clone();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("It is not published yet, so g-mesh model fetch cannot add it."), "{lines:?}");
-    assert!(!lines[0].contains("Run g-mesh model fetch"), "{lines:?}");
+    pretend_unpublished(|| {
+        let (qat, seen) = reranker(
+            RerankSettings { beta_override: Some(5.0), ..settings(RerankVariant::Qat, empty.path()) },
+            false,
+        );
+        assert_eq!(qat.take_unavailable_hint(), Some(RerankOutcome::Absent));
+        let lines = seen.lines.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("It is not published yet, so g-mesh model fetch cannot add it."),
+            "{lines:?}"
+        );
+        assert!(!lines[0].contains("Run g-mesh model fetch"), "{lines:?}");
+    });
 
     let (l6, seen) = reranker(settings(RerankVariant::L6, empty.path()), false);
     assert_eq!(l6.take_unavailable_hint(), Some(RerankOutcome::Absent));
@@ -162,21 +167,18 @@ fn an_unpublished_variant_that_fails_to_load_is_not_sent_to_model_fetch() {
     assert!(lines[0].contains("Run g-mesh model fetch to enable it."), "{lines:?}");
 }
 
-/// Once `qat` is published, a failed `qat` load is sent to `g-mesh model
-/// fetch` like `l6`'s.
+/// A published `qat` that fails to load is sent to `g-mesh model fetch`
+/// like `l6`'s.
 #[test]
 fn a_published_qat_that_fails_to_load_is_sent_to_model_fetch() {
     let empty = tempfile::tempdir().unwrap();
-    pretend_published(|| {
-        let (qat, seen) = reranker(
-            RerankSettings { beta_override: Some(5.0), ..settings(RerankVariant::Qat, empty.path()) },
-            false,
-        );
-        assert_eq!(qat.take_unavailable_hint(), Some(RerankOutcome::Absent));
-        let lines = seen.lines.lock().unwrap().clone();
-        assert!(lines[0].contains("Run g-mesh model fetch to enable it."), "{lines:?}");
-    });
-    assert!(!RerankVariant::Qat.published(), "the pretence ends with its body");
+    let (qat, seen) = reranker(
+        RerankSettings { beta_override: Some(5.0), ..settings(RerankVariant::Qat, empty.path()) },
+        false,
+    );
+    assert_eq!(qat.take_unavailable_hint(), Some(RerankOutcome::Absent));
+    let lines = seen.lines.lock().unwrap().clone();
+    assert!(lines[0].contains("Run g-mesh model fetch to enable it."), "{lines:?}");
 }
 
 /// The fallback for a missing default ranks at its own beta: a
@@ -268,14 +270,12 @@ fn order_under(reranker: &Reranker, cosines: &[f64]) -> Vec<usize> {
 #[test]
 fn the_fitted_betas_are_per_embedding_variant() {
     assert_eq!((L6.betas.jina, L6.betas.cre), (20.0, 80.0));
-    assert!(!QAT.betas.jina.is_finite());
-    assert_eq!(QAT.betas.cre, 10.0);
+    assert_eq!((QAT.betas.jina, QAT.betas.cre), (5.0, 10.0));
     assert!(
         RerankVariant::L6.fitted_for(EmbedVariant::Jina) && RerankVariant::L6.fitted_for(EmbedVariant::Cre)
     );
     assert!(
-        !RerankVariant::Qat.fitted_for(EmbedVariant::Jina)
-            && RerankVariant::Qat.fitted_for(EmbedVariant::Cre)
+        RerankVariant::Qat.fitted_for(EmbedVariant::Jina) && RerankVariant::Qat.fitted_for(EmbedVariant::Cre)
     );
     assert_eq!(blended_order(&[1.0, 0.0], &BETWEEN_20_AND_40, 20.0).unwrap(), [0, 1]);
     assert_eq!(blended_order(&[1.0, 0.0], &BETWEEN_20_AND_40, 40.0).unwrap(), [1, 0]);
@@ -297,55 +297,15 @@ fn the_blend_uses_the_beta_fitted_for_the_loaded_embedding() {
     assert_eq!(order_under(&cre.for_embed(EmbedVariant::Cre), &BETWEEN_20_AND_40), [1, 0]);
 }
 
-/// A published `qat` with no beta fitted over jina's cosines, and no beta
-/// set, is stood in for by `l6`: from `l6`'s own directory, at `l6`'s jina
-/// beta, one line naming the unfitted beta (no `model fetch` advice, no run
-/// of spaces), and a record marking it unfitted.
-///
-/// *Control:* drop the unfitted stand-in arm from `Reranker::outcome` ->
-/// `qat` fails to get a beta and nothing loads.
-#[test]
-fn qat_unfitted_over_jina_stands_in_with_l6_at_l6s_jina_beta() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let record_path = state.path().join("rerank.outcome");
-    pretend_published(|| {
-        let (reranker, seen) = reranker(settings(RerankVariant::Qat, dir.path()), true);
-        reranker.record_outcome_to(record_path.clone());
-
-        assert_eq!(order_under(&reranker, &BETWEEN_20_AND_40), [0, 1]);
-        let l6_dir = rerank_model_dir_from(None, RerankVariant::L6).unwrap();
-        assert_eq!(*seen.loads.lock().unwrap(), [(l6_dir, RerankVariant::L6)]);
-        let lines = seen.lines.lock().unwrap().clone();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].contains(
-                "rerank model qat has no blend weight fitted over jina-embeddings-v2-base-code cosines - \
-                 search_code ranks with l6 from"
-            ),
-            "{lines:?}"
-        );
-        assert!(!lines[0].contains("model fetch"), "{lines:?}");
-        assert!(!lines[0].contains("  "), "a run of spaces: {lines:?}");
-        let record = OutcomeRecord::read(&record_path).unwrap();
-        assert_eq!(
-            (record.outcome, record.variant, record.unpublished, record.unfitted),
-            (RerankOutcome::Loaded, Some(RerankVariant::L6), Some(RerankVariant::Qat), true)
-        );
-    });
-}
-
 /// Over CRE's cosines `qat` has a fitted beta and loads itself, at 10.
 #[test]
 fn qat_over_cre_loads_itself_at_its_cre_beta() {
     let dir = tempfile::tempdir().unwrap();
-    pretend_published(|| {
-        let (reranker, seen) = reranker(settings(RerankVariant::Qat, dir.path()), true);
-        let reranker = reranker.for_embed(EmbedVariant::Cre);
-        assert_eq!(order_under(&reranker, &BETWEEN_10_AND_20), [0, 1]);
-        assert_eq!(*seen.loads.lock().unwrap(), [(dir.path().to_path_buf(), RerankVariant::Qat)]);
-        assert!(seen.lines.lock().unwrap().is_empty(), "{:?}", seen.lines.lock().unwrap());
-    });
+    let (reranker, seen) = reranker(settings(RerankVariant::Qat, dir.path()), true);
+    let reranker = reranker.for_embed(EmbedVariant::Cre);
+    assert_eq!(order_under(&reranker, &BETWEEN_10_AND_20), [0, 1]);
+    assert_eq!(*seen.loads.lock().unwrap(), [(dir.path().to_path_buf(), RerankVariant::Qat)]);
+    assert!(seen.lines.lock().unwrap().is_empty(), "{:?}", seen.lines.lock().unwrap());
 }
 
 /// A stand-in settled as unfitted (`RerankSettings::unfitted`) is logged

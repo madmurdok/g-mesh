@@ -484,7 +484,7 @@ mod tests {
 
     // --- the rerank variant -------------------------------------------------
 
-    use crate::rerank::pretend_published;
+    use crate::rerank::pretend_unpublished;
 
     const QAT: RerankVariant = RerankVariant::Qat;
     const L6: RerankVariant = RerankVariant::L6;
@@ -581,24 +581,30 @@ mod tests {
     /// -> `qat` is kept.
     #[test]
     fn an_unpublished_qat_gets_l6_in_its_place() {
-        assert!(!QAT.published() && L6.published());
-        let elsewhere = Path::new("/models/elsewhere");
-        for explicit in [true, false] {
-            let plain = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, None);
-            assert_eq!(parts(&plain), (true, L6, None, None, Some(QAT)));
-            assert_eq!(plain.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+        pretend_unpublished(|| {
+            assert!(!QAT.published() && L6.published());
+            let elsewhere = Path::new("/models/elsewhere");
+            for explicit in [true, false] {
+                let plain = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, None);
+                assert_eq!(parts(&plain), (true, L6, None, None, Some(QAT)));
+                assert_eq!(plain.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
 
-            let dir_only = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, Some(elsewhere), None);
-            assert_eq!(parts(&dir_only), (true, L6, None, None, Some(QAT)));
-            assert_eq!(dir_only.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-            assert_ne!(default_dir("ms-marco-MiniLM-L6-v2"), elsewhere);
+                let dir_only = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, Some(elsewhere), None);
+                assert_eq!(parts(&dir_only), (true, L6, None, None, Some(QAT)));
+                assert_eq!(dir_only.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+                assert_ne!(default_dir("ms-marco-MiniLM-L6-v2"), elsewhere);
 
-            let beta_only = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, Some(7.5));
-            assert_eq!(parts(&beta_only), (true, L6, None, None, Some(QAT)), "the beta is qat's, dropped");
-            assert_eq!(beta_only.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-        }
-        let off = settle_rerank(false, QAT, true, EmbedVariant::Cre, None, None);
-        assert_eq!(parts(&off), (false, L6, None, None, Some(QAT)));
+                let beta_only = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, Some(7.5));
+                assert_eq!(
+                    parts(&beta_only),
+                    (true, L6, None, None, Some(QAT)),
+                    "the beta is qat's, dropped"
+                );
+                assert_eq!(beta_only.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+            }
+            let off = settle_rerank(false, QAT, true, EmbedVariant::Cre, None, None);
+            assert_eq!(parts(&off), (false, L6, None, None, Some(QAT)));
+        });
     }
 
     /// The measurement setup: `qat` itself loads only with both a directory
@@ -608,12 +614,14 @@ mod tests {
     /// -> the directory-only row keeps `qat`.
     #[test]
     fn qat_loads_only_with_both_a_directory_and_a_beta() {
-        let dir = Path::new("/models/qat");
-        let measured = settle_rerank(true, QAT, true, EmbedVariant::Cre, Some(dir), Some(7.5));
-        assert_eq!(parts(&measured), (true, QAT, None, Some(7.5), None));
-        assert_eq!(measured.model_dir.unwrap(), dir);
-        assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, Some(dir), None).variant, L6);
-        assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(7.5)).variant, L6);
+        pretend_unpublished(|| {
+            let dir = Path::new("/models/qat");
+            let measured = settle_rerank(true, QAT, true, EmbedVariant::Cre, Some(dir), Some(7.5));
+            assert_eq!(parts(&measured), (true, QAT, None, Some(7.5), None));
+            assert_eq!(measured.model_dir.unwrap(), dir);
+            assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, Some(dir), None).variant, L6);
+            assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(7.5)).variant, L6);
+        });
     }
 
     /// `G_MESH_RERANK_BETA` applies to the variant loaded: kept for `l6`
@@ -623,19 +631,24 @@ mod tests {
     /// `settle_rerank` -> the stand-in carries 7.5.
     #[test]
     fn the_beta_override_applies_only_to_the_variant_selected_and_loaded() {
-        assert_eq!(
-            settle_rerank(true, L6, true, EmbedVariant::Cre, None, Some(7.5)).beta_override,
-            Some(7.5)
-        );
-        assert_eq!(
-            settle_rerank(true, L6, false, EmbedVariant::Cre, None, Some(7.5)).beta_override,
-            Some(7.5)
-        );
-        assert_eq!(settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(7.5)).beta_override, None);
-        assert_eq!(
-            settle_rerank(true, QAT, false, EmbedVariant::Cre, Some(Path::new("/d")), None).beta_override,
-            None
-        );
+        pretend_unpublished(|| {
+            assert_eq!(
+                settle_rerank(true, L6, true, EmbedVariant::Cre, None, Some(7.5)).beta_override,
+                Some(7.5)
+            );
+            assert_eq!(
+                settle_rerank(true, L6, false, EmbedVariant::Cre, None, Some(7.5)).beta_override,
+                Some(7.5)
+            );
+            assert_eq!(
+                settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(7.5)).beta_override,
+                None
+            );
+            assert_eq!(
+                settle_rerank(true, QAT, false, EmbedVariant::Cre, Some(Path::new("/d")), None).beta_override,
+                None
+            );
+        });
     }
 
     /// `G_MESH_RERANK_MODEL_DIR` with no variant set keeps today's setup:
@@ -656,56 +669,30 @@ mod tests {
     /// `published()` (`Some(stand_in) if !measuring`) -> `l6` stands in.
     #[test]
     fn once_qat_is_published_it_loads_itself() {
-        pretend_published(|| {
-            let explicit = settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(3.0));
-            assert_eq!(parts(&explicit), (true, QAT, None, Some(3.0), None));
-            assert_eq!(explicit.model_dir.unwrap(), default_dir("g-mesh-reranker-l6-qat"));
+        let explicit = settle_rerank(true, QAT, true, EmbedVariant::Cre, None, Some(3.0));
+        assert_eq!(parts(&explicit), (true, QAT, None, Some(3.0), None));
+        assert_eq!(explicit.model_dir.unwrap(), default_dir("g-mesh-reranker-l6-qat"));
 
-            let unchosen = settle_rerank(true, QAT, false, EmbedVariant::Cre, None, None);
-            assert_eq!(parts(&unchosen), (true, QAT, Some(default_dir("ms-marco-MiniLM-L6-v2")), None, None));
+        let unchosen = settle_rerank(true, QAT, false, EmbedVariant::Cre, None, None);
+        assert_eq!(parts(&unchosen), (true, QAT, Some(default_dir("ms-marco-MiniLM-L6-v2")), None, None));
 
-            let in_dir =
-                settle_rerank(true, QAT, false, EmbedVariant::Cre, Some(Path::new("/models/q")), None);
-            assert_eq!(parts(&in_dir), (true, QAT, None, None, None));
-        });
-    }
-
-    /// `qat` published but with no beta fitted over jina's cosines, and no
-    /// beta set: `l6` stands in from its own directory, marked unfitted.
-    /// Over CRE's cosines, or with a beta set, `qat` is kept.
-    ///
-    /// *Control:* drop the `Some(stand_in) if unfitted` arm of
-    /// `settle_rerank` -> `qat` is kept over jina's cosines.
-    #[test]
-    fn a_published_qat_unfitted_for_jina_gets_l6_marked_unfitted() {
-        pretend_published(|| {
-            for explicit in [true, false] {
-                let jina = settle_rerank(true, QAT, explicit, EmbedVariant::Jina, None, None);
-                assert_eq!((parts(&jina), jina.unfitted), ((true, L6, None, None, Some(QAT)), true));
-                assert_eq!(jina.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-
-                let set_dir =
-                    settle_rerank(true, QAT, explicit, EmbedVariant::Jina, Some(Path::new("/q")), None);
-                assert_eq!((set_dir.variant, set_dir.unfitted), (L6, true));
-                assert_eq!(set_dir.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-
-                let cre = settle_rerank(true, QAT, explicit, EmbedVariant::Cre, None, None);
-                assert_eq!((cre.variant, cre.unpublished, cre.unfitted), (QAT, None, false));
-
-                let beta = settle_rerank(true, QAT, explicit, EmbedVariant::Jina, None, Some(3.0));
-                assert_eq!((beta.variant, beta.beta_override, beta.unfitted), (QAT, Some(3.0), false));
-            }
-        });
+        let in_dir = settle_rerank(true, QAT, false, EmbedVariant::Cre, Some(Path::new("/models/q")), None);
+        assert_eq!(parts(&in_dir), (true, QAT, None, None, None));
     }
 
     /// An unpublished `qat` is stood in for as unpublished, not unfitted,
     /// over either embedding's cosines.
     #[test]
     fn an_unpublished_qat_is_not_marked_unfitted() {
-        for embed in EmbedVariant::ALL {
-            let settings = settle_rerank(true, QAT, true, embed, None, None);
-            assert_eq!((settings.variant, settings.unpublished, settings.unfitted), (L6, Some(QAT), false));
-        }
+        pretend_unpublished(|| {
+            for embed in EmbedVariant::ALL {
+                let settings = settle_rerank(true, QAT, true, embed, None, None);
+                assert_eq!(
+                    (settings.variant, settings.unpublished, settings.unfitted),
+                    (L6, Some(QAT), false)
+                );
+            }
+        });
     }
 
     // --- the embedding model ----------------------------------------------

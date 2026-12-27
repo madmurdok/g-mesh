@@ -87,24 +87,21 @@ impl Betas {
     }
 }
 
-/// Marks a `qat` pin that does not exist until the model is uploaded:
+/// Marks a pin that does not exist (a withdrawn `qat`):
 /// [`VariantSpec::check_published`] refuses to download from it.
 pub(crate) const UNPUBLISHED: &str = "UNPUBLISHED";
-
-/// Marks a beta not fitted yet: [`RerankVariant::beta`] refuses it.
-pub(crate) const UNFITTED_BETA: f64 = f64::NAN;
 
 pub const QAT: VariantSpec = VariantSpec {
     name: "qat",
     dir_name: "g-mesh-reranker-l6-qat",
-    repo: "UNPUBLISHED-hf-org/g-mesh-reranker-l6-qat",
-    revision: UNPUBLISHED,
+    repo: "madmurdok/g-mesh-reranker-l6-qat",
+    revision: "571bcbacd27c2999bb7b06bb765c6cd8a17bd8bc",
     onnx_remote_path: "onnx/model_quint8.onnx",
     onnx_size: 23_172_943,
     onnx_sha256: "9eb66866978b8b7bf02e7f46cd6f005019151a1ebf03b65e0de4883ab44ea633",
     tokenizer_size: 711_396,
     tokenizer_sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
-    betas: Betas { jina: UNFITTED_BETA, cre: CRE_QAT_BETA },
+    betas: Betas { jina: 5.0, cre: CRE_QAT_BETA },
 };
 
 pub const L6: VariantSpec = VariantSpec {
@@ -158,23 +155,19 @@ impl RerankVariant {
     /// Whether its beta is fitted depends on the embedding variant loaded:
     /// [`Self::fitted_for`].
     pub fn published(self) -> bool {
-        #[cfg(any(test, feature = "testkit"))]
-        if PRETEND_PUBLISHED.with(std::cell::Cell::get) {
-            return true;
-        }
         self.spec().check_published().is_ok()
     }
 
     /// Whether the variant's beta over `embed`'s cosines is fitted (not
-    /// [`UNFITTED_BETA`]). A variant with a fallback and no fitted beta for
+    /// NaN). A variant with a fallback and no fitted beta for
     /// the loaded embedding stands in with the fallback unless
     /// `G_MESH_RERANK_BETA` gives one.
     pub fn fitted_for(self, embed: EmbedVariant) -> bool {
         self.spec().betas.of(embed).is_finite()
     }
 
-    /// The blend weight over `embed`'s cosines, refused while it is
-    /// [`UNFITTED_BETA`].
+    /// The blend weight over `embed`'s cosines, refused while it is NaN (a
+    /// beta not fitted yet).
     pub fn beta(self, embed: EmbedVariant) -> Result<f64> {
         let beta = self.spec().betas.of(embed);
         if !beta.is_finite() {
@@ -192,23 +185,23 @@ impl RerankVariant {
 
 #[cfg(any(test, feature = "testkit"))]
 thread_local! {
-    /// Set by [`pretend_published`]: every variant reads as published on
-    /// this thread.
-    static PRETEND_PUBLISHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`pretend_unpublished`]: `qat` reads as unpublished on this
+    /// thread.
+    static PRETEND_UNPUBLISHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `body` with every variant reading as published on this thread, as
-/// publishing `qat` will leave it, so the published path is tested before
-/// the pins change.
+/// Runs `body` with `qat` reading as unpublished on this thread, as it
+/// reads after its pins are rolled back to placeholders, so the stand-in
+/// path stays tested while the real pins are published.
 #[cfg(any(test, feature = "testkit"))]
-pub fn pretend_published<R>(body: impl FnOnce() -> R) -> R {
+pub fn pretend_unpublished<R>(body: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            PRETEND_PUBLISHED.with(|flag| flag.set(false));
+            PRETEND_UNPUBLISHED.with(|flag| flag.set(false));
         }
     }
-    PRETEND_PUBLISHED.with(|flag| flag.set(true));
+    PRETEND_UNPUBLISHED.with(|flag| flag.set(true));
     let _reset = Reset;
     body()
 }
@@ -222,7 +215,12 @@ impl std::fmt::Display for RerankVariant {
 impl VariantSpec {
     /// Refuses a variant whose repo or commit is still [`UNPUBLISHED`].
     pub fn check_published(&self) -> Result<()> {
-        if self.revision.starts_with(UNPUBLISHED) || self.repo.starts_with(UNPUBLISHED) {
+        #[cfg(any(test, feature = "testkit"))]
+        let pretend_unpublished = self.name == QAT.name && PRETEND_UNPUBLISHED.with(std::cell::Cell::get);
+        #[cfg(not(any(test, feature = "testkit")))]
+        let pretend_unpublished = false;
+        if pretend_unpublished || self.revision.starts_with(UNPUBLISHED) || self.repo.starts_with(UNPUBLISHED)
+        {
             bail!(
                 "the {} rerank model is not published yet, so it cannot be downloaded; put its files \
                  in a directory named by {} or set {}=l6",

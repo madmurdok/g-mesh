@@ -19,11 +19,8 @@ const RERANK_SOURCE: &str = include_str!("../../../core-embed/src/rerank.rs");
 const EMBEDDING_SOURCE: &str = include_str!("../../../core-embed/src/model.rs");
 const MODEL_CLI_SOURCE: &str = include_str!("../../src/cli/model.rs");
 
-const STAND_IN_NOTE: &str = "rerank model qat is not published yet - using l6, at its own beta";
 #[cfg(unix)]
 const L6_DIR_NAME: &str = "ms-marco-MiniLM-L6-v2";
-#[cfg(unix)]
-const QAT_DIR_NAME: &str = "g-mesh-reranker-l6-qat";
 
 fn size(text: &str) -> u64 {
     text.trim()
@@ -157,43 +154,9 @@ fn stdout_of(output: &Output) -> String {
     stdout
 }
 
-/// `model fetch` with `qat` asked for and not published: the note comes
-/// first, `l6` is fetched into its own directory, nothing is downloaded,
-/// no `qat` directory appears, and the command succeeds.
-#[cfg(unix)]
-fn assert_fetch_stands_in_l6(home: &Home, output: &Output) {
-    let stdout = stdout_of(output);
-    assert_eq!(stdout.lines().next(), Some(STAND_IN_NOTE), "{stdout}");
-    let l6_dir = home.rerank_dir(L6_DIR_NAME);
-    assert!(stdout.contains(&format!("rerank model l6 ready in {}", l6_dir.display())), "{stdout}");
-    assert!(!stdout.contains("downloading") && !stdout.contains("UNPUBLISHED"), "{stdout}");
-    assert!(!home.rerank_dir(QAT_DIR_NAME).exists(), "no qat directory");
-}
-
 // `dirs::home_dir` ignores `HOME` on Windows, so the default rerank model
 // directory cannot be redirected there: the tests below that rely on it run
 // on Unix only.
-/// *Control:* drop the `!selected.published()` arm of `settle_rerank` ->
-/// the fetch is refused as unpublished and exits non-zero.
-#[test]
-#[cfg(unix)]
-fn fetch_with_qat_in_the_environment_fetches_l6_and_succeeds() {
-    let home = Home::new();
-    home.place_l6(&home.rerank_dir(L6_DIR_NAME));
-    let output = home.model(&["fetch"], &[(RERANK_MODEL_ENV, Path::new("qat"))]);
-    assert_fetch_stands_in_l6(&home, &output);
-}
-
-#[test]
-#[cfg(unix)]
-fn fetch_with_qat_in_the_global_config_fetches_l6_and_succeeds() {
-    let home = Home::new();
-    home.place_l6(&home.rerank_dir(L6_DIR_NAME));
-    home.write_global_config("[rerank]\nmodel = \"qat\"\n");
-    let output = home.model(&["fetch"], &[]);
-    assert_fetch_stands_in_l6(&home, &output);
-}
-
 /// The environment's `l6` beats the config's `qat`: no note.
 #[test]
 #[cfg(unix)]
@@ -223,74 +186,8 @@ fn a_rerank_directory_with_no_variant_set_keeps_holding_l6() {
     assert!(status.contains("search_code can rerank with this model"), "{status}");
 }
 
-/// `model status` with `qat` asked for: `l6` is reported, the note right
-/// after its line.
-#[test]
-#[cfg(unix)]
-fn status_with_qat_asked_for_reports_l6_with_the_note() {
-    let home = Home::new();
-    let stdout = stdout_of(&home.model(&["status"], &[(RERANK_MODEL_ENV, Path::new("qat"))]));
-    let lines: Vec<&str> = stdout.lines().collect();
-    let at = lines
-        .iter()
-        .position(|line| line.starts_with("rerank model: l6 ("))
-        .unwrap_or_else(|| panic!("no l6 line:\n{stdout}"));
-    assert_eq!(lines.get(at + 1), Some(&STAND_IN_NOTE), "{stdout}");
-}
-
-/// The measurement setup with its files missing: `qat` is reported, and the
-/// reader is told the fetch cannot download it rather than sent to it.
-///
-/// *Control:* make `model status` tell an unpublished variant "run `g-mesh
-/// model fetch` to download it" (drop the `published()` branch) -> it
-/// does.
-#[test]
-fn status_of_the_measurement_setup_does_not_send_the_reader_to_fetch() {
-    let home = Home::new();
-    let qat_dir = home.home.path().join("qat");
-    std::fs::create_dir_all(&qat_dir).unwrap();
-    let stdout = stdout_of(&home.model(
-        &["status"],
-        &[
-            (RERANK_MODEL_ENV, Path::new("qat")),
-            (RERANK_MODEL_DIR_ENV, &qat_dir),
-            ("G_MESH_RERANK_BETA", Path::new("5")),
-        ],
-    ));
-    assert!(stdout.contains("rerank model: qat ("), "{stdout}");
-    assert!(!stdout.contains(STAND_IN_NOTE), "{stdout}");
-    assert!(stdout.contains("not published yet, so `g-mesh model fetch` cannot download it"), "{stdout}");
-    assert!(!stdout.contains("run `g-mesh model fetch`"), "{stdout}");
-}
-
 fn onnx_len(dir: &Path) -> u64 {
     std::fs::metadata(dir.join("model.onnx")).unwrap().len()
-}
-
-/// `qat` asked for with `G_MESH_RERANK_MODEL_DIR` holding its files but no
-/// beta: `l6` stands in from its own directory; that directory is neither
-/// fetched into nor reported, and `qat`'s `model.onnx` stays.
-///
-/// *Control:* pass `dir_override` to the stand-in in `settle_rerank` ->
-/// fetch and status name the `qat` directory.
-#[test]
-#[cfg(unix)]
-fn the_stand_in_never_touches_a_directory_set_for_qat() {
-    let home = Home::new();
-    let l6_dir = home.rerank_dir(L6_DIR_NAME);
-    home.place_l6(&l6_dir);
-    let qat_dir = home.place_qat();
-    let env = [(RERANK_MODEL_ENV, Path::new("qat")), (RERANK_MODEL_DIR_ENV, qat_dir.as_path())];
-
-    let fetch = stdout_of(&home.model(&["fetch"], &env));
-    assert!(fetch.contains(&format!("rerank model l6 ready in {}", l6_dir.display())), "{fetch}");
-    assert!(!fetch.contains(&qat_dir.display().to_string()), "{fetch}");
-    assert_eq!(onnx_len(&qat_dir), spec_size("QAT", "onnx_size"));
-
-    let status = stdout_of(&home.model(&["status"], &env));
-    assert!(status.contains(&format!("directory: {}", l6_dir.display())), "{status}");
-    assert!(!status.contains(&qat_dir.display().to_string()), "{status}");
-    assert!(status.contains("search_code can rerank with this model"), "{status}");
 }
 
 /// `l6` selected with `G_MESH_RERANK_MODEL_DIR` holding `qat`'s files:
