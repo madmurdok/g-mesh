@@ -27,7 +27,8 @@ pub struct NodeFacts {
 /// What one scene tells the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SceneFacts {
-    /// Each node by its scene path (`"."` for the root).
+    /// Each node that attaches a script or instances a scene, by its scene
+    /// path (`"."` for the root).
     pub nodes: BTreeMap<String, NodeFacts>,
     /// The scene its root node instances: an inherited scene's base.
     pub base: Option<String>,
@@ -63,7 +64,11 @@ impl SceneFacts {
             if node.path == "." {
                 facts.base.clone_from(&instance);
             }
-            facts.nodes.entry(node.path.clone()).or_insert(NodeFacts { script, instance });
+            // A node with neither resolves like a missing one, so storing it
+            // would only make a plain node edit look like a facts change.
+            if script.is_some() || instance.is_some() {
+                facts.nodes.entry(node.path.clone()).or_insert(NodeFacts { script, instance });
+            }
         }
         facts
     }
