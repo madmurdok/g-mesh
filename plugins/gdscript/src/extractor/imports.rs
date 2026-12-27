@@ -8,14 +8,15 @@
 //! ```text
 //! extends "res://sim/base.gd"     # IMPORTS + SUPERTYPE_OF, specifier = the path
 //! extends Enemy                   # IMPORTS + SUPERTYPE_OF, specifier = Enemy
-//! preload("res://x.gd"), load(..) # IMPORTS, specifier = the path
+//! preload("res://x.gd"), load(..) # IMPORTS, specifier = the path (a script or
+//!                                 #   a scene)
 //! Grid.cell_at(1), x: Grid, ...   # IMPORTS, specifier = Grid (any mention of a
 //!                                 #   project class_name or autoload)
 //! ```
 //!
 //! A path leaving the index or its Godot project is an `external_module`; a
-//! path to a non-script resource (`.tscn`, `.png`) or an engine class
-//! (`extends Node2D`) draws nothing. `SUPERTYPE_OF` goes from the subclass to
+//! path to another resource (`.png`), an `extends` naming a scene, or an
+//! engine class (`extends Node2D`) draws nothing. `SUPERTYPE_OF` goes from the subclass to
 //! its parent, the script class or an inner class: onto the declaration
 //! itself for a class of this file, onto a `pending_symbol` addressed at the
 //! parent's file and name otherwise. An inner class name shadows a global
@@ -90,7 +91,7 @@ impl Imports<'_, '_, '_, '_, '_> {
                         self.supertype_there(&subtype, &target, &name, range);
                     }
                     ResourcePath::Outside => self.external_import(spec, range),
-                    ResourcePath::NotScript => {}
+                    ResourcePath::Scene(_) | ResourcePath::NotScript => {}
                 }
             }
             Some(Extends::Type(segments, at)) => {
@@ -153,6 +154,7 @@ impl Imports<'_, '_, '_, '_, '_> {
         let range = self.columns.node_range(at);
         match self.project.resolve_resource(spec, self.path) {
             ResourcePath::Script(target) if target != self.path => self.file_import(&target, spec, range),
+            ResourcePath::Scene(target) => self.file_import(&target, spec, range),
             ResourcePath::Outside => self.external_import(spec, range),
             ResourcePath::Script(_) | ResourcePath::NotScript => {}
         }
@@ -175,11 +177,7 @@ impl Imports<'_, '_, '_, '_, '_> {
     }
 
     fn file_import(&mut self, target: &str, specifier: &str, range: Range) {
-        let name = target.rsplit('/').next().unwrap_or(target);
-        let to =
-            self.emitter.placeholder(PlaceholderKind::ResolvedModule, name, file_target(target, "*"), range);
-        let file = self.emitter.file_id().to_string();
-        self.emitter.import_edge(&file, &to, specifier);
+        file_import(self.emitter, target, specifier, range);
     }
 
     fn external_import(&mut self, specifier: &str, range: Range) {
@@ -193,6 +191,15 @@ impl Imports<'_, '_, '_, '_, '_> {
             self.emitter.placeholder(PlaceholderKind::PendingSymbol, name, file_target(target, name), range);
         self.emitter.placeholder_edge(EdgeKind::SupertypeOf, subtype, &to);
     }
+}
+
+/// An `IMPORTS` edge from the file's `File` node onto the file `target`,
+/// written as `specifier` at `range`.
+pub(super) fn file_import(emitter: &mut GraphEmitter, target: &str, specifier: &str, range: Range) {
+    let name = target.rsplit('/').next().unwrap_or(target);
+    let to = emitter.placeholder(PlaceholderKind::ResolvedModule, name, file_target(target, "*"), range);
+    let file = emitter.file_id().to_string();
+    emitter.import_edge(&file, &to, specifier);
 }
 
 /// A placeholder target: `name` in the file `target`.

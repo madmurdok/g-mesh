@@ -2053,37 +2053,41 @@ fn daemon_record(
 /// note.
 #[test]
 fn the_rerank_line_says_when_l6_stands_in_for_an_unpublished_qat() {
-    assert_eq!(
-        rerank_line(daemon_record(
-            RerankOutcome::Loaded,
-            Some("/m"),
-            RerankVariant::L6,
-            Some(RerankVariant::Qat)
-        )),
-        format!("loaded: model l6 {STAND_IN_NOTE}")
-    );
-    let on_disk = rerank_line(RerankStatus::OnDisk {
-        daemon_alive: false,
-        variant: RerankVariant::L6,
-        unpublished: Some(RerankVariant::Qat),
-        state: RerankModelState::Present,
+    crate::embedding::rerank::pretend_unpublished(|| {
+        assert_eq!(
+            rerank_line(daemon_record(
+                RerankOutcome::Loaded,
+                Some("/m"),
+                RerankVariant::L6,
+                Some(RerankVariant::Qat)
+            )),
+            format!("loaded: model l6 {STAND_IN_NOTE}")
+        );
+        let on_disk = rerank_line(RerankStatus::OnDisk {
+            daemon_alive: false,
+            variant: RerankVariant::L6,
+            unpublished: Some(RerankVariant::Qat),
+            state: RerankModelState::Present,
+        });
+        assert!(on_disk.starts_with("no daemon running; on disk: present"), "{on_disk}");
+        assert!(on_disk.ends_with(&format!("model l6 {STAND_IN_NOTE}")), "{on_disk}");
+        assert_eq!(
+            rerank_line(daemon_record(RerankOutcome::Loaded, Some("/m"), RerankVariant::L6, None)),
+            "loaded: model l6"
+        );
     });
-    assert!(on_disk.starts_with("no daemon running; on disk: present"), "{on_disk}");
-    assert!(on_disk.ends_with(&format!("model l6 {STAND_IN_NOTE}")), "{on_disk}");
-    assert_eq!(
-        rerank_line(daemon_record(RerankOutcome::Loaded, Some("/m"), RerankVariant::L6, None)),
-        "loaded: model l6"
-    );
 }
 
 /// `qat` itself loaded (the measurement setup) is named as unpublished,
 /// with the two settings that load it.
 #[test]
 fn a_loaded_qat_is_named_as_the_measurement_setup() {
-    assert_eq!(
-        rerank_line(daemon_record(RerankOutcome::Loaded, Some("/m"), RerankVariant::Qat, None)),
-        format!("loaded: model {QAT_WORDS}")
-    );
+    crate::embedding::rerank::pretend_unpublished(|| {
+        assert_eq!(
+            rerank_line(daemon_record(RerankOutcome::Loaded, Some("/m"), RerankVariant::Qat, None)),
+            format!("loaded: model {QAT_WORDS}")
+        );
+    });
 }
 
 /// For an unpublished variant that is missing or failed, the line never
@@ -2095,35 +2099,39 @@ fn a_loaded_qat_is_named_as_the_measurement_setup() {
 /// `describe_outcome` -> the `qat` line says to delete `/m`.
 #[test]
 fn an_unpublished_variant_is_never_sent_to_model_fetch() {
-    let lines = [
-        rerank_line(daemon_record(RerankOutcome::Absent, Some("/m"), RerankVariant::Qat, None)),
-        rerank_line(daemon_record(RerankOutcome::Failed, Some("/m"), RerankVariant::Qat, None)),
-        rerank_line(RerankStatus::OnDisk {
-            daemon_alive: true,
-            variant: RerankVariant::Qat,
-            unpublished: None,
-            state: RerankModelState::Missing,
-        }),
-    ];
-    for line in &lines {
-        assert!(!line.contains("run `g-mesh model fetch`"), "{line}");
-        assert!(!line.contains("delete"), "{line}");
-        assert!(line.contains(QAT_WORDS), "{line}");
-    }
-    for line in [&lines[0], &lines[2]] {
-        assert!(
-            line.contains(
-                "`g-mesh model fetch` cannot add a model that is not published; put its files in \
-                 G_MESH_RERANK_MODEL_DIR"
-            ),
-            "{line}"
-        );
-    }
+    crate::embedding::rerank::pretend_unpublished(|| {
+        let lines = [
+            rerank_line(daemon_record(RerankOutcome::Absent, Some("/m"), RerankVariant::Qat, None)),
+            rerank_line(daemon_record(RerankOutcome::Failed, Some("/m"), RerankVariant::Qat, None)),
+            rerank_line(RerankStatus::OnDisk {
+                daemon_alive: true,
+                variant: RerankVariant::Qat,
+                unpublished: None,
+                state: RerankModelState::Missing,
+            }),
+        ];
+        for line in &lines {
+            assert!(!line.contains("run `g-mesh model fetch`"), "{line}");
+            assert!(!line.contains("delete"), "{line}");
+            assert!(line.contains(QAT_WORDS), "{line}");
+        }
+        for line in [&lines[0], &lines[2]] {
+            assert!(
+                line.contains(
+                    "`g-mesh model fetch` cannot add a model that is not published; put its files in \
+                     G_MESH_RERANK_MODEL_DIR"
+                ),
+                "{line}"
+            );
+        }
 
-    let l6_failed = rerank_line(daemon_record(RerankOutcome::Failed, Some("/m"), RerankVariant::L6, None));
-    assert!(l6_failed.contains("delete /m, run `g-mesh model fetch`"), "{l6_failed}");
-    let l6_absent = rerank_line(daemon_record(RerankOutcome::Absent, Some("/m"), RerankVariant::L6, None));
-    assert!(l6_absent.contains("run `g-mesh model fetch`"), "{l6_absent}");
+        let l6_failed =
+            rerank_line(daemon_record(RerankOutcome::Failed, Some("/m"), RerankVariant::L6, None));
+        assert!(l6_failed.contains("delete /m, run `g-mesh model fetch`"), "{l6_failed}");
+        let l6_absent =
+            rerank_line(daemon_record(RerankOutcome::Absent, Some("/m"), RerankVariant::L6, None));
+        assert!(l6_absent.contains("run `g-mesh model fetch`"), "{l6_absent}");
+    });
 }
 
 /// `rerankModel.unpublished` names the variant `l6` stands in for, in both
@@ -2310,13 +2318,11 @@ fn the_rerank_line_names_an_unfitted_stand_in() {
     );
     assert!(!daemon.contains("not published"), "{daemon}");
 
-    let on_disk = crate::embedding::rerank::pretend_published(|| {
-        rerank_line(RerankStatus::OnDisk {
-            daemon_alive: false,
-            variant: RerankVariant::L6,
-            unpublished: Some(RerankVariant::Qat),
-            state: RerankModelState::Present,
-        })
+    let on_disk = rerank_line(RerankStatus::OnDisk {
+        daemon_alive: false,
+        variant: RerankVariant::L6,
+        unpublished: Some(RerankVariant::Qat),
+        state: RerankModelState::Present,
     });
     assert!(
         on_disk.contains("qat has no blend weight fitted over the loaded embedding's cosines"),

@@ -1,4 +1,4 @@
-//! The structural extractor: one `.gd` file's bytes to its graph.
+//! The structural extractor: one `.gd` or `.tscn` file's bytes to its graph.
 //!
 //! Each file is its own `File` node, defining the script class and its
 //! members ([`decls`]), with its imports and supertypes ([`imports`]) and
@@ -6,11 +6,13 @@
 //! resolved against the [`ProjectContext`]. A file with a parse error is
 //! marked as having syntax errors and keeps whatever graph was extracted. A
 //! file under a `.gdignore` directory, invisible to Godot, is its bare
-//! `File` node.
+//! `File` node. A scene (`.tscn`) is its `File` node with the edges of its
+//! script attachments, instanced scenes and connections ([`scene`]).
 
 mod bodies;
 mod decls;
 mod imports;
+mod scene;
 mod types;
 
 use g_mesh_plugin_sdk::wire::{NodeKind, ResolutionDelta};
@@ -46,6 +48,10 @@ impl GdExtractor {
         if project.is_ignored(path.as_str()) {
             return (emitter.finish(), census);
         }
+        if path.as_str().ends_with(".tscn") {
+            scene::emit_scene(&mut emitter, &columns, project, path.as_str(), source);
+            return (emitter.finish(), census);
+        }
         if let Some(tree) = parse(source) {
             let root = tree.root_node();
             let res_root = match project.res_root(path.as_str()) {
@@ -74,8 +80,10 @@ impl Extractor for GdExtractor {
     }
 
     /// Re-reads the script's class facts; when they changed, names its
-    /// subclasses (transitively) and the scripts that mention any of their
-    /// class or autoload names or name any of their paths.
+    /// subclasses (transitively), the scripts that mention any of their
+    /// class or autoload names or name any of their paths, and the scenes
+    /// naming any of those. A scene's changed facts name the scenes naming
+    /// it, transitively.
     fn source_changed(
         &self,
         project: &mut ProjectContext,

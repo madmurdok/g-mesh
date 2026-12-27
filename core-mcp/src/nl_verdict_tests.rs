@@ -516,8 +516,8 @@ fn nl_verdict_fitted_stack_reports_the_loaded_rerank() {
 
     assert_eq!(
         reranker_of(RerankVariant::Qat, None, 0.0).fitted_stack(),
-        Some((RerankVariant::L6, 20.0, false)),
-        "qat has no beta over jina, so l6 stands in and is what ranks"
+        Some((RerankVariant::Qat, 5.0, false)),
+        "qat ranks itself at its fitted jina beta"
     );
     assert_eq!(
         reranker_of(RerankVariant::Qat, Some(20.0), 0.0).fitted_stack(),

@@ -12,7 +12,16 @@
 #     files; a signal connection is a reference to the handler, never a call;
 #   - imports and importers: `extends` by name and by path, `preload`, `load`
 #     with a relative path, a mentioned `class_name`, an autoload;
-#   - implementations: `extends` in both forms and an inner class.
+#   - implementations: `extends` in both forms and an inner class;
+#   - scenes (`game/ui/*.tscn`): a connection references its handler (on the
+#     root, a child with its own script, an instanced sub-scene, an inherited
+#     handler) and a project signal, an attachment references the script
+#     class and imports its file, an instance imports the sub-scene, and a
+#     script's `preload` of a scene imports it. A dependency walk must not be
+#     truncated, so `hud.tscn` has no importer and its imports are checked
+#     from their side. A connection to an engine
+#     method (`hide`) or a stale one (`_on_missing`) has no row, and a
+#     header written inside a multi-line string is not read.
 #
 # The outline criterion has no expectation category; it is pinned by the
 # declaration tests in `src/extractor/tests/decls.rs`.
@@ -174,3 +183,65 @@ expect = ["game/sim/enemy.gd", "game/sim/loot_table.gd"]
 [[importers]]
 file = "game/world/grid.gd"
 expect = ["game/sim/boss.gd", "game/sim/elite_boss.gd", "game/sim/tower.gd"]
+
+# --- scenes -------------------------------------------------------------------
+
+[[references]]
+symbol = "res://ui/hud.gd._on_row_chosen"
+# A connection to the root node's own script.
+expect = ["game/ui/hud.tscn:"]
+
+[[references]]
+symbol = "ButtonRow._on_button_pressed"
+# A connection to an instanced sub-scene's node, and the sub-scene's own one.
+expect = ["game/ui/hud.tscn:", "game/ui/button_row.tscn:"]
+
+[[references]]
+symbol = "res://ui/status_label.gd._on_gui_input"
+# A connection to a child node with its own script.
+expect = ["game/ui/hud.tscn:"]
+
+[[references]]
+symbol = "BasePanel._on_closed"
+# An inherited handler: declared by the base class of the root's script.
+expect = ["game/ui/hud.tscn:"]
+
+[[references]]
+symbol = "res://ui/hud.gd._on_forged"
+# Named only by a `[connection]` line inside a multi-line string.
+expect = []
+
+[[references]]
+symbol = "ButtonRow.chosen"
+# The signal a connection wires, declared by the emitting node's script.
+expect = ["game/ui/hud.tscn:", "game/ui/button_row.gd:ButtonRow._on_button_pressed"]
+
+[[references]]
+symbol = "ButtonRow"
+# A script with class_name, attached to the root of its own scene.
+expect = ["game/ui/button_row.tscn:"]
+
+[[references]]
+symbol = "res://ui/hud.gd"
+# A script without class_name, attached only in a scene.
+expect = ["game/ui/hud.tscn:"]
+
+[[imports]]
+file = "game/ui/button_row.tscn"
+# The root node's attached script.
+expect = ["game/ui/button_row.gd"]
+
+[[importers]]
+file = "game/ui/hud.gd"
+# Attached by a `res://` path.
+expect = ["game/ui/hud.tscn"]
+
+[[importers]]
+file = "game/ui/status_label.gd"
+# Attached by a path relative to the scene.
+expect = ["game/ui/hud.tscn"]
+
+[[importers]]
+file = "game/ui/button_row.tscn"
+# Instanced by a scene, and `preload`ed by a script.
+expect = ["game/ui/hud.tscn", "game/sim/tower.gd"]

@@ -257,8 +257,8 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
                         self.written(ty)
                     }
                     None => match iterated.map(|right| self.type_of(right)) {
-                        Some(Typed::Project(Ty::Array(element))) => Typed::Project(Ty::Class(element)),
-                        _ => Typed::Unknown,
+                        Some(iterated) => iterated.element(),
+                        None => Typed::Unknown,
                     },
                 };
                 if let Some(left) = node.child_by_field_name("left") {
@@ -396,13 +396,17 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
         let mut cursor = node.walk();
         let parts: Vec<Node> = node.named_children(&mut cursor).collect();
         let Some((head, segments)) = parts.split_first() else { return Typed::Unknown };
+        let lifted = crate::syntax::lifted_operand(*head);
         let mut typed = match head.kind() {
             "identifier" => self.identifier(*head, from),
             _ => {
                 if let Some(from) = from {
                     self.visit(*head, Some(node), from);
                 }
-                self.type_of(*head)
+                match lifted {
+                    Some(operand) => self.type_of(operand),
+                    None => self.type_of(*head),
+                }
             }
         };
         let is_super = head.kind() == "identifier" && text(*head, self.source) == "super";
@@ -427,6 +431,25 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
                     }
                     next
                 }
+                "attribute_subscript" => {
+                    let member = segment.named_child(0).filter(|name| name.kind() == "identifier");
+                    let value = match member {
+                        Some(name) => match self.resolver.member_of(&typed, text(name, self.source)) {
+                            Some(found) => {
+                                if let Some(from) = from {
+                                    self.member_edge(EdgeKind::References, from, &found, name);
+                                }
+                                self.resolver.member_type(&found, 0)
+                            }
+                            None => unknown_or_other(&typed),
+                        },
+                        None => Typed::Unknown,
+                    };
+                    if let Some(from) = from {
+                        self.children(*segment, from);
+                    }
+                    value.element()
+                }
                 _ => {
                     if let Some(from) = from {
                         self.children(*segment, from);
@@ -434,6 +457,9 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
                     Typed::Unknown
                 }
             };
+        }
+        if lifted.is_some() {
+            return Typed::Other;
         }
         typed
     }
@@ -519,6 +545,10 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
                     None => Typed::Unknown,
                 }
             }
+            "subscript" => match node.named_child(0) {
+                Some(value) => self.type_of(value).element(),
+                None => Typed::Unknown,
+            },
             "call" => {
                 let Some(callee) = node.named_child(0).filter(|callee| callee.kind() == "identifier") else {
                     return Typed::Unknown;
@@ -564,14 +594,9 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
             }
             return;
         }
-        let mut path = self.resolver.class_path(&found.owner);
-        for segment in found.name.split('.') {
-            path = path.child(".", segment);
-        }
-        let last = found.name.rsplit('.').next().unwrap_or(&found.name);
+        let (last, target) = remote_member(self.resolver, found);
         let range = self.columns.node_range(at);
-        let target = member_target(&found.owner.script, path);
-        let to = self.emitter.placeholder(PlaceholderKind::PendingSymbol, last, target, range);
+        let to = self.emitter.placeholder(PlaceholderKind::PendingSymbol, &last, target, range);
         self.emitter.placeholder_edge(kind, from, &to);
     }
 
@@ -584,15 +609,7 @@ impl<'r> Bodies<'_, '_, 'r, '_> {
             }
             return;
         }
-        let path = self.resolver.class_path(class);
-        let mut target = member_target(&class.script, path.clone());
-        // A script class without `class_name` is qualified by its `res://`
-        // path, and its node carries no path to match segments against.
-        if class.local.is_empty() && !self.resolver.has_class_name(&class.script) {
-            target.key_path = None;
-        }
-        let name = class.local.rsplit('.').next().filter(|name| !name.is_empty());
-        let name = name.map_or_else(|| path.display(), str::to_string);
+        let (name, target) = remote_class(self.resolver, class);
         let range = self.columns.node_range(at);
         let to = self.emitter.placeholder(PlaceholderKind::PendingSymbol, &name, target, range);
         self.emitter.placeholder_edge(EdgeKind::References, from, &to);
@@ -606,6 +623,31 @@ fn unknown_or_other(receiver: &Typed) -> Typed {
         Typed::Unknown => Typed::Unknown,
         _ => Typed::Other,
     }
+}
+
+/// The name and target of a placeholder for the member `found`, declared in
+/// another file than the one extracted.
+pub(super) fn remote_member(resolver: &Resolver, found: &Found) -> (String, PlaceholderTarget) {
+    let mut path = resolver.class_path(&found.owner);
+    for segment in found.name.split('.') {
+        path = path.child(".", segment);
+    }
+    let last = found.name.rsplit('.').next().unwrap_or(&found.name);
+    (last.to_string(), member_target(&found.owner.script, path))
+}
+
+/// The name and target of a placeholder for the class `class`, declared in
+/// another file than the one extracted.
+pub(super) fn remote_class(resolver: &Resolver, class: &ClassRef) -> (String, PlaceholderTarget) {
+    let path = resolver.class_path(class);
+    let mut target = member_target(&class.script, path.clone());
+    // A script class without `class_name` is qualified by its `res://`
+    // path, and its node carries no path to match segments against.
+    if class.local.is_empty() && !resolver.has_class_name(&class.script) {
+        target.key_path = None;
+    }
+    let name = class.local.rsplit('.').next().filter(|name| !name.is_empty());
+    (name.map_or_else(|| path.display(), str::to_string), target)
 }
 
 /// A placeholder target: the declaration qualified `path` in the file

@@ -6,6 +6,7 @@ signal fired(target: Enemy)
 
 var last: Enemy
 var loot := Enemy.Loot.new()
+var row_scene := preload("res://ui/button_row.tscn")
 
 
 func shoot(target: Enemy) -> void:

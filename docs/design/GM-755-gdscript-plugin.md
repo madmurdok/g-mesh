@@ -292,8 +292,9 @@ a supertype, which core derives from those edges.
 
 ### 3.6 Scenes (`.tscn`)
 
-Out of scope for this release (Q4: next release). Consequence: a method called only
+Out of scope for GM-755 (Q4: next release). Consequence: a method called only
 through a scene's `[connection ... method="_on_pressed"]` shows no caller.
+Designed by GM-794 in [section 9](#9-scenes-tscn-gm-794).
 
 ## 4. `res://` resolution
 
@@ -690,3 +691,389 @@ message of section 5.1), but nothing reinstalls it.
   changes both installers (shell and PowerShell) and their tests, about one
   more slice, and an upgrade then also needs network access for each such
   plugin.
+
+## 9. Scenes (`.tscn`), GM-794
+
+Status: design (GM-794/S1), approved. Owner decisions 2026-12-27 (9.9):
+Q7 "Сцена как один файл (Recommended)" (option a), Q8 "Да, и ссылка на
+сигнал (Recommended)" (option a).
+Line numbers are 1-based at `4eb2cf48` (release-4.44.0, version bump on
+main `91be8368`; the plugin's code equals main's, so the main checkout's
+g-mesh index answered the cross-file questions). No production or test
+change in this slice.
+
+Goal: a scene that attaches a script or wires a signal to a method is
+visible to the structural tools. Today a handler connected only in a scene
+has no reference at all, and a script used only by a scene has no
+reference or importer.
+
+Acceptance (from the task): on `lovecraft-td` every `[connection]` handler
+that exists in its target script gets a reference edge from its scene
+(hand-checked, precision 100%, misses classed); an attachment gives a
+scene -> script reference, and `find_references` on a scene-only script's
+class lists its scene; a malformed or truncated `.tscn` does not fail
+indexing (bounded, logged); saving a `.tscn` re-resolves its edges.
+
+### 9.1 Survey of the 19 scenes
+
+Line probe over `lovecraft-td` (scratch script, not committed). 16 scenes
+are under `addons/gdUnit4`, 3 are the game's own (`scenes/main.tscn`,
+`tools/editor/map_editor.tscn`, `tools/proto/map_viewer.tscn`: 6 lines
+each, one script on the root node, no connections). No `.tres`, `.scn` or
+`.escn` file exists. `project.godot` names `run/main_scene=
+"res://scenes/main.tscn"` and has no `[autoload]`.
+
+| Form | Count | Notes |
+|---|---|---|
+| `[gd_scene format=3]` / `format=4` | 18 / 1 | `uid="uid://..."` in 15 headers, `load_steps=` in 8; neither is needed |
+| `[ext_resource type=.. path=.. id=..]` | 36 | every one has `path="res://..."`; **none has a `uid=` attribute** |
+| ext_resource `type` | Script 23, PackedScene 12, Texture2D 1 | 22 distinct scripts (`GdUnitUpdateClient.gd` attached in 2 scenes) |
+| ext_resource `id` styles | 17 plain (`"1"`, `"7"`), 19 Godot 4 (`"1_j37cs"`, `"1_main"`) | an opaque string; `ExtResource("..")` names it |
+| `[node ...]` | 205 | 186 with `parent=`, 110 with `unique_id=` (format 4) |
+| `script = ExtResource("..")` under a node | 23 | 18 on the root node, 5 on a child (`TcpServer`, `GdUnitTcpClient`, `ProgressBar`, `GdUnitUpdateClient` x2) |
+| `[node ... instance=ExtResource("..")]` (instanced sub-scene) | 12 | all on child nodes: **no inherited scene** (a root node with `instance=`) |
+| `[sub_resource type="GDScript"]` (built-in script) | 0 | 40 other sub_resources (styles, shortcuts) |
+| `[editable path=..]` | 0 | |
+| `[connection signal from to method]` | 45, in 11 scenes (all `addons/`) | `binds=` 10, `flags=18` 4; neither changes the target |
+| connection `to="."` | 34 | the root node's own script |
+| connection `to=` a child | 11 | all `to="VBoxContainer/MainPanel"` in `GdUnitInspector.tscn`, an instanced sub-scene: the script is the sub-scene's root script (`GdUnitInspectorTreeMainPanel.gd`) |
+| connection `from=` a child | 39 | 11 of them from an instanced sub-scene whose script declares the signal (`GdUnitInspectorStatusBar.gd`, `select_error_next` ...); the other 34 signals are engine signals (`pressed`, `item_selected`) |
+| a line starting with `[` inside a multi-line string | 0 | the parser must still not take one for a section header |
+
+Handlers: 44 of 45 are declared in their target script, all as its own
+member (none inherited). The one miss is
+`GdUnitInspector.tscn:68`, `method="_on_status_bar_tree_view_mode_changed"`
+on `VBoxContainer/MainPanel`: no script declares it (a stale connection,
+which Godot reports when the scene loads). Its class: *handler absent from
+the target script*.
+
+Scripts naming scenes: 25 `"res://....tscn"` string literals in `.gd`
+files (preload/load and test fixtures, some of paths that do not exist,
+`res://foo/my_scne.tscn`).
+
+### 9.2 What a scene becomes in g-mesh's model
+
+Checked against the plugin interface (section 5) and core:
+
+- **Claim.** The SDK routes a file to the plugin by the manifest's
+  `[plugin.languages] extensions` (`run.rs` `claims`, 804-806, used by
+  `file_changed` 653-660), and the bulk walk iterates the same list
+  (`bulk_index`, 171-195, `walk_project(root, &spec.extensions, ..)`).
+  The plugin's own model walk has its own list
+  (`ProjectContext::load`, `project/mod.rs` 142-188, line 146
+  `[".gd", ".godot", ".gdignore"]`). Core's one per-language table must
+  match the manifest: `core-index/src/languages.rs` `CATALOGUE` (106) is
+  checked against every `plugin.toml` by
+  `languages/tests.rs` `every_catalogue_entry_matches_its_real_plugin_manifest_extensions`
+  (66-80). So `.tscn` is added in three places: `plugin.toml`
+  extensions, `CATALOGUE`, and the model walk.
+- **Without the plugin** (opt-in, Q5) a `.tscn` then counts toward the
+  "gdscript has no plugin installed" file count and its path gets the
+  install hint, like a `.gd` (section 5.1). Intended.
+- **Non-code file in core.** Core has nothing language-specific per file:
+  a `.tscn` is a `File` node with the graph the plugin returns. A file with
+  no declarations is already a shape core stores (a `.gdignore`d script is
+  a bare `File` node, `extractor/mod.rs` 46-48). Core has no file-size
+  limit (grep: none in `core`, `core-index`, `plugins/sdk`), so the parser
+  bounds itself (9.3).
+- **The scene node** is the file's own `File` node, the source of every
+  edge below. Edges from a `File` node are an established shape: GDScript
+  class-level references (`bodies.rs` 136-137) and Python module-level
+  code (`plugins/python/src/extractor/mod.rs` 263-265) use it.
+- **What a result row shows.** `find_references` renders one row per
+  referencing symbol (`core-mcp/src/find_references.rs` 212: a `File`-kind
+  row has no `startLine`/`qualifiedName`), and `plugins check` writes it as
+  `"path:"` (`core/src/cli/plugin_check/expectations.rs` 71-80). So with
+  the `File` node as source, `find_references(_on_pressed)` lists
+  `addons/.../GdUnitInspectorToolBar.tscn` without a line, once per scene
+  however many connections it has. Whether scene nodes should become
+  symbols instead is Q7.
+- Each edge's own location (the placeholder's range) is the attribute
+  value it was read from: `method="..."` for a handler, `script =
+  ExtResource(..)` for an attachment, `path="..."` for an import.
+
+### 9.3 Parsing
+
+**Hand parser, no crate.** The format needed is small: one-line section
+headers `[tag key=value ...]` and, under a `[node]`, the property line
+`script = ExtResource("id")`. A crate would bring a parser for every
+variant type for a subset this small, and no grammar for the format is in
+the workspace. A new module `src/tscn.rs`, pure (text in,
+`Scene` out, no project), unit-tested on its own.
+
+The scanner, one pass over lines:
+
+- Tracks whether it is inside a property value: an open string (unescaped
+  `"` count odd, `\"` and `\\` escapes honoured) or an open `[`/`{`/`(`
+  outside strings. A line starting with `[` is a header only outside a
+  value. Godot writes multi-line strings (`text = "a\n[b]"`) and
+  dictionaries across lines, so without this a label's text could forge a
+  `[connection]`.
+- A header: tag, then `key=value` pairs, value a quoted string,
+  `ExtResource("..")`/`SubResource("..")`, a bare token, or a bracketed
+  list (`binds= [7]`). Unknown tags and keys are skipped.
+- Records: `[ext_resource]` -> `id -> (type, path, range of the path
+  value)`; `[node]` -> its scene path (`"."` for the root, `name` under
+  `parent="."`, else `parent/name`), `instance=` id, and its `script =`
+  line if one follows before the next header; `[connection]` -> `signal`,
+  `from`, `to`, `method` with the `method` value's range.
+- Property values other than `script` are skipped without being stored:
+  a scene with a megabyte `PackedByteArray` costs one linear scan.
+
+**Bounded on malformed input**: no recursion in the scanner; a value left
+open at end of file (truncated scene, unterminated string) stops the scan
+there and keeps what was read before it. Any malformed header (no closing
+`]`, a missing `id`/`path`/`method`) drops only that record. The extractor
+then marks the file as having syntax errors (`mark_syntax_errors`, as a
+`.gd` parse error does) and logs one line per extraction of that file
+through the SDK's `log_line!` naming the file and line. The SDK's
+`extract_caught` (`run.rs` 1015-1040) already turns a panic into a skipped
+file; the parser must not rely on it.
+
+### 9.4 Edges
+
+Every path is resolved like a script's `res://` path (section 4) against
+the scene's Godot root. A node's script is found by `node_script(scene,
+node_path)`:
+
+1. The node is in the scene's own table: its `script =` attachment; else,
+   if it is an instance, the root script of the instanced scene.
+2. Otherwise the longest prefix of the path that is an instance node, and
+   the rest of the path looked up in that sub-scene (a connection to a
+   child of an instanced scene, or a node overridden through it).
+3. An inherited scene (root node with `instance=`): a path not in the own
+   table is looked up in the base scene.
+
+The lookup reads other scenes from the project model (9.5), never the
+disk, follows at most 24 scene hops (`types.rs` `MAX_DEPTH`) and keeps a
+visited set, so an instance cycle (A instances B instances A) ends.
+
+| Scene form | Edges, from the scene's `File` node |
+|---|---|
+| `[ext_resource type="Script" path=P]` used by a `script =` | IMPORTS to P's file (`specifier` = P) and REFERENCES to P's script class |
+| `[ext_resource type="PackedScene" path=P]` used by an `instance=` | IMPORTS to P's file |
+| `[connection ... to=T method=M]` | REFERENCES to member M of `node_script(T)`'s class, looked up through its `extends` chain; no edge when none is found |
+| `[connection signal=S from=F ...]` | (Q8) REFERENCES to signal S of `node_script(F)`'s class, when a project script declares it |
+| `[gd_scene]`, `[sub_resource]`, Texture/other ext_resources, `binds`, `flags` | none |
+
+- The IMPORTS rows reuse `Imports::file_import`'s shape (a
+  `ResolvedModule` placeholder with a `File` scope, `imports.rs`
+  177-183), so core links them when the target file exists and re-links
+  when it appears. That makes `get_dependencies(Incoming)` on a scene-only
+  script list its scene, consistent with Q2 (a used class is a
+  dependency).
+- The REFERENCES onto a member reuse the cross-file branch of
+  `Bodies::member_edge` (`bodies.rs` 552-575): a `PendingSymbol`
+  placeholder scoped to the declaring file, keyed by its qualified name
+  (`member_target`, 613-622). The REFERENCES onto a script class reuse
+  `Bodies::class_reference` (579-599), including its rule that a script
+  without `class_name` is keyed by its `res://` path with no `key_path`.
+  A scene is never the declaring file, so every such edge is a
+  placeholder that `graph::symbol_links` repoints; a renamed handler
+  leaves it unlinked, not wrong.
+- Handler lookup is `Resolver::find_member` (`types.rs` 166-182) on the
+  script class, so an inherited handler (`Base._on_pressed` connected on a
+  `Derived` node) resolves. A miss is either an engine method
+  (`to="." method="hide"`) or a stale connection; neither gets an edge,
+  and neither is guessed.
+- Connections stay references only (Q1, "Только как ссылку
+  (Recommended)"): `find_callers(_on_pressed)` stays empty,
+  `find_references(_on_pressed)` lists the scene.
+- **Scripts naming scenes.** `preload("res://ui/hud.tscn")` /
+  `load(..)` in a `.gd` today makes no edge (3.2: "those files are not
+  indexed"). With scenes indexed that reason is gone: such a literal
+  becomes an IMPORTS edge to the scene file, a missing scene path an
+  unlinked one (the existing shape for a missing script). Decided here,
+  not asked: it is the same rule 3.2 applies to scripts.
+
+Expected on `lovecraft-td`: 23 attachment REFERENCES + 23 IMPORTS, 12
+sub-scene IMPORTS, 44 handler REFERENCES (the 45th is the stale one), and
+with Q8 (a) 11 signal REFERENCES.
+
+### 9.5 Project model and incremental re-selection
+
+How re-selection works today (by `find_callers`/`find_references` and
+reading): core calls `source_changed` through the SDK's `file_changed`
+(`run.rs` 653-700: presence, then `source_changed`, then `extract` of the
+same file); the plugin answers `ResolutionDelta::Affected { files }`
+(`project/mod.rs` `source_changed` 294-319, `dependents` 329-362); core
+re-extracts each named file (`core/src/ingest/apply.rs`
+`reextract_affected` 410-, a share above `FALLBACK_SHARE_PERCENT` becomes
+a whole-language reindex). `Extractor::load_project` and `source_changed`
+have no resolved caller by `find_callers` (the SDK calls them through the
+generic `E: Extractor` in `plugins/sdk/src/run.rs`: `bulk_index` 177,
+`Session::load_project` 400-401, `resolution_changed` 611,
+`Session::source_changed` 785-790).
+
+Model change: `ProjectContext` gains `scenes: BTreeMap<String,
+SceneFacts>`, filled by `load` (the walk adds `.tscn`) and kept by
+`source_changed`. `SceneFacts` is what *other* files' extraction reads of a
+scene: its node table (path -> attached script, path -> instanced scene,
+its base scene) with paths resolved, and `paths`, every script and scene
+path it names (resolved, including ones that do not exist). Connections
+are not facts: no other file reads them.
+
+`source_changed`, dispatched on the extension:
+
+| Saved | Model update | `Affected` |
+|---|---|---|
+| a `.tscn`, facts unchanged (a connection, a property, a node without script) | replace its `SceneFacts` | none: only the scene's own edges change, and this round trip re-extracts it |
+| a `.tscn`, facts changed (an attachment, an instance, a node renamed) | replace | every scene whose `paths` reach it, transitively (a scene connecting to a node inside it) |
+| a `.tscn` created or deleted | insert / remove | the same closure, so a scene that instanced a not-yet-existing path re-resolves (`files_created = false` stays: the created file's own `source_changed` selects them, as for scripts) |
+| a `.gd` whose class facts changed (today's rule) | today's | today's closure, which now also walks `scenes`: a scene is selected when its `paths` name a selected script or a selected scene, and a selected scene selects the scenes instancing it. Scenes never select scripts: no script reads a scene's facts |
+
+So renaming `_on_pressed` in `hud.gd` (a member-name change, so class
+facts changed) re-extracts `hud.tscn`, whose edge then stops linking. A
+body-only edit of `hud.gd` selects nothing, as today. Editing the scene
+alone re-resolves its own edges in the same round trip.
+
+`script_path`'s case folding (`project/mod.rs` 214-224) looks the target
+up among scripts and scenes, so a scene path differing only in case
+resolves on a case-insensitive volume as a script path does.
+`resolution_facts` is unchanged: no new watch file.
+
+### 9.6 Decided out (no owner question)
+
+- **`.tres` resources**: none in `lovecraft-td`; a `.tres` attaches a
+  script through a `[resource] script = ExtResource(..)` section, the same
+  parser would read it. Own task when a project has them.
+- **`uid://` references**: no `ext_resource` in `lovecraft-td` has a
+  `uid=` attribute, and Godot 4 writes `path=` next to every `uid=` and
+  falls back to it. The parser reads `path`; a `path="uid://..."` (no file
+  path at all) resolves to nothing and is counted in the plugin's log line,
+  not guessed. Resolving uids needs every scene header and `.uid` sidecar.
+- **Autoloads pointing at a `.tscn`**: `lovecraft-td` has no autoload.
+  It stays as section 3.1 records it (unresolved). With scenes in the
+  model it could later resolve to the scene's root script.
+- **`$Path` / `get_node("Path")` typing** from the scene tree: needs the
+  reverse map (which scene a script runs in), ambiguous when one script is
+  attached in several scenes (`GdUnitUpdateClient.gd`: 2). Out; it would
+  feed receiver typing, GM-793's area.
+- **`run/main_scene`** in `project.godot`: no edge (an entry point, not a
+  dependency).
+- **Built-in scripts** (`[sub_resource type="GDScript"]` with
+  `script/source`): none here; no edge.
+
+### 9.7 Edit map
+
+Functions to change (1-based lines at `4eb2cf48`):
+
+| File | Lines | Change |
+|---|---|---|
+| `plugins/gdscript/plugin.toml` | 17 | `extensions = [".gd", ".tscn"]` |
+| `core-index/src/languages.rs` | 106 | gdscript entry `extensions: &[".gd", ".tscn"]` |
+| `plugins/gdscript/src/lib.rs` | 5-7 | `pub mod tscn;`; crate doc names scenes |
+| `plugins/gdscript/src/tscn.rs` | new | 9.3 scanner: `Scene`, `ExtResource`, `SceneNode`, `Connection`, `parse(source) -> (Scene, Option<Malformed>)`; a `tests` module |
+| `plugins/gdscript/src/syntax.rs` | 123-134, 136-166 | `ResourcePath::Scene(String)` for a `.tscn` path inside the Godot root; `resolve_resource` splits path normalisation from the `.gd` check |
+| `plugins/gdscript/src/extractor/imports.rs` | 79-94 (`extends` match), 152-160 (`path_import`) | sites by role: `extends "x.tscn"` is not a script, no edge (new arm beside `NotScript`); `preload`/`load` of a scene -> `file_import` (9.4) |
+| `plugins/gdscript/src/project/mod.rs` | 1-26 (module doc), 121-137 (`ProjectContext`: `scenes`), 142-188 (`load`: walk `.tscn`, parse into `SceneFacts`), 214-224 (`script_path` over scenes too), 294-319 (`source_changed`: dispatch on extension), 329-362 (`dependents`: scenes in the closure) | 9.5 |
+| `plugins/gdscript/src/project/scenes.rs` | new | `SceneFacts::of(scene, path, res_root, project)`, `ProjectContext::node_script` (9.4 rules 1-3, depth cap, visited set), `scene_dependents` |
+| `plugins/gdscript/src/extractor/mod.rs` | 1-9 (doc), 31-65 (`extract_with_census`) | a `.tscn` path goes to `scene::emit_scene` after the `is_ignored` check; returns an empty `CallCensus` |
+| `plugins/gdscript/src/extractor/scene.rs` | new | 9.4 table; uses `Resolver::new(project, path, &ScriptFacts::default())`, `find_member`, `class_path`, `has_class_name` |
+| `plugins/gdscript/src/extractor/bodies.rs` | 579-599, 613-622 | factor the cross-file target of `class_reference` and `member_target` into `pub(super)` free functions the scene emitter shares |
+| `plugins/gdscript/src/extractor/types.rs` | 41-43 | `ClassRef::script_class` becomes `pub(crate)` (only change in GM-793's file) |
+| `plugins/gdscript/README.md` | | scenes: what is read, what is not (9.6) |
+| `plugins/gdscript/conformance/project/game/` | new files | `ui/hud.tscn` (root script, a child with its own script, an instanced `ui/button_row.tscn`, connections to `.`, to the instanced node, to an inherited handler, to an engine method, one stale), `ui/hud.gd`, `ui/button_row.{tscn,gd}`, `ui/base_panel.gd`; a `preload` of the scene from an existing script |
+| `plugins/gdscript/conformance/expect.toml` | append | `[[references]]` handler -> `"game/ui/hud.tscn:"`, scene-only script class -> its scene, inherited handler; `[[importers]]` of `ui/hud.gd` and `ui/button_row.tscn`; the stale and engine-method handlers have no row |
+
+Functions to read: `plugins/sdk/src/run.rs` `file_changed` (653-730),
+`claims` (804-806), `extract_caught` (1015-1040); `plugins/sdk/src/emit.rs`
+`GraphEmitter::placeholder`/`placeholder_edge`/`mark_syntax_errors`;
+`plugins/gdscript/src/extractor/types.rs` `Resolver` (104-368);
+`core/src/ingest/apply.rs` `reextract_affected` (388-470);
+`core/src/cli/plugin_check/expectations.rs` 66-90 (row format).
+
+**GM-793 interaction.** GM-793 (member-chain and override receiver
+typing) edits `extractor/types.rs` and `project/classes.rs`. This work
+calls `Resolver::new`, `find_member`, `class_path`, `has_class_name` and
+changes one visibility in `types.rs`; it does not touch `classes.rs`. The
+code slice branches after GM-793 lands and adapts to any signature it
+changed; if GM-793 changes how `find_member` walks overrides, the
+inherited-handler expectation is the test that notices.
+
+### 9.8 Slicing
+
+| Slice | Kind | Exit criterion |
+|---|---|---|
+| S2 code | implement | 9.7 edit map; `g-mesh plugins check plugins/gdscript` passes with the new fixture files; catalogue test green |
+| S3 review | review | fresh read of the diff against this section |
+| S4 tests | tests | behaviours below pinned; 7 controls (8 with Q8 (a)) |
+| S5 verify | verify | `scripts/test-local.sh --base release-4.44.0`; controls in a throwaway worktree |
+| S6 measure | measure | on `lovecraft-td`: all 45 connections checked by hand against `find_references` of each handler (44 rows, 1 classed stale), the 23 attachments by `find_references` on each script class and `get_dependencies(Incoming)` on 3 scene-only scripts, the 12 instances by `get_dependencies(Outgoing)`; a live edit through the daemon: rename a handler in a `.tscn` and in its script, each re-resolves; a truncated copy of a scene indexes with a log line; index time before/after |
+
+Behaviours to pin (unit tests in `tscn.rs`, `project/tests.rs`,
+`extractor/tests/scenes.rs`; conformance in `expect.toml`):
+
+1. Header recognition, ids of both styles, node paths for root/child/
+   grandchild, `script =` bound to the node above it.
+2. A `[`-line inside a multi-line string or dictionary is not a header.
+3. Truncated / unterminated scene: records before the break kept, file
+   marked with syntax errors, no panic.
+4. Handler on `.`, on a child with its own script, on an instanced
+   sub-scene node, on an inherited method; no edge for an engine method or
+   a stale handler.
+5. Attachment: REFERENCES to the script class (with and without
+   `class_name`) and IMPORTS to its file; instance IMPORTS.
+6. Re-selection: a script's member rename selects the scene attaching it
+   and the scenes instancing that scene; a scene's attachment change
+   selects scenes instancing it; a connection-only edit selects nothing.
+7. Instance cycle ends.
+
+Controls (revert the code, the named test must fail):
+
+1. `node_script` stops at the own table (no instance following): the
+   instanced-node handler expectation fails.
+2. String/bracket tracking off in the scanner: the forged-header unit test
+   fails.
+3. Handler lookup on the own class only (no `extends` chain): the
+   inherited-handler expectation fails.
+4. Attachment REFERENCES not emitted: the scene-only script's
+   `[[references]]` expectation fails.
+5. `dependents` ignores `scenes`: the "member rename selects its scene"
+   delta test fails.
+6. A `.tscn`'s `source_changed` answers `None`: the "attachment change
+   selects the instancing scene" delta test fails.
+7. Truncation handling drops `mark_syntax_errors`: the truncated-scene test
+   fails.
+8. (Q8 (a) only) signal references not emitted: the signal
+   `[[references]]` expectation fails.
+
+The catalogue/manifest agreement is already pinned by
+`every_catalogue_entry_matches_its_real_plugin_manifest_extensions`.
+
+### 9.9 Owner questions
+
+**Q7. What should a scene look like in g-mesh's answers: one file, or a
+list of its nodes?** A scene file (`hud.tscn`) holds a tree of nodes
+(`Root`, `Root/Buttons/Start` ...). When a button's `pressed` signal is
+wired to `_on_start_pressed`, g-mesh must say *something* referenced that
+method.
+- (a) **The scene as one file (recommended).** `find_references
+  (_on_start_pressed)` answers "`ui/hud.tscn`", with no line number and one
+  row per scene even if four buttons use the same handler. The outline of a
+  `.tscn` is empty. Benefit: nothing new in g-mesh's model, no extra search
+  results (`lovecraft-td` has 205 scene nodes). Risk: the answer names the
+  scene but not which button or line; the reader opens the file to see.
+- (b) Every scene node becomes an entry. The answer reads "`ui/hud.tscn`
+  › `Buttons/Start`" with its line, and `get_file_outline` on a `.tscn`
+  lists the node tree with each node's type and script. Benefit: precise
+  answers, a scene browsable like code. Risk: about 200 more entries on
+  `lovecraft-td` (thousands on a large game) that also surface in name and
+  semantic searches; roughly one more slice of work, and a new kind of
+  entry the other languages do not have.
+
+**Q8. Should a scene's wiring also count as a use of the signal?**
+`[connection signal="select_error_next" from="StatusBar" ...]` uses the
+signal `select_error_next`, which `GdUnitInspectorStatusBar.gd` declares.
+In code, `status_bar.select_error_next.connect(f)` already shows up under
+`find_references(select_error_next)` (section 3.4).
+- (a) **Yes, a reference to the signal too (recommended).**
+  `find_references(select_error_next)` then lists the scene, so "where is
+  this signal wired?" has the same answer for code and scenes. Only
+  signals a project script declares get an edge: 11 of the 45 connections
+  in `lovecraft-td`; engine signals such as a button's `pressed` have no
+  entry in g-mesh to point to. Risk: small; one more lookup per
+  connection, through the node that emits the signal.
+- (b) No, only the handler, as the task was scoped. A signal wired only in
+  scenes shows no references. Risk: a reader concludes such a signal is
+  unused and deletes it, which breaks the scene at load.
