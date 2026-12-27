@@ -381,6 +381,112 @@ mod tests {
         s.split(is_py_space).filter(|w| !w.is_empty()).count()
     }
 
+    fn src(text: &str) -> Vec<String> {
+        text.lines().map(String::from).collect()
+    }
+
+    /// Body lines of the whole of `text` as a node of `kind` in `language`.
+    fn body_of(text: &str, kind: &str, language: &str) -> Vec<String> {
+        let lines = src(text);
+        body_lines(&lines, 0, lines.len() - 1, Some(kind), Some(language))
+    }
+
+    fn gd_fn(text: &str) -> Vec<String> {
+        body_of(text, "Function", "gdscript")
+    }
+
+    #[test]
+    fn gdscript_dict_literal_in_the_first_body_line_stays_in_the_body() {
+        assert_eq!(gd_fn("func f():\n\tvar d = {\"a\": 1}\n\treturn d"), ["var d = {\"a\": 1}", "return d"]);
+    }
+
+    #[test]
+    fn gdscript_semicolon_in_a_body_line_stays_in_the_body() {
+        assert_eq!(
+            gd_fn("func f(a: int) -> int:\n\tvar b = a; b += 1\n\treturn b"),
+            ["var b = a; b += 1", "return b"]
+        );
+    }
+
+    #[test]
+    fn gdscript_brace_in_a_body_comment_does_not_end_the_header() {
+        assert_eq!(gd_fn("func f():\n\t# open {\n\treturn 1"), ["# open {", "return 1"]);
+    }
+
+    #[test]
+    fn gdscript_multi_line_header_with_colons_in_defaults_ends_at_the_colon_line() {
+        let text =
+            "static func make(\n\ta: String = \"x:\",  # c:\n\tb: Dictionary = {}\n) -> Node:\n\treturn null";
+        assert_eq!(gd_fn(text), ["return null"]);
+    }
+
+    #[test]
+    fn gdscript_one_line_function_has_no_body() {
+        assert!(gd_fn("func f(): return {}").is_empty());
+    }
+
+    #[test]
+    fn gdscript_triple_quoted_first_statement_is_not_a_docstring() {
+        assert_eq!(gd_fn("func f():\n\t\"\"\"note\"\"\"\n\treturn 1"), ["\"\"\"note\"\"\"", "return 1"]);
+    }
+
+    #[test]
+    fn gdscript_script_class_body_starts_after_class_name_and_extends() {
+        let text = "@tool\nclass_name Foo\nextends Node\n\nsignal hit\nconst N = 3\nfunc f():\n\treturn 1";
+        assert_eq!(body_of(text, "Type", "gdscript"), ["signal hit", "const N = 3", "func f():", "return 1"]);
+    }
+
+    #[test]
+    fn gdscript_annotation_before_extends_on_the_same_line_is_a_script_header() {
+        assert_eq!(
+            body_of("@tool extends Node\nvar a := {}\nfunc f():", "Type", "gdscript"),
+            ["var a := {}", "func f():"]
+        );
+        assert_eq!(
+            body_of("@icon(\"x.svg\") @tool\tclass_name Foo\nvar a = 1", "Type", "gdscript"),
+            ["var a = 1"]
+        );
+    }
+
+    #[test]
+    fn gdscript_script_class_after_a_bom_is_a_script_header() {
+        assert_eq!(
+            body_of("\u{feff}extends Node\nvar a := {}\nfunc f():", "Type", "gdscript"),
+            ["var a := {}", "func f():"]
+        );
+    }
+
+    #[test]
+    fn gdscript_script_header_word_needs_a_word_boundary_and_column_zero() {
+        // No header line: the Python rule skips to the first `:` line.
+        assert_eq!(body_of("extends_x()\nfunc f():\n\treturn 1", "Type", "gdscript"), ["return 1"]);
+        assert_eq!(
+            body_of("class Loot extends Node:\n\textends Foo\n\tvar a", "Type", "gdscript"),
+            ["extends Foo", "var a"]
+        );
+    }
+
+    #[test]
+    fn gdscript_function_with_a_column_zero_extends_in_a_string_uses_the_python_rule() {
+        let text = "func f():\n\tvar s = \"\"\"\nextends Node\n\"\"\"\n\treturn s";
+        assert_eq!(gd_fn(text), ["var s = \"\"\"", "extends Node", "\"\"\"", "return s"]);
+        assert_eq!(body_of(text, "Type", "gdscript"), ["\"\"\"", "return s"]);
+    }
+
+    #[test]
+    fn python_function_still_skips_its_docstring() {
+        let text = "def f(a):\n    \"\"\"Doc {x}; y\n    more\n    \"\"\"\n    return {1: a}";
+        assert_eq!(body_of(text, "Function", "python"), ["return {1: a}"]);
+    }
+
+    #[test]
+    fn brace_language_header_still_ends_at_the_first_brace() {
+        assert_eq!(
+            body_of("fn f(a: u8) -> u8 {\n    let d = {1};\n    a\n}", "Function", "rust"),
+            ["let d = {1};", "a"]
+        );
+    }
+
     /// Every fixture case, built here with a whitespace-word counter,
     /// equals the Python builder's text byte for byte; a case given as file
     /// bytes is read into the same lines as the Python read.
