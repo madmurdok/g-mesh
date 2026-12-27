@@ -8,7 +8,7 @@
 language = "gdscript"
 protocol_version = 2
 # Equals this crate's `Cargo.toml` `version`; scripts/cut-release.sh enforces it.
-plugin_version = "4.43.0"
+plugin_version = "4.44.0"
 
 [plugin.spawn]
 command = "${G_MESH_BIN_DIR}/g-mesh-plugin-gdscript"
