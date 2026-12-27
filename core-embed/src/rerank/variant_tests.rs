@@ -308,6 +308,88 @@ fn qat_over_cre_loads_itself_at_its_cre_beta() {
     assert!(seen.lines.lock().unwrap().is_empty(), "{:?}", seen.lines.lock().unwrap());
 }
 
+/// `qat` is published: a real repo and commit, the files' pinned sizes and
+/// digests, and no placeholder anywhere in the spec. The test-only
+/// pretence reads it as unpublished on its own thread only, and ends with
+/// its body.
+///
+/// *Control (lib):* restore `UNPUBLISHED` as `QAT.repo` or `QAT.revision`
+/// -> the pins and `check_published` fail.
+#[test]
+fn qat_reads_as_published() {
+    assert_eq!(QAT.repo, "madmurdok/g-mesh-reranker-l6-qat");
+    assert_eq!(QAT.revision, "571bcbacd27c2999bb7b06bb765c6cd8a17bd8bc");
+    assert_eq!(QAT.onnx_remote_path, "onnx/model_quint8.onnx");
+    assert_eq!(
+        (QAT.onnx_size, QAT.onnx_sha256),
+        (23_172_943, "9eb66866978b8b7bf02e7f46cd6f005019151a1ebf03b65e0de4883ab44ea633")
+    );
+    assert_eq!(
+        (QAT.tokenizer_size, QAT.tokenizer_sha256),
+        (711_396, "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66")
+    );
+    for spec in [&QAT, &L6] {
+        assert!(!spec.repo.contains(UNPUBLISHED) && !spec.revision.contains(UNPUBLISHED), "{}", spec.name);
+        spec.check_published().unwrap();
+    }
+    assert!(RerankVariant::Qat.published() && RerankVariant::L6.published());
+
+    pretend_unpublished(|| {
+        assert!(QAT.check_published().is_err() && !RerankVariant::Qat.published());
+        assert!(L6.check_published().is_ok(), "only qat is pretended unpublished");
+    });
+    assert!(RerankVariant::Qat.published(), "the pretence ends with its body");
+}
+
+/// Over jina's cosines the published `qat` has its fitted beta 5 and loads
+/// itself: from its own directory, no stand-in line.
+///
+/// *Control (lib):* `QAT.betas.jina` back to `UNFITTED_BETA` (NaN) or to
+/// 20 -> the order is not beta 5's.
+#[test]
+fn qat_over_jina_loads_itself_at_its_jina_beta() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reranker, seen) = reranker(settings(RerankVariant::Qat, dir.path()), true);
+    assert_eq!(order_of(&reranker), ORDER_AT_BETA_5);
+    assert_eq!(*seen.loads.lock().unwrap(), [(dir.path().to_path_buf(), RerankVariant::Qat)]);
+    assert!(seen.lines.lock().unwrap().is_empty(), "{:?}", seen.lines.lock().unwrap());
+}
+
+/// The rollback: with `qat` marked unpublished, asking for it settles to
+/// `l6` standing in (settings), which loads from `l6`'s own directory at
+/// `l6`'s jina beta (not `qat`'s 5), logs one line and records `qat` as
+/// the unpublished one.
+///
+/// *Control (lib):* drop the `!selected.published()` arm of `settle_rerank`
+/// -> `qat` loads itself at beta 5.
+#[test]
+fn a_rolled_back_qat_stands_in_with_l6_at_l6s_jina_beta() {
+    let state = tempfile::tempdir().unwrap();
+    let record_path = state.path().join("rerank.outcome");
+    pretend_unpublished(|| {
+        let settled =
+            crate::settings::settle_rerank(true, RerankVariant::Qat, true, EmbedVariant::Jina, None, None);
+        let (reranker, seen) = reranker(settled, true);
+        reranker.record_outcome_to(record_path.clone());
+
+        assert_eq!(order_of(&reranker), ORDER_AT_L6_BETA);
+        let l6_dir = rerank_model_dir_from(None, RerankVariant::L6).unwrap();
+        assert_eq!(*seen.loads.lock().unwrap(), [(l6_dir, RerankVariant::L6)]);
+        let lines = seen.lines.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("rerank model qat is not published yet - search_code ranks with l6"),
+            "{lines:?}"
+        );
+        assert!(!lines[0].contains("model fetch"), "{lines:?}");
+        let record = OutcomeRecord::read(&record_path).unwrap();
+        assert_eq!(
+            (record.outcome, record.variant, record.unpublished, record.unfitted),
+            (RerankOutcome::Loaded, Some(RerankVariant::L6), Some(RerankVariant::Qat), false)
+        );
+    });
+}
+
 /// A stand-in settled as unfitted (`RerankSettings::unfitted`) is logged
 /// and recorded as unfitted, not as unpublished.
 #[test]
