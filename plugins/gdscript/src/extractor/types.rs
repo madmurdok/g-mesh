@@ -91,6 +91,16 @@ impl Typed {
             _ => None,
         }
     }
+
+    /// The type of one element of a value of this type: a typed array's
+    /// element class, otherwise `Unknown`. An untyped container's element
+    /// stays `Unknown` so calls on it remain open sites, not engine calls.
+    pub fn element(&self) -> Typed {
+        match self {
+            Typed::Project(Ty::Array(element)) => Typed::Project(Ty::Class(element.clone())),
+            _ => Typed::Unknown,
+        }
+    }
 }
 
 /// The member `name` of `owner`, found by a lookup.

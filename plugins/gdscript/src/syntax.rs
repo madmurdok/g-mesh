@@ -87,6 +87,34 @@ pub fn is_mention(node: tree_sitter::Node, parent: Option<tree_sitter::Node>) ->
     }
 }
 
+/// The rightmost operand of `node`, a non-`as` binary operator or a unary
+/// operator, descending nested ones. The grammar lifts the trailing segments
+/// of an operand's chain (`a or m.g.f(c).h()`) out of the operator, so they
+/// act on this operand.
+pub fn lifted_operand(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let mut operand = match node.kind() {
+        "binary_operator" if crate::project::classes::binary_operator(node) != Some("as") => {
+            node.child_by_field_name("right")?
+        }
+        "unary_operator" => node.named_child(0)?,
+        _ => return None,
+    };
+    while let Some(inner) = lifted_operand_step(operand) {
+        operand = inner;
+    }
+    Some(operand)
+}
+
+fn lifted_operand_step(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    match node.kind() {
+        "binary_operator" if crate::project::classes::binary_operator(node) != Some("as") => {
+            node.child_by_field_name("right")
+        }
+        "unary_operator" => node.named_child(0),
+        _ => None,
+    }
+}
+
 /// What an `extends` statement names.
 pub enum Extends<'s, 't> {
     /// `extends "res://base.gd"` or `extends "base.gd"`.

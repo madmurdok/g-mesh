@@ -243,6 +243,24 @@ fn a_file_reaching_a_class_only_through_a_member_chain_is_selected() {
 }
 
 #[test]
+fn a_file_reaching_an_array_member_only_through_a_subscripted_chain_is_selected() {
+    let mut fixture = Fixture::new(&[
+        ("a.gd", "class_name A\nextends Node\n\nfunc f():\n\tpass\n"),
+        ("b.gd", "class_name B\nextends Node\n\nfunc f():\n\tpass\n"),
+        ("x.gd", "class_name X\nextends Node\n\nvar items: Array[A]\n"),
+        ("y.gd", "class_name Y\nextends Node\n\nvar x_ref: X\n"),
+        ("z.gd", "extends Node\n\nvar y: Y\n\nfunc h(i: int):\n\ty.x_ref.items[i].f()\n"),
+        ("unrelated.gd", "extends Node\n\nfunc h():\n\tpass\n"),
+    ]);
+    let delta =
+        changed(&mut fixture.model, "x.gd", Some("class_name X\nextends Node\n\nvar items: Array[B]\n"));
+    let files = affected(delta);
+    assert!(files.contains("z.gd"), "{files:?}");
+    assert!(files.contains("y.gd"), "{files:?}");
+    assert!(!files.contains("unrelated.gd"), "{files:?}");
+}
+
+#[test]
 fn through_the_extractor_a_save_answers_the_same_as_the_model() {
     let mut fixture = chain_project();
     let delta = GdExtractor.source_changed(
