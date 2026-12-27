@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -80,7 +80,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -92,7 +92,7 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -204,7 +204,7 @@ async fn importers_of(project: &Project, file_path: &str) -> Vec<String> {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");
@@ -328,7 +328,7 @@ struct HeldForRebuild {
 
 impl HeldForRebuild {
     fn take(root: &Path) -> Self {
-        let state = g_mesh::storage::connection::ensure_project_dir(root).unwrap();
+        let state = g_mesh::testkit::storage::connection::ensure_project_dir(root).unwrap();
         let lock = File::options()
             .create(true)
             .write(true)
@@ -357,7 +357,7 @@ async fn shim_session(project: &Project, env: &[(&str, &str)]) -> RunningService
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
         for (key, value) in env {
             cmd.env(key, value);
         }
@@ -491,7 +491,7 @@ fn a_shim_started_while_the_project_is_held_for_a_rebuild_exits_naming_it() {
         .lifeline()
         .arg("mcp-shim")
         .current_dir(project.root())
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(BOOTSTRAP_TIMEOUT_ENV, "2000")
         .stdin(Stdio::null())
         .output()
@@ -516,7 +516,7 @@ fn a_shim_started_while_the_project_is_held_for_a_rebuild_exits_naming_it() {
 #[test]
 fn a_crashed_rebuilds_marker_naming_a_live_pid_does_not_turn_shims_away_once_a_daemon_serves() {
     let project = Project::new();
-    let state = g_mesh::storage::connection::ensure_project_dir(project.root()).unwrap();
+    let state = g_mesh::testkit::storage::connection::ensure_project_dir(project.root()).unwrap();
     let marker = StateDir::at(&state).rebuild_marker_file();
     let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     std::fs::write(&marker, format!("{}\n{started}\nreindex\n", std::process::id())).unwrap();
@@ -543,7 +543,7 @@ fn a_crashed_rebuilds_marker_naming_a_live_pid_does_not_turn_shims_away_once_a_d
         .lifeline()
         .arg("mcp-shim")
         .current_dir(project.root())
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(BOOTSTRAP_TIMEOUT_ENV, "2000")
         .stdin(Stdio::null())
         .output()

@@ -2,7 +2,7 @@
 // `plugins/sdk/tests/log_line_atomic.rs`, `include!`d by both: core and the
 // plugin SDK carry identical copies of `log_line!` (the SDK does not depend on
 // core), so one set of tests pins both. The includer brings `log_line!` into
-// scope (`use g_mesh::log_line;` / `use g_mesh_plugin_sdk::log_line;`) and is
+// scope (`use g_mesh::testkit::log_line;` / `use g_mesh_plugin_sdk::log_line;`) and is
 // `#![cfg(unix)]`: the setups below are POSIX ones (an `O_APPEND` file, an
 // `AF_UNIX` datagram socket, a pipe with no reader).
 //

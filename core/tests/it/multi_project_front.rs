@@ -8,9 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProgressNotificationParam};
 use rmcp::service::{NotificationContext, RoleClient, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -72,7 +72,7 @@ impl Folder {
 
     async fn connect(&self, front_idle_ms: Option<u64>) -> RunningService<RoleClient, ()> {
         let env: Vec<(&str, String)> = match front_idle_ms {
-            Some(ms) => vec![(daemon::front::FRONT_IDLE_ENV, ms.to_string())],
+            Some(ms) => vec![(daemon::FRONT_IDLE_ENV, ms.to_string())],
             None => Vec::new(),
         };
         self.connect_in(self.root(), (), &env).await
@@ -93,9 +93,9 @@ impl Folder {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&dir)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 // No real model: keeps the embedding backfill pass a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             for (key, value) in env {
                 cmd.env(key, value);
             }
@@ -122,7 +122,7 @@ impl Drop for Folder {
             }
             for path in [
                 StateDir::of(&dir).map(|sd| sd.pid_file()),
-                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
             ]
             .into_iter()
             .flatten()
@@ -132,7 +132,9 @@ impl Drop for Folder {
             for (_, plugin_pid) in StateDir::at(&state).plugin_pid_files() {
                 common::kill_pid_file(&plugin_pid);
             }
-            if let Ok(endpoint) = StateDir::of(&dir).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+            if let Ok(endpoint) =
+                StateDir::of(&dir).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+            {
                 endpoint.clear_stale();
             }
             let _ = std::fs::remove_dir_all(state);
@@ -291,7 +293,7 @@ fn bulk_indexed(root: &Path) -> bool {
     let db = project_dir(root).unwrap().join("index.db");
     rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .ok()
-        .and_then(|conn| g_mesh::storage::schema::bulk_index_completed(&conn).ok())
+        .and_then(|conn| g_mesh::testkit::storage::schema::bulk_index_completed(&conn).ok())
         .unwrap_or(false)
 }
 
@@ -513,8 +515,8 @@ async fn progress_passes_through_after_a_switch() {
     std::fs::write(&hold, b"").unwrap();
     let recorder = ProgressRecorder::default();
     let env = [
-        (g_mesh::mcp::PROGRESS_INTERVAL_ENV, "200".to_string()),
-        (g_mesh::daemon::bulk_index::WALK_HOLD_FILE_ENV, hold.display().to_string()),
+        (g_mesh::testkit::mcp::PROGRESS_INTERVAL_ENV, "200".to_string()),
+        (g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, hold.display().to_string()),
     ];
     let client = folder.connect_in(folder.root(), recorder.clone(), &env).await;
 
@@ -569,8 +571,8 @@ fn init_in(dir: &Path) {
     let init = std::process::Command::new(BIN)
         .arg("init")
         .current_dir(dir)
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .output()
         .expect("failed to run `g-mesh init`");
     assert!(init.status.success(), "g-mesh init failed: {}", String::from_utf8_lossy(&init.stderr));
@@ -619,8 +621,8 @@ async fn the_switch_log_line_names_where_the_project_came_from() {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&root)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .stderr(std::process::Stdio::piped())
     .spawn()
@@ -676,7 +678,7 @@ async fn reindexing_one_project_leaves_the_front_and_other_projects_alone() {
         std::process::Command::new(BIN)
             .arg("reindex")
             .current_dir(folder.sub("a"))
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
             .output()
             .expect("failed to run `g-mesh reindex`")
     });

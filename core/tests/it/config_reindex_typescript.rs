@@ -71,7 +71,8 @@ fn indexed() -> Harness {
     harness.route("tsconfig.json");
     assert_eq!(marked("mark_v2", &harness), Vec::<String>::new());
     assert_eq!(marked("mark_v1", &harness).len(), FILES.len(), "the first save indexed every file");
-    let facts = harness.conn.with(|c| g_mesh::storage::schema::resolution_facts(c, "typescript")).unwrap();
+    let facts =
+        harness.conn.with(|c| g_mesh::testkit::storage::schema::resolution_facts(c, "typescript")).unwrap();
     assert!(facts.is_some(), "the reindex's walk stored resolution facts");
     assert_eq!(harness.imports("src/a.ts").0, vec!["src/app/x.ts:x.ts".to_string()]);
 
@@ -191,7 +192,7 @@ fn extends(entry: &str) -> String {
 }
 
 fn stored_watch_paths(harness: &Harness) -> Vec<String> {
-    harness.conn.with(|c| g_mesh::storage::schema::watch_paths(c, "typescript")).unwrap()
+    harness.conn.with(|c| g_mesh::testkit::storage::schema::watch_paths(c, "typescript")).unwrap()
 }
 
 /// Writes `configs` and `extra` beside the usual files, saves the root

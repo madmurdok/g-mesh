@@ -63,6 +63,7 @@ pub struct RoutingOrder<T> {
 
 impl<T> RoutingOrder<T> {
     /// Every path in routing order: deletions, creations, modifications.
+    #[cfg(test)]
     pub fn into_routed(self) -> Vec<T> {
         let mut routed = self.deleted;
         routed.extend(self.created);

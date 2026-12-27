@@ -188,17 +188,6 @@ pub const DEFAULT_SEMANTIC_PASS_PROJECT_TIMEOUT: Duration = Duration::from_secs(
 /// for the measurement this is derived from.
 pub const SEMANTIC_PASS_PER_FILE_BUDGET: Duration = Duration::from_secs(10);
 
-/// Test-only override for [`RoundTripTimeouts::file_changed`] - real installs
-/// never set it. See [`RoundTripTimeouts`]'s doc comment.
-pub const FILE_CHANGED_TIMEOUT_ENV: &str = crate::knobs::FILE_CHANGED_TIMEOUT_MS.name;
-/// Test-only override for [`RoundTripTimeouts::semantic_pass_file`].
-pub const SEMANTIC_PASS_FILE_TIMEOUT_ENV: &str = crate::knobs::SEMANTIC_PASS_FILE_TIMEOUT_MS.name;
-/// Test-only override for [`RoundTripTimeouts::semantic_pass_project`] - the
-/// floor, not the scaled timeout (there is no override for the per-file
-/// budget; tests that need a short whole-project timeout pass a small
-/// `file_count` too, since the floor is what dominates at small counts).
-pub const SEMANTIC_PASS_PROJECT_TIMEOUT_ENV: &str = crate::knobs::SEMANTIC_PASS_PROJECT_TIMEOUT_MS.name;
-
 impl Default for RoundTripTimeouts {
     fn default() -> Self {
         Self {
@@ -580,7 +569,7 @@ impl PluginProcess {
     }
 
     /// Replaces this process's round-trip budget after construction - the
-    /// seam GM-355 needed and [`FILE_CHANGED_TIMEOUT_ENV`] could not give.
+    /// seam GM-355 needed and [`crate::knobs::FILE_CHANGED_TIMEOUT_MS`] could not give.
     ///
     /// That env override is read once, in `spawn` above, and the resulting
     /// budget then belongs to this `PluginProcess` for the rest of its life,

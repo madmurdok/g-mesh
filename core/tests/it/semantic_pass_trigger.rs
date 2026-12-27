@@ -17,8 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -96,7 +95,7 @@ impl Harness {
             .arg("daemon")
             .arg("--project-root")
             .arg(self.root())
-            .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, self.plugins_root())
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, self.plugins_root())
             .env(METHOD_LOG_ENV, self.method_log())
             .stdin(Stdio::null())
             .stdout(Stdio::null())

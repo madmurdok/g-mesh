@@ -15,11 +15,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use serde_json::{json, Value};
 
 use crate::common;
@@ -63,7 +63,7 @@ impl Project {
 
     fn endpoint(&self) -> ipc::Endpoint {
         StateDir::of(self.root())
-            .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
             .expect("failed to resolve the daemon endpoint")
     }
 
@@ -73,7 +73,7 @@ impl Project {
     /// has no filesystem presence at all.
     fn is_listening(&self) -> bool {
         StateDir::of(self.root())
-            .and_then(|sd| g_mesh::control::lock::is_listening(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
             .expect("failed to probe the daemon endpoint")
     }
 
@@ -116,7 +116,7 @@ fn spawn_daemon(root: &Path) -> Child {
         .expect("failed to spawn the daemon")
 }
 
-/// Every spawn in this suite clears [`g_mesh::shim::PROJECT_DIR_ENV`] for the
+/// Every spawn in this suite clears [`g_mesh::testkit::shim::PROJECT_DIR_ENV`] for the
 /// same reason this one does, and
 /// [`every_shim_spawn_in_this_suite_decides_which_project_it_serves`] holds
 /// the whole directory to it: the variable is set by Claude Code on the MCP
@@ -134,7 +134,7 @@ fn spawn_shim(root: &Path) -> Child {
         .lifeline()
         .arg("mcp-shim")
         .current_dir(root)
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -150,7 +150,7 @@ fn spawn_shim_with_project_dir_env(cwd: &Path, project_dir_env: &Path) -> Child 
         .lifeline()
         .arg("mcp-shim")
         .current_dir(cwd)
-        .env(g_mesh::shim::PROJECT_DIR_ENV, project_dir_env)
+        .env(g_mesh::testkit::shim::PROJECT_DIR_ENV, project_dir_env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -431,7 +431,7 @@ fn every_shim_spawn_in_this_suite_decides_which_project_it_serves() {
         undecided.is_empty(),
         "these `mcp-shim` spawns inherit CLAUDE_PROJECT_DIR from whatever launched \
          `cargo test`, so they serve that project instead of their own fixture: {undecided:?}. \
-         Add `.env_remove(g_mesh::shim::PROJECT_DIR_ENV)` to each (or set it deliberately, \
+         Add `.env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)` to each (or set it deliberately, \
          as `spawn_shim_with_project_dir_env` does)."
     );
 }

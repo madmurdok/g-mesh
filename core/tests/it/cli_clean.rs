@@ -17,9 +17,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use g_mesh::daemon::identity::project_hash;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::paths::HOME_ENV;
+use g_mesh::testkit::paths::state_dir::project_hash;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::paths::HOME_ENV;
 
 use crate::common;
 
@@ -55,7 +55,7 @@ impl Project {
     }
 
     fn plugin_pid_file(&self) -> PathBuf {
-        StateDir::at(self.state_dir()).plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)
+        StateDir::at(self.state_dir()).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)
     }
 
     /// Bootstraps a detached daemon through the shim, so the state directory
@@ -66,7 +66,7 @@ impl Project {
             .arg("mcp-shim")
             .current_dir(self.root())
             .env(HOME_ENV, &self.home.dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

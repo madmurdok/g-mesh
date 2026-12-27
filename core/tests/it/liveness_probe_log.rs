@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::time::Duration;
 
-use g_mesh::cli::status::{self, CoreState};
-use g_mesh::control::lock;
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::read_ndjson_frame;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::cli::status::{self, CoreState};
+use g_mesh::testkit::control::lock;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::read_ndjson_frame;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
@@ -122,9 +122,9 @@ async fn probes_leave_no_log_line_and_aborted_sessions_still_do() {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&root)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-            .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("the shim must reach the daemon");

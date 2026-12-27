@@ -93,6 +93,7 @@ impl RescanScheduler {
     }
 
     /// The subtrees pending, sorted, without taking them.
+    #[cfg(test)]
     pub fn pending(&self) -> Vec<String> {
         let mut pending = self.pending.clone();
         pending.sort();

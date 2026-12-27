@@ -32,9 +32,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon::identity::project_hash;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::paths::HOME_ENV;
+use g_mesh::testkit::paths::state_dir::project_hash;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::paths::HOME_ENV;
 
 use crate::common;
 
@@ -87,7 +87,7 @@ impl<'a> Project<'a> {
     }
 
     fn plugin_pid_file(&self) -> PathBuf {
-        StateDir::at(self.state_dir()).plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)
+        StateDir::at(self.state_dir()).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)
     }
 
     fn command(&self, args: &[&str]) -> Output {
@@ -108,7 +108,7 @@ impl<'a> Project<'a> {
             .arg("mcp-shim")
             .current_dir(self.root())
             .env(HOME_ENV, &self.home.dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -185,8 +185,8 @@ fn a_sweep_runs_against_a_root_of_its_own_not_the_shared_one() {
     let home = IsolatedHome::new();
     let project = Project::new(&home);
 
-    let shared =
-        g_mesh::storage::connection::projects_root().expect("failed to resolve the shared projects root");
+    let shared = g_mesh::testkit::storage::connection::projects_root()
+        .expect("failed to resolve the shared projects root");
     assert!(
         !home.projects_root().starts_with(&shared),
         "this test's home ({}) is inside the shared root ({})",

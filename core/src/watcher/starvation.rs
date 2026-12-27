@@ -208,6 +208,7 @@ impl StarvationWatchdog {
 
     /// Whether a starvation episode is in progress (a sweep has been asked
     /// for since the last signal or heard probe).
+    #[cfg(test)]
     pub fn starved(&self) -> bool {
         self.episode.is_some()
     }

@@ -4,7 +4,7 @@
 //! `ingest::apply::round_trip` (a watcher event, `ensure_fresh`, or a
 //! replayed queued change) instead of `daemon::bulk_index::commit`.
 //!
-//! [`g_mesh::ingest::apply::HOLD_COMPUTE_FILE_ENV`] is `round_trip`'s own
+//! [`g_mesh::testkit::ingest::HOLD_COMPUTE_FILE_ENV`] is `round_trip`'s own
 //! test-only knob (see its doc comment): it parks a round trip open, with the
 //! connection lock already released, at exactly the point a real
 //! `EmbeddingPipeline::compute`'s inference would run. This file uses it to
@@ -48,11 +48,11 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::ingest::apply::HOLD_COMPUTE_FILE_ENV;
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::ingest::HOLD_COMPUTE_FILE_ENV;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -116,7 +116,7 @@ fn init_project(root: &Path) {
         // embeddings, and a real model directory (if one happens to exist on
         // the machine running this) would make `init`'s own walk pay for a
         // load this test does not need.
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -143,7 +143,7 @@ fn spawn_daemon_pointing_at_hold_file(project: &mut Project, hold_file: &Path) {
         .arg("--project-root")
         .arg(project.root())
         .env(HOLD_COMPUTE_FILE_ENV, hold_file)
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -320,7 +320,7 @@ fn a_tool_call_against_an_unrelated_file_is_not_blocked_by_a_reparses_lock_free_
     // a warm-up query first"). The hold file does not exist yet, so
     // `round_trip`'s hold hook is a no-op for whatever round trip this needs.
     let endpoint = StateDir::of(project.root())
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .expect("failed to resolve the daemon's endpoint");
     let (_warm_up_elapsed, warm_up_response) = outline_elapsed(&endpoint, "src/b.ts");
     assert_eq!(

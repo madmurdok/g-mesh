@@ -37,6 +37,7 @@ use std::sync::mpsc;
 use super::watch_loop::{
     watch_and_route_once, Rescans, WatcherClock, DEBOUNCE_WINDOW, WATCHER_QUIET_HINT_AFTER,
 };
+use crate::indexing_status;
 use crate::paths::state_dir::{project_dir, DAEMON_LOCK_FILE, DAEMON_SERVING_FILE};
 use crate::storage::index_store::IndexStore;
 use crate::storage::schema;

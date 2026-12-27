@@ -28,11 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use g_mesh::daemon::lifecycle::PLUGIN_IDLE_ENV;
-use g_mesh::ingest::apply::HOLD_COMPUTE_FILE_ENV;
-use g_mesh::mcp::{PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon::PLUGIN_IDLE_ENV;
+use g_mesh::testkit::ingest::HOLD_COMPUTE_FILE_ENV;
+use g_mesh::testkit::mcp::{PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ProgressNotificationParam};
 use rmcp::service::{NotificationContext, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -140,7 +140,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -182,14 +182,14 @@ impl Project {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
                 .env(HOLD_COMPUTE_FILE_ENV, &hold)
                 .env(TRACE_CALLS_ENV, "1")
                 .env(PROGRESS_INTERVAL_ENV, "200")
                 .env(PLUGIN_IDLE_ENV, PLUGIN_IDLE.as_millis().to_string())
                 // No real model: keeps the embedding backfill pass a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         }))
         .expect("failed to spawn the shim");
         let client = handler.serve(transport).await.expect("the shim must reach the daemon");
@@ -216,14 +216,16 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -425,7 +427,7 @@ async fn a_held_replay_without_a_token_gets_no_notifications_and_the_full_answer
 
     std::fs::write(project.hold(), b"").expect("failed to create the compute hold file");
     let endpoint = StateDir::of(project.root())
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .expect("the daemon must have an endpoint");
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -452,11 +454,11 @@ async fn a_held_replay_without_a_token_gets_no_notifications_and_the_full_answer
 /// `_meta`, and reads frames until its response: returns how many
 /// `notifications/progress` frames arrived first, and the response's
 /// `result`.
-fn raw_outline_call_without_token(endpoint: &g_mesh::ipc::Endpoint) -> (usize, Value) {
-    use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+fn raw_outline_call_without_token(endpoint: &g_mesh::testkit::ipc::Endpoint) -> (usize, Value) {
+    use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
     use std::io::BufReader;
 
-    let stream = g_mesh::ipc::Stream::connect(endpoint).expect("failed to connect to the daemon");
+    let stream = g_mesh::testkit::ipc::Stream::connect(endpoint).expect("failed to connect to the daemon");
     let mut writer = stream.try_clone().expect("failed to clone the connection");
     let mut reader = BufReader::new(stream);
     let mut send = |message: Value| {

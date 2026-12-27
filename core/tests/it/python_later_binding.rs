@@ -20,11 +20,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::{link_rules, read_manifest, DiscoveredPlugins};
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::plugin_manifest::{link_rules, read_manifest, DiscoveredPlugins};
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 const RUN_F: &str = "\n\ndef run():\n    f()\n";

@@ -58,7 +58,7 @@ use crate::embedding::EmbedVariant;
 use crate::gc::last_used::{self, LastUsed};
 use crate::gc::warning;
 use crate::index_health::{index_status, language_retries, language_section, semantic_pass_lines};
-pub use crate::index_health::{Coverage, IndexStatus, LanguageSection, Mode};
+pub use crate::index_health::{IndexStatus, LanguageSection, Mode};
 use crate::indexing_status::{group_thousands, ProgressSnapshot};
 use crate::language_servers::{self, Presence, Probe};
 use crate::paths::state_dir::{read_pid_file, StateDir};

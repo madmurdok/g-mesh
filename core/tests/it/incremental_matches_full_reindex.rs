@@ -21,13 +21,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
-use g_mesh::daemon::plugin::{PluginProcess, BUNDLED_LANGUAGE};
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::daemon::{PluginProcess, BUNDLED_LANGUAGE};
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 fn plugin_manifest(language: &str) -> PluginManifest {

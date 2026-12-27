@@ -72,6 +72,7 @@ pub const AGENTS_MD_SNIPPET: &str = r#"# Code search (TypeScript/JavaScript, Rus
 /// `AGENTS.md`/`CLAUDE.md` carries. That file is re-read on every turn and has
 /// no transport truncation, so this bound is a cost decision: growing past it
 /// is a behaviour change that needs a measurement, not a quiet edit.
+#[cfg(test)]
 pub const AGENTS_MD_SNIPPET_BYTE_CEILING: usize = 2560;
 
 /// What [`ensure_agents_md`] did to `AGENTS.md`.
@@ -86,13 +87,6 @@ pub enum AgentsMdWrite {
     /// The file already held the current block, or nothing was requested.
     #[default]
     Unchanged,
-}
-
-impl AgentsMdWrite {
-    /// Whether the file's bytes changed.
-    pub fn wrote(self) -> bool {
-        self != AgentsMdWrite::Unchanged
-    }
 }
 
 /// What [`apply`] actually wrote.

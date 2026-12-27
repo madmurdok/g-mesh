@@ -40,10 +40,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::process;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::process;
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 
 use crate::common;
@@ -125,7 +125,7 @@ impl Fixture {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env(HOLD_DIR_ENV, self.hold_dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

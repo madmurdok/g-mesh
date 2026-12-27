@@ -1,4 +1,4 @@
-//! That a real daemon stops when it is *asked* to - `g_mesh::process
+//! That a real daemon stops when it is *asked* to - `g_mesh::testkit::process
 //! ::request_stop`, which is `SIGTERM` on Unix - and stops without anyone
 //! having to insist.
 //!
@@ -7,7 +7,7 @@
 //! Every other stop mechanism in this project is built on this one. `g-mesh
 //! stop` asks before it insists (`cli::stop::terminate`), `shim
 //! ::retire_outdated_daemon` and `shim::evict_wedged_daemon` both go through
-//! that same escalation, and `g_mesh::process`'s own header states as fact
+//! that same escalation, and `g_mesh::testkit::process`'s own header states as fact
 //! that this daemon "installs no signal handler anywhere" and that "`SIGTERM`
 //! kills it outright today". Until now nothing checked it. Two things hid
 //! that: the escalation to `SIGKILL` means `g-mesh stop` would go on *working*
@@ -47,17 +47,17 @@
 //! Cross-platform, but the claim is carried by Unix. `process::request_stop`
 //! is `TerminateProcess` on Windows, which cannot be caught, so the assertion
 //! there is about the teardown that follows rather than about the daemon
-//! choosing to honour anything - see `g_mesh::process`'s header on why that is
+//! choosing to honour anything - see `g_mesh::testkit::process`'s header on why that is
 //! an honest difference in what the platform offers rather than a gap here.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::process;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::process;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -103,7 +103,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -116,7 +116,7 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

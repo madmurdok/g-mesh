@@ -26,13 +26,13 @@ use crate::common;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::DiscoveredPlugins;
-use g_mesh::daemon::plugin::BUNDLED_LANGUAGE;
-use g_mesh::embedding::{CacheSettings, EmbeddingModel, EmbeddingPipeline};
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::daemon::BUNDLED_LANGUAGE;
+use g_mesh::testkit::embedding::{CacheSettings, EmbeddingModel, EmbeddingPipeline};
+use g_mesh::testkit::plugin_manifest::DiscoveredPlugins;
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 /// The single-language discovery every test in this file walks with - just
@@ -95,7 +95,7 @@ impl Project {
     fn walk_then_backfill(
         &self,
         embedding: &EmbeddingPipeline,
-    ) -> (Connection, g_mesh::embedding::backfill::BackfillSummary) {
+    ) -> (Connection, g_mesh::testkit::embedding::backfill::BackfillSummary) {
         let conn = open(self.root()).expect("failed to open the project index");
         schema::ensure_current(&conn, "embedding-generation-pipeline-test")
             .expect("failed to prepare the index");
@@ -105,8 +105,8 @@ impl Project {
         assert!(summary.nodes > 0, "the walk produced no nodes at all");
         assert_eq!(summary.skipped_lines, 0, "the plugin emitted a line core could not read");
 
-        let progress = g_mesh::daemon::indexing_status::IndexingStatus::structural();
-        let backfill_summary = g_mesh::embedding::backfill::run(&conn, embedding, &progress);
+        let progress = g_mesh::testkit::indexing_status::IndexingStatus::structural();
+        let backfill_summary = g_mesh::testkit::embedding::backfill::run(&conn, embedding, &progress);
         (conn.into_inner().unwrap(), backfill_summary)
     }
 }
@@ -136,14 +136,15 @@ fn vector_row_exists(conn: &Connection, node_id: &str) -> bool {
 }
 
 fn model_dir() -> PathBuf {
-    g_mesh::embedding::settings::model_dir(g_mesh::embedding::DEFAULT_MODEL_NAME).unwrap()
+    g_mesh::testkit::embedding::settings::model_dir(g_mesh::testkit::embedding::DEFAULT_MODEL_NAME).unwrap()
 }
 
 /// The default model's pipeline as the daemon resolves it, with `cache` in
 /// place of the global config's.
 fn pipeline_with_cache(cache: Option<CacheSettings>) -> EmbeddingPipeline {
-    let mut settings =
-        g_mesh::embedding::settings::embedding_settings(&g_mesh::config::EmbeddingConfig::default());
+    let mut settings = g_mesh::testkit::embedding::settings::embedding_settings(
+        &g_mesh::testkit::config::EmbeddingConfig::default(),
+    );
     settings.cache = cache;
     EmbeddingPipeline::load(settings)
 }
@@ -204,9 +205,9 @@ fn indexing_a_fixture_file_embeds_its_documented_symbols() {
         )
         .unwrap();
     // sqlite-vec's packed format: 4 bytes per f32 dimension.
-    assert_eq!(embedding_len, (g_mesh::embedding::EMBEDDING_DIM as i64) * 4);
+    assert_eq!(embedding_len, (g_mesh::testkit::embedding::EMBEDDING_DIM as i64) * 4);
     // The default model's version names its pinned int8 weights and the text form.
-    assert_eq!(version, format!("{}+int8+structured", g_mesh::embedding::DEFAULT_MODEL_NAME));
+    assert_eq!(version, format!("{}+int8+structured", g_mesh::testkit::embedding::DEFAULT_MODEL_NAME));
 }
 
 /// The backfill pass's own summary agrees with the rows it wrote: the
@@ -245,7 +246,7 @@ fn a_walk_that_embeds_anything_records_the_active_model_in_meta() {
 
     let recorded: Option<String> =
         conn.query_row("SELECT embedding_model FROM meta WHERE id = 1", [], |row| row.get(0)).unwrap();
-    let expected = format!("{}+int8+structured", g_mesh::embedding::DEFAULT_MODEL_NAME);
+    let expected = format!("{}+int8+structured", g_mesh::testkit::embedding::DEFAULT_MODEL_NAME);
     assert_eq!(recorded.as_deref(), Some(expected.as_str()));
 }
 

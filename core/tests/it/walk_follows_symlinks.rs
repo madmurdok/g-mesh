@@ -21,9 +21,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use g_mesh::daemon::bulk_index::ABSENT_COUNT_OFF_ENV;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::bulk_index::ABSENT_COUNT_OFF_ENV;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 
 use crate::common;
@@ -82,7 +82,7 @@ impl Project {
             .arg("init")
             .current_dir(self.root())
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
             .env_remove(ABSENT_COUNT_OFF_ENV)
             .output()
             .expect("failed to run `g-mesh init`")
@@ -109,7 +109,9 @@ impl Drop for Project {
         if let Ok(path) = StateDir::of(self.root()).map(|sd| sd.pid_file()) {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
