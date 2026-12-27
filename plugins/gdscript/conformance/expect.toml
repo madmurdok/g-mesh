@@ -1,0 +1,176 @@
+# Post-linking expectations for the GDScript plugin - `g-mesh plugins check
+# plugins/gdscript --fixture plugins/gdscript/conformance/project --expect
+# plugins/gdscript/conformance/expect.toml`, which `tests/conformance.rs` runs
+# from `cargo test`.
+#
+# The fixture is one Godot project in `game/`, so a `res://` path is a path
+# below `game/`. Four groups of entries, one per acceptance criterion:
+#
+#   - definition: a `class_name`, a method, a script without `class_name` and
+#     an inner class each land on their declaration;
+#   - callers and references: every receiver form of design note 3.3, across
+#     files; a signal connection is a reference to the handler, never a call;
+#   - imports and importers: `extends` by name and by path, `preload`, `load`
+#     with a relative path, a mentioned `class_name`, an autoload;
+#   - implementations: `extends` in both forms and an inner class.
+#
+# The outline criterion has no expectation category; it is pinned by the
+# declaration tests in `src/extractor/tests/decls.rs`.
+#
+# The plugin has no semantic tier, so no entry is tagged.
+
+
+[[callers]]
+symbol = "Enemy.attack"
+expect = ["game/sim/tower.gd:Tower.shoot", "game/sim/tower.gd:Tower.spawn", "game/sim/boss.gd:Boss.attack"]
+files = ["game/sim/boss.gd:1", "game/sim/tower.gd:2"]
+
+[[callers]]
+symbol = "Boss.attack"
+expect = ["game/sim/elite_boss.gd:res://sim/elite_boss.gd.enrage"]
+
+[[callers]]
+symbol = "Enemy.die"
+expect = ["game/sim/elite_boss.gd:res://sim/elite_boss.gd.enrage"]
+
+[[callers]]
+symbol = "Enemy._init"
+expect = ["game/sim/elite_boss.gd:res://sim/elite_boss.gd._init", "game/sim/enemy.gd:Enemy.make"]
+
+[[callers]]
+symbol = "Grid.cell_at"
+expect = ["game/sim/tower.gd:Tower.spawn", "game/sim/elite_boss.gd:"]
+
+[[callers]]
+symbol = "Enemy.make"
+expect = ["game/sim/tower.gd:Tower.spawn", "game/sim/boss.gd:Boss.spawn_minion"]
+
+[[callers]]
+symbol = "Boss.spawn_minion"
+expect = ["game/sim/tower.gd:Tower.spawn", "game/sim/elite_boss.gd:res://sim/elite_boss.gd.enrage"]
+
+[[callers]]
+symbol = "Boss.drop"
+expect = ["game/sim/tower.gd:Tower.spawn"]
+
+[[callers]]
+symbol = "res://sim/loot_table.gd.roll"
+expect = ["game/sim/boss.gd:Boss.drop"]
+
+[[callers]]
+symbol = "Enemy.Loot.roll"
+expect = ["game/sim/tower.gd:Tower.spawn"]
+
+[[callers]]
+symbol = "res://autoload/events.gd.notify_died"
+expect = ["game/sim/tower.gd:Tower.spawn", "game/sim/boss.gd:Boss.spawn_minion"]
+
+[[callers]]
+symbol = "Tower.shoot"
+expect = ["game/sim/tower.gd:Tower._on_enemy_died"]
+
+[[callers]]
+symbol = "Tower._on_fired"
+expect = []
+# Q1: the connect site is a reference, disclosed rather than a caller.
+excluded_references = { count = 1, files = ["game/sim/tower.gd:1"] }
+
+[[references]]
+symbol = "Tower.fired"
+expect = ["game/sim/tower.gd:Tower.shoot", "game/sim/tower.gd:Tower._ready"]
+files = ["game/sim/tower.gd:2"]
+
+[[references]]
+symbol = "Tower._on_fired"
+expect = ["game/sim/tower.gd:Tower._ready"]
+
+[[references]]
+symbol = "Enemy.hit"
+expect = ["game/sim/enemy.gd:Enemy.attack", "game/sim/enemy.gd:Enemy.die"]
+files = ["game/sim/enemy.gd:2"]
+
+[[references]]
+symbol = "Enemy.died"
+expect = ["game/sim/enemy.gd:Enemy.die", "game/sim/tower.gd:Tower._on_enemy_died"]
+
+[[references]]
+symbol = "res://autoload/events.gd.enemy_died"
+expect = ["game/autoload/events.gd:res://autoload/events.gd.notify_died", "game/sim/tower.gd:Tower._ready"]
+
+[[references]]
+symbol = "Tower._on_enemy_died"
+expect = ["game/sim/tower.gd:Tower._ready"]
+
+[[references]]
+symbol = "Enemy.State.WALK"
+expect = ["game/sim/tower.gd:Tower._on_fired"]
+
+[[references]]
+symbol = "Enemy.hp"
+expect = ["game/sim/enemy.gd:Enemy._init", "game/sim/enemy.gd:Enemy.attack", "game/sim/tower.gd:Tower._on_fired"]
+files = ["game/sim/enemy.gd:2", "game/sim/tower.gd:1"]
+
+# --- definition ---------------------------------------------------------------
+
+[[definition]]
+symbol = "Enemy"
+expect = ["game/sim/enemy.gd:Enemy"]
+
+[[definition]]
+symbol = "Enemy.attack"
+expect = ["game/sim/enemy.gd:Enemy.attack"]
+
+[[definition]]
+symbol = "Boss.attack"
+expect = ["game/sim/boss.gd:Boss.attack"]
+
+[[definition]]
+symbol = "Enemy.Loot"
+expect = ["game/sim/enemy.gd:Enemy.Loot"]
+
+[[definition]]
+symbol = "res://sim/loot_table.gd.roll"
+expect = ["game/sim/loot_table.gd:res://sim/loot_table.gd.roll"]
+
+# --- implementations ----------------------------------------------------------
+
+[[implementations]]
+symbol = "Enemy"
+# `extends Enemy` by class name, `extends "enemy.gd"` by relative path, and an
+# inner class.
+expect = [
+  "game/sim/boss.gd:Boss",
+  "game/sim/rat.gd:res://sim/rat.gd",
+  "game/sim/elite_boss.gd:res://sim/elite_boss.gd.Minion",
+]
+
+[[implementations]]
+symbol = "Boss"
+# `extends "res://sim/boss.gd"` by absolute path.
+expect = ["game/sim/elite_boss.gd:res://sim/elite_boss.gd"]
+
+# --- imports (get_dependencies, one hop, Outgoing) ----------------------------
+
+[[imports]]
+file = "game/sim/boss.gd"
+# `extends Enemy` by class name, `preload("res://sim/loot_table.gd")` against
+# the Godot root, `load("../world/grid.gd")` against the script, and the
+# autoload `Events`.
+expect = [
+  "game/sim/enemy.gd",
+  "game/sim/loot_table.gd",
+  "game/world/grid.gd",
+  "game/autoload/events.gd",
+]
+
+[[imports]]
+file = "game/sim/rat.gd"
+# `extends "enemy.gd"` by a path relative to the script, and a `preload` by
+# `res://` path.
+expect = ["game/sim/enemy.gd", "game/sim/loot_table.gd"]
+
+# --- importers (get_dependencies, one hop, Incoming) --------------------------
+
+[[importers]]
+file = "game/world/grid.gd"
+expect = ["game/sim/boss.gd", "game/sim/elite_boss.gd", "game/sim/tower.gd"]

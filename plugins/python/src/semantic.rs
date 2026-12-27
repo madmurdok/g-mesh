@@ -210,7 +210,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use g_mesh_plugin_sdk::{walk_scope, SemanticEngine, WalkScope};
 use g_mesh_plugin_sdk_lsp::{
-    self as lsp, npm_candidates_on_path, Candidate, LspBridge, ManagedNpm, NpmServer, Resolved,
+    self as lsp, npm_candidates_on_path, outside_root, Candidate, LspBridge, ManagedNpm, NpmServer, Resolved,
     SemanticConfig, HOST_SCRIPT_EXTENSIONS, PROBE_BUDGET,
 };
 
@@ -273,7 +273,7 @@ pub fn engine(root: &Path) -> Result<Box<dyn SemanticEngine>> {
 /// Turns the manifest's `config` into the one the server for `root` runs
 /// with: the resolved command and its args, then [`add_project_settings`].
 fn prepare(config: &mut SemanticConfig, root: &Path) -> Result<()> {
-    let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS)?;
+    let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS, root)?;
     let mut args = resolved.prefix_args;
     args.extend(config.args.iter().cloned());
     g_mesh_plugin_sdk::log_line!(
@@ -370,9 +370,15 @@ fn add_project_settings(config: &mut SemanticConfig, root: &Path, entry: &Path, 
 ///
 /// `script_extensions` is [`HOST_SCRIPT_EXTENSIONS`] in production; it is a
 /// parameter so tests can exercise the Windows spellings from any host.
-fn resolve(command: &Path, script_extensions: &[&str]) -> Result<Resolved> {
+/// `root` is the indexed project: see [`outside_root`].
+fn resolve(command: &Path, script_extensions: &[&str], root: &Path) -> Result<Resolved> {
+    let search = std::env::var_os("PATH");
+    let candidates = candidates(command, script_extensions, lsp::servers_dir().as_deref())
+        .into_iter()
+        .filter_map(|candidate| outside_root(candidate, root, search.as_deref()))
+        .collect();
     lsp::resolve(
-        candidates(command, script_extensions, lsp::servers_dir().as_deref()),
+        candidates,
         PROBE_BUDGET,
         "pyright",
         "Install it with `g-mesh servers install python` (or `npm install -g pyright` so \
@@ -936,7 +942,7 @@ mod tests {
     /// instead of [`cache_dir`].
     fn prepared_with_cache(root: &Path, cache: &Path) -> SemanticConfig {
         let mut config = shipped_config();
-        let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS).expect("a pyright to run");
+        let resolved = resolve(&config.command, HOST_SCRIPT_EXTENSIONS, root).expect("a pyright to run");
         let mut args = resolved.prefix_args;
         args.extend(config.args.iter().cloned());
         let entry = server_entry(&resolved.command, &args);
@@ -1259,12 +1265,148 @@ def run(loader: SafeLoader) -> None:
         assert_eq!(capabilities["receiver_calls_structural"].as_str(), Some("unresolved"));
     }
 
+    /// The PATH candidates of the shipped command, filtered by `outside_root`
+    /// against `root` over the `PATH` made of `dirs`.
+    fn on_path(root: &Path, dirs: &[&Path]) -> Vec<Candidate> {
+        let search = std::env::join_paths(dirs).unwrap();
+        candidates(Path::new(SERVER_BIN), HOST_SCRIPT_EXTENSIONS, None)
+            .into_iter()
+            .filter_map(|candidate| outside_root(candidate, root, Some(&search)))
+            .collect()
+    }
+
+    /// A `pyright` and a `pyright-langserver` in `dir`; the langserver's path.
+    fn fake_pyright(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let suffix = std::env::consts::EXE_SUFFIX;
+        std::fs::write(dir.join(format!("{CLI_BIN}{suffix}")), "").unwrap();
+        let server = dir.join(format!("{SERVER_BIN}{suffix}"));
+        std::fs::write(&server, "").unwrap();
+        server
+    }
+
+    /// A pyright found only in a `PATH` entry under the indexed root leaves no
+    /// candidate: it is neither probed nor run.
+    ///
+    /// Control: `outside_root` returns the candidate unchanged.
+    #[test]
+    fn a_pyright_found_only_under_the_root_is_not_a_candidate() {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path().join("project");
+        let project_bin = root.join("node_modules/.bin");
+        fake_pyright(&project_bin);
+
+        assert_eq!(on_path(&root, &[&project_bin]), Vec::new());
+    }
+
+    /// A later `PATH` entry outside the root wins, run by absolute path and
+    /// probed through the `pyright` beside it.
+    ///
+    /// Control: `outside_root` takes the first existing file, not the first
+    /// one outside the root; or leaves `command` bare.
+    #[test]
+    fn a_later_path_entry_outside_the_root_wins_by_absolute_path() {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path().join("project");
+        let project_bin = root.join("node_modules/.bin");
+        fake_pyright(&project_bin);
+        let outside = guard.path().join("global");
+        let server = fake_pyright(&outside);
+
+        let found = on_path(&root, &[&project_bin, &outside]);
+
+        assert!(!found.is_empty(), "{found:?}");
+        for candidate in &found {
+            assert_eq!(candidate.command, server);
+            assert_eq!(candidate.probe.0, outside.join(format!("{CLI_BIN}{}", std::env::consts::EXE_SUFFIX)));
+        }
+    }
+
+    /// A server whose `pyright` twin is not in its own directory is no
+    /// candidate; the twin is not taken from a later `PATH` entry.
+    ///
+    /// Control: `outside_root` searches `PATH` again for a bare probe.
+    #[test]
+    fn a_langserver_without_its_pyright_beside_it_is_not_a_candidate() {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path().join("project");
+        let lone = guard.path().join("lone");
+        std::fs::create_dir_all(&lone).unwrap();
+        std::fs::write(lone.join(format!("{SERVER_BIN}{}", std::env::consts::EXE_SUFFIX)), "").unwrap();
+        let other = guard.path().join("other");
+        fake_pyright(&other);
+
+        assert_eq!(on_path(&root, &[&lone, &other]), Vec::new());
+    }
+
+    /// A `PATH` directory outside the root whose pyright links into the root,
+    /// and a root reached through a symlink, are both under the root.
+    ///
+    /// Control: `outside_root` tests only the directory, not the file found
+    /// in it, or does not canonicalise `root`.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_into_the_root_is_under_the_root() {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path().join("project");
+        let project_bin = root.join("node_modules/.bin");
+        let real = fake_pyright(&project_bin);
+        let outside = guard.path().join("global");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&real, outside.join(SERVER_BIN)).unwrap();
+        std::os::unix::fs::symlink(project_bin.join(CLI_BIN), outside.join(CLI_BIN)).unwrap();
+        assert_eq!(on_path(&root, &[&outside]), Vec::new());
+
+        let alias = guard.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert_eq!(on_path(&alias, &[&project_bin]), Vec::new());
+    }
+
+    /// A relative `PATH` entry is never used: it resolves against whatever
+    /// directory the server starts in; the fixture is a pyright in a
+    /// relative directory of the current directory.
+    ///
+    /// Control: `outside_root` drops its `dir.is_absolute()` test.
+    #[test]
+    fn a_relative_path_entry_is_never_used() {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path().join("project");
+        let relative = Path::new("pyright-relative-entry");
+        fake_pyright(relative);
+        let found = on_path(&root, &[relative]);
+        let _ = std::fs::remove_dir_all(relative);
+        assert_eq!(found, Vec::new());
+    }
+
+    /// A managed copy or a path the manifest names is run as given, whether or
+    /// not it lies under the root.
+    ///
+    /// Control: `outside_root` applies the `PATH` search to every candidate.
+    #[test]
+    fn a_managed_or_manifest_path_candidate_is_unchanged() {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path().join("project");
+        let servers = root.join("servers");
+        let script = servers.join("pyright/1.0.0").join(MANAGED_PYRIGHT.script);
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        let node = servers.join("node/bin/node");
+        let managed =
+            g_mesh_plugin_sdk_lsp::npm_managed_candidates(&servers, &MANAGED_PYRIGHT, |_| node.clone());
+        let named = candidates(&root.join(SERVER_BIN), &[], None);
+        for candidate in managed.iter().chain(&named) {
+            assert_eq!(outside_root(candidate.clone(), &root, None).as_ref(), Some(candidate));
+        }
+        assert!(!managed.is_empty() && !named.is_empty(), "{managed:?} {named:?}");
+    }
+
     /// And the whole resolution says what to do about it rather than only
     /// that it failed.
     #[test]
     fn nothing_usable_names_the_remedy() {
         let command = Path::new("/nonexistent/pyright-langserver");
-        let err = resolve(command, HOST_SCRIPT_EXTENSIONS).expect_err("must not resolve");
+        let err = resolve(command, HOST_SCRIPT_EXTENSIONS, Path::new("/nonexistent/project"))
+            .expect_err("must not resolve");
         let message = format!("{err:#}");
         assert!(message.contains("npm install -g pyright"), "{message}");
         // The candidate is rendered by `Path::display()` from what `cli_twin`

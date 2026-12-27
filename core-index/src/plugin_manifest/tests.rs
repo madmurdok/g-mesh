@@ -1208,7 +1208,7 @@ fn discovered_plugins_answer_the_language_trait_as_their_own_lookups_do() {
     }
 
     let missing: Vec<&str> = missing(&discovered).iter().map(|entry| entry.language).collect();
-    assert_eq!(missing, ["typescript", "rust"]);
+    assert_eq!(missing, ["typescript", "rust", "gdscript"]);
     assert_eq!(absent_for_path(&discovered, "pkg/Stubs.PYI"), None);
     assert_eq!(absent_for_path(&discovered, "src/lib.rs").map(|entry| entry.language), Some("rust"));
 }

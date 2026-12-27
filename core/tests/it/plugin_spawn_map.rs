@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PLUGINS: [&str; 4] = ["typescript", "rust", "python", "go"];
+const PLUGINS: [&str; 5] = ["typescript", "rust", "python", "gdscript", "go"];
 
 const MAP: &str = "scripts/test-plugin-spawns.txt";
 

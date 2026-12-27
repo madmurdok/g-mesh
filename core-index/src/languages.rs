@@ -103,6 +103,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry { language: "rust", extensions: &[".rs"], exclude_dirs: &["target"] },
     CatalogueEntry { language: "go", extensions: &[".go"], exclude_dirs: &["vendor", "testdata"] },
+    CatalogueEntry { language: "gdscript", extensions: &[".gd"], exclude_dirs: &[".godot"] },
 ];
 
 /// The catalogue entry for `language`, whether or not its plugin is present.

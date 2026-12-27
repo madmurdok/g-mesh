@@ -120,3 +120,4 @@ Each decision made from here on gets its own file, added as a row here.
 | 0047 | [A container scope is resolved through an ancestor's re-export when the plugin sends its segments](0047-scope-resolved-through-ancestor-reexport.md) | Accepted |
 | 0048 | [A prose query's low-similarity sentence comes from a learned model on the fitted stack; a name query keeps the floors](0048-learned-prose-verdict.md) | Accepted |
 | 0049 | [TypeScript's semantic tier runs the native server first, told apart from vtsls by its probe, and binds overloads through `signatureHelp`](0049-typescript-native-server-first.md) | Accepted |
+| 0050 | [An on-demand server's empty answer is deferred by the edit clock, not by its progress](0050-on-demand-deferral-reads-the-edit-clock.md) | Accepted |

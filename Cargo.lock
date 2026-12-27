@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-base"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-embed"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-index"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-manifest"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "serde",
  "toml",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-mcp"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -850,8 +850,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "g-mesh-plugin-gdscript"
+version = "4.43.0"
+dependencies = [
+ "anyhow",
+ "g-mesh-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tree-sitter",
+ "tree-sitter-gdscript",
+]
+
+[[package]]
 name = "g-mesh-plugin-python"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -868,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-rust"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -886,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-sdk"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -902,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-sdk-lsp"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -917,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-plugin-typescript"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "anyhow",
  "g-mesh-manifest",
@@ -934,14 +948,14 @@ dependencies = [
 
 [[package]]
 name = "g-mesh-walk"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "ignore",
 ]
 
 [[package]]
 name = "g-mesh-wire"
-version = "4.42.0"
+version = "4.43.0"
 dependencies = [
  "schemars",
  "serde",
@@ -2499,6 +2513,16 @@ dependencies = [
  "regex-syntax",
  "serde_json",
  "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-gdscript"
+version = "6.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7a37fe8c0a10c0c39ecd5b2f7db53933f691488f5572409a4d3c0dfeb3f6108"
+dependencies = [
+ "cc",
  "tree-sitter-language",
 ]
 

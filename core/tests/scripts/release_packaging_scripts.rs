@@ -457,7 +457,7 @@ fn the_cargo_bundle_refuses_a_language_it_does_not_bundle() {
         let output = bundle.run(language_arg, HOST);
         assert_eq!(output.status.code(), Some(1), "{language_arg:?}\n{}", describe(&output));
         assert!(
-            stderr_of(&output).contains("usage: bundle-cargo-plugin.sh <rust|python>"),
+            stderr_of(&output).contains("usage: bundle-cargo-plugin.sh <rust|python|gdscript>"),
             "{language_arg:?}\n{}",
             describe(&output)
         );
@@ -792,21 +792,27 @@ fn write_fake_plugin(dir: &Path, lang: &str, target: &str) {
 
 /// A `dist/` holding a complete fake release for `FAKE_VERSION`: for every
 /// `--list` target, the main archive (stand-in binaries, the real layout) and
-/// one asset per `--plugins` language packed from the same stage, each with
-/// its `.sha256`. Needs `zip` for the Windows archive.
+/// one asset per `--plugins` language, each with its `.sha256`. A `--bundled`
+/// language's asset is packed from the main archive's stage, an optional
+/// one's from a stage the main archive does not carry. Needs `zip` for the
+/// Windows archive.
 fn fake_release_dist() -> tempfile::TempDir {
     let dist = tempfile::tempdir().expect("failed to create a scratch dist");
     let work = tempfile::tempdir().expect("failed to create a scratch stage root");
     let plugins = build_targets_query(&["--plugins"]);
+    let bundled = build_targets_query(&["--bundled"]);
     for target in build_targets_query(&["--list"]) {
         let stem = main_stem(&target);
         let stage = work.path().join(&stem);
+        let optional_stage = work.path().join("optional").join(&stem);
         let core = if target.contains("-windows-") { "g-mesh.exe" } else { "g-mesh" };
         write_executable(&stage.join(core), "core\n");
         for lang in &plugins {
-            write_fake_plugin(&stage.join("plugins"), lang, &target);
+            let plugins_dir =
+                if bundled.contains(lang) { stage.join("plugins") } else { optional_stage.join("plugins") };
+            write_fake_plugin(&plugins_dir, lang, &target);
             let asset = plugin_asset_name(lang, &target);
-            tar_gz(&dist.path().join(&asset), &stage.join("plugins"), lang);
+            tar_gz(&dist.path().join(&asset), &plugins_dir, lang);
             write_sha256(dist.path(), &asset);
         }
         let archive = main_archive_name(&target);
@@ -874,7 +880,7 @@ fn asset_names_list_the_main_pair_then_one_pair_per_plugin_in_plugins_order() {
         assert_eq!(build_targets_query(&["--asset-names", &target]), expected, "--asset-names {target}");
         expected_all.extend(expected);
     }
-    assert_eq!(expected_all.len(), 40, "4 targets x (1 + 4 plugins) x 2");
+    assert_eq!(expected_all.len(), 48, "4 targets x (1 + 5 plugins) x 2");
     assert_eq!(build_targets_query(&["--asset-names"]), expected_all);
 }
 
@@ -891,17 +897,23 @@ fn a_windows_plugin_asset_is_a_tar_gz_beside_a_zip_main_archive() {
 }
 
 /// Behaviour 11: every language core catalogues (and prints an install
-/// command for) is bundled and published as an asset, and nothing else is.
+/// command for) is published as an asset, and nothing else is; the main
+/// archive bundles every one of them but the optional `gdscript`, in
+/// `--plugins` order.
 ///
-/// Control: drop `python` from `BUNDLED_PLUGINS` - this fails.
+/// Control: drop `python` from `PLUGINS` - this fails; mark python
+/// `optional` - this fails on `--bundled`.
 #[test]
 fn bundled_plugins_are_the_catalogue_languages() {
-    let bundled = build_targets_query(&["--plugins"]);
-    let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
-    assert_eq!(bundled_set.len(), bundled.len(), "duplicate language in --plugins: {bundled:?}");
+    let published = build_targets_query(&["--plugins"]);
+    let published_set: BTreeSet<String> = published.iter().cloned().collect();
+    assert_eq!(published_set.len(), published.len(), "duplicate language in --plugins: {published:?}");
     let catalogue: BTreeSet<String> =
         g_mesh::languages::CATALOGUE.iter().map(|entry| entry.language.to_owned()).collect();
-    assert_eq!(bundled_set, catalogue);
+    assert_eq!(published_set, catalogue);
+    let bundled = build_targets_query(&["--bundled"]);
+    let expected: Vec<String> = published.iter().filter(|lang| *lang != "gdscript").cloned().collect();
+    assert_eq!(bundled, expected, "--bundled is every --plugins language but gdscript");
 }
 
 /// `--plugins cargo` and `--plugins go` split `--plugins` into its two build
@@ -933,6 +945,42 @@ fn plugins_of_a_kind_split_the_plugin_list_by_how_each_is_built() {
     }
 }
 
+/// An optional plugin is still a plugin of its build kind: `--plugins cargo`
+/// lists `gdscript`, which `--bundled` does not, because the build kind is the
+/// second field of a `PLUGINS` entry and the delivery the third.
+///
+/// Control: make `plugins_of_kind` read the last field as the kind - `--plugins
+/// cargo` then lists nothing and this fails.
+#[test]
+fn an_optional_plugin_is_listed_by_its_build_kind_but_not_as_bundled() {
+    assert!(build_targets_query(&["--plugins", "cargo"]).contains(&"gdscript".to_string()));
+    assert!(!build_targets_query(&["--plugins", "go"]).contains(&"gdscript".to_string()));
+    assert!(!build_targets_query(&["--bundled"]).contains(&"gdscript".to_string()));
+    assert!(build_targets_query(&["--bundled"]).contains(&"python".to_string()));
+}
+
+/// A `PLUGINS` entry without a delivery is refused at load, for every flag,
+/// naming the entry.
+///
+/// Control: drop the `*)` arm of the delivery `case` - the entry is accepted
+/// as not bundled and this fails.
+#[test]
+fn a_plugins_entry_without_a_delivery_is_refused() {
+    let root = build_targets_root();
+    let script = root.path().join("scripts/build-targets.sh");
+    let text = fs::read_to_string(&script).unwrap();
+    assert!(text.contains("\tgdscript:cargo:optional\n"), "the PLUGINS entry this test edits moved");
+    fs::write(&script, text.replace("\tgdscript:cargo:optional\n", "\tgdscript:cargo\n")).unwrap();
+    let output = Command::new("bash").arg(&script).arg("--bundled").output().expect("failed to run bash");
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert!(
+        stderr_of(&output).contains("PLUGINS entry 'gdscript:cargo' has no delivery"),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(stdout_of(&output), "", "{}", describe(&output));
+}
+
 /// A kind that is neither `cargo` nor `go` is refused, printing no language.
 ///
 /// Control: drop the kind `case` in `plugins_of_kind` - an unknown kind prints
@@ -949,9 +997,11 @@ fn plugins_of_an_unknown_kind_are_refused() {
     assert_eq!(stdout_of(&output), "", "{}", describe(&output));
 }
 
-/// Behaviour 12: `build_one` writes one asset per bundled language whose only
-/// top-level entry is `<lang>/`, holding exactly the staged
-/// `plugins/<lang>/` files byte for byte, with a `.sha256` naming it.
+/// Behaviour 12: `build_one` writes one asset per published language whose
+/// only top-level entry is `<lang>/`, holding exactly the staged
+/// `plugins/<lang>/` files byte for byte (the main stage for a bundled
+/// language, `<stage>.optional` for an optional one), with a `.sha256`
+/// naming it.
 ///
 /// Control: tar `-C "$stage_dir" "plugins/$lang"` in `make_plugin_asset` - the
 /// entries start with `plugins/` and this fails.
@@ -961,8 +1011,11 @@ fn build_targets_packs_each_plugin_asset_as_its_staged_language_directory() {
     let output = run_build_targets(root.path(), true, ALL_PLUGINS_LISTED);
     assert!(output.status.success(), "{}", describe(&output));
     let dist = root.path().join("dist");
-    let stage = dist.join(main_stem(HOST)).join("plugins");
+    let bundled = build_targets_query(&["--bundled"]);
     for lang in build_targets_query(&["--plugins"]) {
+        let stem =
+            if bundled.contains(&lang) { main_stem(HOST) } else { format!("{}.optional", main_stem(HOST)) };
+        let stage = dist.join(stem).join("plugins");
         let asset = plugin_asset_name(&lang, HOST);
         let path = dist.join(&asset);
         let entries = tar_entries(&path);
@@ -998,12 +1051,12 @@ fn prepare_release_assets_blesses_a_complete_release_with_plugin_assets() {
     let output = run_prepare(dist.path());
     assert!(output.status.success(), "{}", describe(&output));
     assert!(
-        stdout_of(&output).contains("4 target(s) x (1 + 4 plugin(s)) = 20 archives"),
+        stdout_of(&output).contains("4 target(s) x (1 + 5 plugin(s)) = 24 archives"),
         "{}",
         describe(&output)
     );
     let sums = fs::read_to_string(dist.path().join("SHA256SUMS")).unwrap();
-    assert_eq!(sums.lines().count(), 20, "{sums}");
+    assert_eq!(sums.lines().count(), 24, "{sums}");
     for target in build_targets_query(&["--list"]) {
         for lang in build_targets_query(&["--plugins"]) {
             let asset = plugin_asset_name(&lang, &target);
@@ -1154,10 +1207,34 @@ fn prepare_release_assets_refuses_a_plugin_asset_not_identical_to_the_main_archi
     );
 }
 
-/// A stage whose `g-mesh` stand-in passes the bundled leg's checks. While
-/// `$G_MESH_PLUGIN_ROOTS_OVERRIDE` is set, its reindex prints the real
-/// binary's "<lang> has no plugin installed" line for each bundled language
-/// with no `<lang>/plugin.toml` under it, and still exits 0.
+/// An optional plugin ships only as its own asset: a main archive that also
+/// carries `plugins/gdscript/` is refused, naming the asset.
+///
+/// Control: replace the `die` on an existing `plugins/$lang` of an optional
+/// plugin with `true` - the release is blessed and this fails.
+#[test]
+fn prepare_release_assets_refuses_an_optional_plugin_in_the_main_archive() {
+    let dist = fake_release_dist();
+    let archive = main_archive_name(HOST);
+    let scratch = tempfile::tempdir().unwrap();
+    untar_gz(&dist.path().join(&archive), scratch.path());
+    write_fake_plugin(&scratch.path().join(main_stem(HOST)).join("plugins"), "gdscript", HOST);
+    tar_gz(&dist.path().join(&archive), scratch.path(), &main_stem(HOST));
+    write_sha256(dist.path(), &archive);
+    assert_prepare_refuses(
+        dist.path(),
+        &format!(
+            "{archive} carries plugins/gdscript/, but gdscript is an optional plugin shipped only as {}",
+            plugin_asset_name("gdscript", HOST)
+        ),
+    );
+}
+
+/// A stage holding every `--bundled` plugin, whose `g-mesh` stand-in passes
+/// the bundled leg's checks. While `$G_MESH_PLUGIN_ROOTS_OVERRIDE` is set, its
+/// reindex prints the real binary's "<lang> has no plugin installed" line for
+/// each published language with a fixture directory in the project and no
+/// `<lang>/plugin.toml` under the override, and still exits 0.
 fn asset_smoke_stage() -> tempfile::TempDir {
     let stage = tempfile::tempdir().expect("failed to create a scratch stage");
     let langs = build_targets_query(&["--plugins"]).join(" ");
@@ -1167,6 +1244,7 @@ fn asset_smoke_stage() -> tempfile::TempDir {
             r#"#!/bin/sh
 if [ -n "${{G_MESH_PLUGIN_ROOTS_OVERRIDE:-}}" ]; then
 	for lang in {langs}; do
+		[ -d "$lang" ] || continue
 		[ -f "$G_MESH_PLUGIN_ROOTS_OVERRIDE/$lang/plugin.toml" ] ||
 			echo "g-mesh: $lang has no plugin installed - 1 file(s) not indexed; install it with \`g-mesh plugins install $lang\`" >&2
 	done
@@ -1175,7 +1253,9 @@ echo 'index: 5 nodes, 3 edges'
 "#
         ),
     );
-    write_executable(&stage.path().join("plugins/typescript/g-mesh-plugin-typescript"), "#!/bin/sh\n");
+    for lang in build_targets_query(&["--bundled"]) {
+        write_fake_plugin(&stage.path().join("plugins"), &lang, HOST);
+    }
     stage
 }
 
@@ -1565,12 +1645,12 @@ fn plugin_languages_listed_on(line: &str, languages: &[String]) -> Vec<String> {
 /// release.yml reads the plugin list from `build-targets.sh --plugins`: no
 /// line of it lists two or more plugin languages itself.
 ///
-/// Control: restore `foreach ($lang in @('typescript', 'go', 'rust', 'python'))`
+/// Control: restore `foreach ($lang in @('typescript', 'go', 'rust', 'python', 'gdscript'))`
 /// in the install-latest job - this fails.
 #[test]
 fn the_release_workflow_lists_no_plugin_languages_of_its_own() {
     let languages = build_targets_query(&["--plugins"]);
-    let probe = "foreach ($lang in @('typescript', 'go', 'rust', 'python')) {";
+    let probe = "foreach ($lang in @('typescript', 'go', 'rust', 'python', 'gdscript')) {";
     assert_eq!(
         plugin_languages_listed_on(probe, &languages).len(),
         languages.len(),

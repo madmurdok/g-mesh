@@ -459,15 +459,36 @@ mod tests {
         );
     }
 
+    /// `scripts/build-targets.sh`'s `PLUGINS` entries (`<language>:<kind>:<delivery>`)
+    /// as `(language, delivery)` pairs.
+    fn plugin_deliveries() -> Vec<(String, String)> {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/build-targets.sh");
+        let text = fs::read_to_string(&script).unwrap().replace("\r\n", "\n");
+        let start =
+            text.find("\nPLUGINS=(\n").expect("build-targets.sh declares PLUGINS=(") + "\nPLUGINS=(\n".len();
+        let end = start + text[start..].find("\n)").expect("PLUGINS=( is closed");
+        text[start..end]
+            .lines()
+            .map(|line| {
+                let fields: Vec<&str> = line.trim().split(':').collect();
+                assert_eq!(fields.len(), 3, "PLUGINS entry {line:?}");
+                (fields[0].to_string(), fields[2].to_string())
+            })
+            .collect()
+    }
+
     /// Every bundled language plugin is named in the snippet's heading, so a
     /// new plugin cannot ship with guidance that says its projects are out of
-    /// scope.
+    /// scope. An optional plugin is not named: the snippet goes to people who
+    /// may not have installed it. Every manifest under `plugins/` needs a
+    /// `PLUGINS` entry, so a new plugin cannot skip the check by having none.
     #[test]
     fn snippet_heading_names_every_bundled_plugin_language() {
         let heading = AGENTS_MD_SNIPPET.lines().next().unwrap().to_lowercase();
         let words: Vec<&str> =
             heading.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+        let deliveries = plugin_deliveries();
 
         let mut languages = Vec::new();
         for entry in fs::read_dir(&plugins).unwrap() {
@@ -477,6 +498,14 @@ mod tests {
             }
             let parsed: toml::Value = toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
             let language = parsed["plugin"]["language"].as_str().unwrap().to_lowercase();
+            let delivery = deliveries
+                .iter()
+                .find(|(listed, _)| *listed == language)
+                .map(|(_, delivery)| delivery.as_str())
+                .unwrap_or_else(|| panic!("{language:?} has no PLUGINS entry in scripts/build-targets.sh"));
+            if delivery != "bundled" {
+                continue;
+            }
             assert!(
                 words.contains(&language.as_str()),
                 "{} declares language {language:?}, which the snippet heading {heading:?} does not name",

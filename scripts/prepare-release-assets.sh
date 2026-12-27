@@ -37,12 +37,15 @@
 #     prefix in there would break verification for everyone downstream)
 #   - an unexpected archive: a leftover from another version means the
 #     directory is not one clean release
-#   - an archive count other than targets x (1 + bundled plugins), with both
+#   - an archive count other than targets x (1 + published plugins), with both
 #     factors taken from build-targets.sh (`--list`, `--plugins`)
 #   - a plugin asset that is not exactly `<language>/plugin.toml` plus the one
 #     binary that manifest's `command` names, whose manifest does not say
-#     `language = "<language>"`, or whose files are not byte-identical to
-#     `plugins/<language>/` inside the main archive of the same target
+#     `language = "<language>"`, or, for a bundled plugin (`--bundled`), whose
+#     files are not byte-identical to `plugins/<language>/` inside the main
+#     archive of the same target
+#   - a main archive carrying `plugins/<language>/` for an optional plugin
+#     (in `--plugins` but not in `--bundled`)
 #
 # It deliberately does NOT check that the binaries inside work: that is what
 # the smoke tests in build-targets.sh and scripts/release-smoke.sh are for.
@@ -152,9 +155,11 @@ while IFS= read -r line; do
 		plugins+=("$line")
 	fi
 done < <(bash "$REPO_ROOT/scripts/build-targets.sh" --plugins)
+bundled=" $(bash "$REPO_ROOT/scripts/build-targets.sh" --bundled | tr '\n' ' ')" ||
+	die "could not read build-targets.sh --bundled"
 
 # Asserted separately from the name list, so that dropping a language from
-# BUNDLED_PLUGINS (and with it from the build and the names) still shows up as
+# PUBLISHED_PLUGINS (and with it from the build and the names) still shows up as
 # a different number here.
 expected_archives=$((${#targets[@]} * (1 + ${#plugins[@]})))
 log "${#targets[@]} target(s) x (1 + ${#plugins[@]} plugin(s)) = $expected_archives archives"
@@ -238,6 +243,14 @@ for target in "${targets[@]}"; do
 			die "$asset's plugin.toml command names '$exe', which is not the binary beside it"
 
 		bundled_dir="$main_dir/$main_stem/plugins/$lang"
+		case "$bundled" in
+		*" $lang "*) ;;
+		*)
+			[ ! -e "$bundled_dir" ] || die "$main_archive carries plugins/$lang/, but $lang is an optional plugin shipped only as $asset"
+			log "plugin asset $asset is optional; $main_archive carries no plugins/$lang/"
+			continue
+			;;
+		esac
 		[ -d "$bundled_dir" ] || die "$main_archive carries no plugins/$lang/ to compare $asset with"
 		[ "$(files_under "$plugin_dir/$lang")" = "$(files_under "$bundled_dir")" ] ||
 			die "$asset and plugins/$lang/ in $main_archive hold different files"

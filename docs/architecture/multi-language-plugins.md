@@ -2970,6 +2970,15 @@ to "is anything in flight now" (GM-289's rule 1) it reports **0 edges in
 rejected zero settle it is the **only** test in the file that fails - no
 pre-existing test catches that, which is why it had to be written.
 
+> **Withdrawn in part by [ADR 0050](../adr/0050-on-demand-deferral-reads-the-edit-clock.md).**
+> An on-demand server's empty answer is now deferred only within one settle
+> of the last edit, open progress or not, and re-asked once that settle has
+> passed. The guarantee above no longer holds: `on-demand` in front of a
+> server whose start-up sequence outlasts the edit window can record "no
+> target" where `indexed` would not. The test named above still passes
+> because its sequence ends inside the window; its control is now the
+> on-demand branch of `LspClient::may_be_stale` returning `false`.
+
 **What it saves, measured.** The Python conformance arm run eight times per
 value, interleaved in one process so both arms see the same machine, with
 `assert_conformant()` on every run - so the faster arm is provably not the one

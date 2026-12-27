@@ -14,11 +14,11 @@ from the rest without downloading the log. GM-539 also needs units it can
 select by changed paths.
 
 ## Decision
-We split the suite into 13 named sections, each a nextest filterset over the
+We split the suite into 14 named sections, each a nextest filterset over the
 whole workspace, held in `scripts/test-sections.sh`: `core-it`,
 `core-scripts`, `core-mcp`, `core-daemon`, `core-cli`, `core-graph`,
 `core-rest`, `sdk`, `sdk-lsp`, `plugin-typescript`, `plugin-rust`, `plugin-python`,
-`wire` (which also holds `g-mesh-walk` and `g-mesh-manifest`, the other leaf
+`plugin-gdscript`, `wire` (which also holds `g-mesh-walk` and `g-mesh-manifest`, the other leaf
 crates the rest build on). Core's integration tests are two binaries: `core-scripts` is
 `binary_id(g-mesh::scripts)` (tests whose subject is a file under
 `scripts/`), and `core-it` is the rest of core's `kind(test)`, so a new test

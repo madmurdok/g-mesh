@@ -10,6 +10,11 @@ answer (for TypeScript/JavaScript, e.g. the members of an `import * as ns`
 namespace import). See `REQUIREMENTS.md` and `docs/architecture/g-mesh-v1.md`
 for the full design.
 
+GDScript (Godot) is an optional plugin, published with every release but not
+in the main archive. Add it with `g-mesh plugins install gdscript` and restart
+the daemon (`g-mesh stop`). Re-installing or upgrading g-mesh replaces the
+install directory, so run that command again after each upgrade.
+
 ## Layout
 
 The repository is one cargo workspace (`Cargo.toml` at the root), so

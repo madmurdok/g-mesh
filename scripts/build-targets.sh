@@ -14,8 +14,10 @@
 #   scripts/build-targets.sh x86_64-apple-darwin  # one explicit target
 #   scripts/build-targets.sh --list               # the four supported triples
 #   scripts/build-targets.sh --version            # version the artifacts are named after
-#   scripts/build-targets.sh --plugins [cargo|go] # the bundled plugin languages,
+#   scripts/build-targets.sh --plugins [cargo|go] # the published plugin languages,
 #                                                 # all or of one build kind
+#   scripts/build-targets.sh --bundled            # the plugin languages of the
+#                                                 # main archive
 #   scripts/build-targets.sh --asset-names [target...]
 #                                                 # names a full release publishes
 #   scripts/build-targets.sh --stage-dir <target>
@@ -76,7 +78,7 @@
 #
 # PLUGIN ASSETS
 #
-# Beside each main archive, one asset per language in BUNDLED_PLUGINS:
+# Beside each main archive, one asset per language in PUBLISHED_PLUGINS:
 #
 #   g-mesh-plugin-<language>-v<version>-<target>.tar.gz   (.tar.gz on every
 #                                                         target, Windows too)
@@ -85,9 +87,12 @@
 # Each one is the staged `plugins/<language>/` directory byte for byte, with
 # `<language>/` as its only top-level entry (`plugin.toml` + the plugin
 # binary), so unpacking it into a plugin root reproduces the bundled layout.
-# It is archived from the same stage as the main archive, never rebuilt, and
-# scripts/prepare-release-assets.sh checks that its files are identical to
-# `plugins/<language>/` inside the main archive of the same target.
+# A bundled plugin's asset is archived from the same stage as the main
+# archive, never rebuilt, and scripts/prepare-release-assets.sh checks that its
+# files are identical to `plugins/<language>/` inside the main archive of the
+# same target. An optional plugin is staged into `<stage>.optional/plugins/`
+# instead, ships only as its asset, and the main archive has no
+# `plugins/<language>/`.
 #
 # The JS/TS plugin is not optional dressing: core cannot index a TypeScript
 # project without one, so an archive missing it is not a release artifact.
@@ -123,30 +128,59 @@ SUPPORTED_TARGETS=(
 	x86_64-pc-windows-msvc
 )
 
-# Every language whose plugin is bundled into the main archive and published
-# as its own plugin asset, as <language>:<kind>. The kind is how the plugin is
-# built: `cargo` is a cargo workspace crate under plugins/<language> with its
-# own version, `go` a Go module. This is the one plugin list: scripts and
-# workflows read it through `--plugins`. Both the bundling step and
-# `--asset-names` iterate it, so the two cannot list different languages. It
-# must name the same languages as core's `languages::CATALOGUE`, so that every
-# `install_command()` core prints has an asset behind it.
+# Every language whose plugin is published as its own plugin asset, as
+# <language>:<kind>:<delivery>. The kind is how the plugin is built: `cargo` is
+# a cargo workspace crate under plugins/<language> with its own version, `go` a
+# Go module. The delivery is `bundled` for a plugin the main archive carries
+# and `optional` for one a person adds with `g-mesh plugins install
+# <language>`. This is the one plugin list, read in two meanings:
+#   --plugins [kind]  every published plugin (PUBLISHED_PLUGINS). It must name
+#                     the same languages as core's `languages::CATALOGUE`, so
+#                     that every `install_command()` core prints has an asset
+#                     behind it, and `--asset-names` iterates it.
+#   --bundled         the plugins of the main archive (BUNDLED_PLUGINS).
 PLUGINS=(
-	typescript:cargo
-	go:go
-	rust:cargo
-	python:cargo
+	typescript:cargo:bundled
+	go:go:bundled
+	rust:cargo:bundled
+	python:cargo:bundled
+	gdscript:cargo:optional
 )
-BUNDLED_PLUGINS=("${PLUGINS[@]%%:*}")
+PUBLISHED_PLUGINS=("${PLUGINS[@]%%:*}")
+BUNDLED_PLUGINS=()
+for _entry in "${PLUGINS[@]}"; do
+	case "${_entry##*:}" in
+	bundled) BUNDLED_PLUGINS+=("${_entry%%:*}") ;;
+	optional) ;;
+	*) echo "build-targets: PLUGINS entry '$_entry' has no delivery (bundled or optional)" >&2 && exit 1 ;;
+	esac
+done
+unset _entry
 
 # Prints the languages of PLUGINS whose kind is $1, or all of them for no $1.
 plugins_of_kind() {
-	local entry
+	local entry kind
 	case "${1:-}" in "" | cargo | go) ;; *) die "unknown plugin kind '$1' (try cargo, go)" ;; esac
 	for entry in "${PLUGINS[@]}"; do
-		[ -z "${1:-}" ] || [ "${entry#*:}" = "$1" ] || continue
+		kind="${entry#*:}"
+		kind="${kind%%:*}"
+		[ -z "${1:-}" ] || [ "$kind" = "$1" ] || continue
 		printf '%s\n' "${entry%%:*}"
 	done
+}
+
+# Succeeds when language $1 is in BUNDLED_PLUGINS.
+is_bundled() {
+	local lang
+	for lang in "${BUNDLED_PLUGINS[@]}"; do
+		[ "$lang" != "$1" ] || return 0
+	done
+	return 1
+}
+
+# The stage optional plugins are bundled into, beside the main stage $1.
+optional_stage_for() {
+	printf '%s.optional\n' "$1"
 }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -226,7 +260,7 @@ bundle_script_for() {
 	case "$1" in
 	typescript) echo "bundle-plugin.sh" ;;
 	go) echo "bundle-go-plugin.sh" ;;
-	rust | python) echo "bundle-cargo-plugin.sh" ;;
+	rust | python | gdscript) echo "bundle-cargo-plugin.sh" ;;
 	*) die "no bundle script for plugin language '$1'" ;;
 	esac
 }
@@ -329,20 +363,29 @@ build_one() {
 	if [ "${G_MESH_SKIP_PLUGIN_BUNDLE:-}" = "1" ]; then
 		echo "build-targets: WARNING: G_MESH_SKIP_PLUGIN_BUNDLE=1 - packaging $target with no plugins. The resulting archive CANNOT index anything and must not be published." >&2
 	else
-		local lang bundle_script
-		for lang in "${BUNDLED_PLUGINS[@]}"; do
+		# Optional plugins are staged into a sibling stage that only
+		# make_plugin_asset reads, so the main archive never carries them.
+		local lang bundle_script lang_stage optional_stage
+		optional_stage="$(optional_stage_for "$stage_dir")"
+		rm -rf "$optional_stage"
+		for lang in "${PUBLISHED_PLUGINS[@]}"; do
+			lang_stage="$stage_dir"
+			is_bundled "$lang" || lang_stage="$optional_stage"
 			log "bundling the $lang plugin for $target"
 			bundle_script="$(bundle_script_for "$lang")"
 			# bundle-cargo-plugin.sh serves several languages and takes the language first.
 			local lang_arg=()
 			[ "$bundle_script" != bundle-cargo-plugin.sh ] || lang_arg=("$lang")
-			CARGO_PROFILE="$CARGO_PROFILE" bash "$REPO_ROOT/scripts/$bundle_script" ${lang_arg[@]+"${lang_arg[@]}"} "$target" "$stage_dir/plugins"
+			CARGO_PROFILE="$CARGO_PROFILE" bash "$REPO_ROOT/scripts/$bundle_script" ${lang_arg[@]+"${lang_arg[@]}"} "$target" "$lang_stage/plugins"
 		done
-		# From the stage just bundled and before the main archive, so both
-		# carry the same bytes.
-		for lang in "${BUNDLED_PLUGINS[@]}"; do
+		# From the stage just bundled and before the main archive, so a
+		# bundled plugin's asset and its copy in the main archive carry the
+		# same bytes.
+		for lang in "${PUBLISHED_PLUGINS[@]}"; do
+			lang_stage="$stage_dir"
+			is_bundled "$lang" || lang_stage="$optional_stage"
 			log "plugin asset: $(plugin_asset_name_for "$target" "$version" "$lang")"
-			make_plugin_asset "$stage_dir" "$(plugin_asset_name_for "$target" "$version" "$lang")" "$lang"
+			make_plugin_asset "$lang_stage" "$(plugin_asset_name_for "$target" "$version" "$lang")" "$lang"
 		done
 	fi
 
@@ -426,6 +469,10 @@ main() {
 		plugins_of_kind "${2:-}"
 		return 0
 		;;
+	--bundled)
+		printf '%s\n' "${BUNDLED_PLUGINS[@]}"
+		return 0
+		;;
 	--asset-names)
 		shift
 		local asset_version asset_targets=("$@") asset_target archive asset_lang plugin_asset
@@ -437,10 +484,10 @@ main() {
 			archive="$(archive_name_for "$asset_target" "$asset_version")"
 			# Per target: the main archive and its checksum on the first two
 			# lines (consumers index them positionally), then one asset/checksum
-			# pair per plugin in BUNDLED_PLUGINS order. Every asset is on an odd
+			# pair per plugin in PUBLISHED_PLUGINS order. Every asset is on an odd
 			# line, its .sha256 on the even line after it.
 			printf '%s\n%s\n' "$archive" "$archive.sha256"
-			for asset_lang in "${BUNDLED_PLUGINS[@]}"; do
+			for asset_lang in "${PUBLISHED_PLUGINS[@]}"; do
 				plugin_asset="$(plugin_asset_name_for "$asset_target" "$asset_version" "$asset_lang")"
 				printf '%s\n%s\n' "$plugin_asset" "$plugin_asset.sha256"
 			done
@@ -460,7 +507,7 @@ main() {
 		return 0
 		;;
 	-*)
-		die "unknown flag: $1 (try --list, --version, --plugins, --asset-names, --stage-dir)"
+		die "unknown flag: $1 (try --list, --version, --plugins, --bundled, --asset-names, --stage-dir)"
 		;;
 	esac
 

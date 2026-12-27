@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Builds a bundled plugin that is a cargo binary in core's own workspace
-# (plugins/rust, plugins/python) for one release target and stages it, with a
+# Builds a plugin that is a cargo binary in core's own workspace
+# (plugins/rust, plugins/python, plugins/gdscript) for one release target and stages it, with a
 # manifest naming its own binary, as a `<language>/` plugin directory core can
 # discover next to its own executable.
 #
@@ -79,7 +79,8 @@ main() {
 	case "$LANGUAGE" in
 	rust) DISPLAY_NAME="Rust" ;;
 	python) DISPLAY_NAME="Python" ;;
-	*) die "usage: bundle-cargo-plugin.sh <rust|python> [target] [dest]" ;;
+	gdscript) DISPLAY_NAME="GDScript" ;;
+	*) die "usage: bundle-cargo-plugin.sh <rust|python|gdscript> [target] [dest]" ;;
 	esac
 	local plugin_dir="$REPO_ROOT/plugins/$LANGUAGE"
 	local target="${2:-}" dest="${3:-$REPO_ROOT/dist/plugins}"

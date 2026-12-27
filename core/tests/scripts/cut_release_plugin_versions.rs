@@ -4,7 +4,7 @@
 //! backwards, and must agree between `Cargo.toml` and `plugin.toml`.
 //!
 //! Each test builds a scratch git repository shaped like the workspace (core,
-//! `plugins/{rust,python,typescript,sdk,sdk-lsp}`, `wire`, `walk`, `manifest`, `plugin.toml`
+//! `plugins/{rust,python,typescript,gdscript,sdk,sdk-lsp}`, `wire`, `walk`, `manifest`, `plugin.toml`
 //! files and a hand-written `Cargo.lock`), commits it, tags it `v1.0.0`,
 //! commits an edit, then sources the script (its `main` is guarded for that)
 //! with `REPO_ROOT` pointed at the scratch repo and calls the check for
@@ -24,7 +24,7 @@ use std::process::{Command, Output};
 
 const TAG: &str = "v1.0.0";
 const RELEASE: &str = "1.1.0";
-const PLUGINS: [&str; 3] = ["rust", "python", "typescript"];
+const PLUGINS: [&str; 4] = ["rust", "python", "typescript", "gdscript"];
 
 /// The lock at the tag. Each plugin reaches one registry package of its own
 /// (`<plugin>-only`), all of them reach `shared` through the sdk, core alone
@@ -57,6 +57,14 @@ dependencies = [
  "dup 2.0.0",
  "g-mesh-plugin-sdk",
  "g-mesh-wire",
+]
+
+[[package]]
+name = "g-mesh-plugin-gdscript"
+version = "1.0.0"
+dependencies = [
+ "g-mesh-plugin-sdk",
+ "g-mesh-plugin-sdk-lsp",
 ]
 
 [[package]]
@@ -652,7 +660,8 @@ fn two_wrong_plugins_are_both_listed_in_one_run() {
 }
 
 /// The plugin list of build-targets.sh as it stands in `PLUGINS=( ... )`.
-const PLUGIN_LIST: &str = "PLUGINS=(\n\ttypescript:cargo\n\tgo:go\n\trust:cargo\n\tpython:cargo\n)\n";
+const PLUGIN_LIST: &str =
+    "PLUGINS=(\n\ttypescript:cargo:bundled\n\tgo:go:bundled\n\trust:cargo:bundled\n\tpython:cargo:bundled\n\tgdscript:cargo:optional\n)\n";
 
 /// `CRATE_BACKED_PLUGINS` of the script under test, sourced from a copy of
 /// its directory whose build-targets.sh lists `plugin_list` instead, and what
@@ -710,8 +719,9 @@ fn the_crate_backed_plugins_are_the_cargo_plugins_of_build_targets() {
     let (checked, cargo) = crate_backed_plugins_with(PLUGIN_LIST);
     assert_eq!(checked, cargo);
 
-    let (checked, cargo) =
-        crate_backed_plugins_with("PLUGINS=(\n\ttypescript:cargo\n\tgo:go\n\tfoo:cargo\n\tbar:go\n)\n");
+    let (checked, cargo) = crate_backed_plugins_with(
+        "PLUGINS=(\n\ttypescript:cargo:bundled\n\tgo:go:bundled\n\tfoo:cargo:optional\n\tbar:go:bundled\n)\n",
+    );
     assert_eq!(checked, ["typescript", "foo"]);
     assert_eq!(checked, cargo);
 }

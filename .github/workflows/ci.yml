@@ -892,6 +892,12 @@ jobs:
         shell: bash
         run: scripts/test-sections.sh run --profile ci plugin-python
 
+      - name: "tests: plugin-gdscript"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (needs.select.outputs.mode == 'full' || contains(format(' {0} ', needs.select.outputs.sections), ' plugin-gdscript ')) }}
+        timeout-minutes: 10
+        shell: bash
+        run: scripts/test-sections.sh run --profile ci plugin-gdscript
+
       - name: "tests: wire"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (needs.select.outputs.mode == 'full' || contains(format(' {0} ', needs.select.outputs.sections), ' wire ')) }}
         timeout-minutes: 10

@@ -597,9 +597,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "installed g-mesh.exe plugins list exited $LASTEXITCODE"
             }
-            $bundled = @(& bash scripts/build-targets.sh --plugins)
+            $bundled = @(& bash scripts/build-targets.sh --bundled)
             if ($LASTEXITCODE -ne 0 -or $bundled.Count -eq 0) {
-              throw "build-targets.sh --plugins exited $LASTEXITCODE or named no plugin"
+              throw "build-targets.sh --bundled exited $LASTEXITCODE or named no plugin"
             }
             foreach ($lang in $bundled) {
               if ($pluginsOutput -notmatch "(?m)^$lang +[0-9]") {
@@ -612,6 +612,11 @@ jobs:
             Write-Host "==> indexing scripts/release-smoke-fixture with the installed binary"
             Copy-Item -LiteralPath (Join-Path $PWD 'scripts/release-smoke-fixture') -Destination $smokeProject -Recurse
             Remove-Item -LiteralPath (Join-Path $smokeProject 'README.md')
+            # Only the bundled languages' fixture files: an optional plugin is
+            # not installed here, and its file would print "has no plugin installed".
+            Get-ChildItem -LiteralPath $smokeProject -Directory |
+              Where-Object { $bundled -notcontains $_.Name } |
+              Remove-Item -Recurse -Force
             New-Item -ItemType Directory -Path $smokeHome -Force | Out-Null
             # A short G_MESH_HOME: the daemon's AF_UNIX socket lives under it
             # and its path must stay under ~108 characters.
@@ -771,7 +776,7 @@ jobs:
   # (`pwsh`) and once under Windows PowerShell 5.1 (`powershell`, what stock
   # Windows ships). It tests what is already published, not this commit, so
   # it builds nothing; it checks out only scripts/, for the plugin list the
-  # installed binary must see (`build-targets.sh --plugins`). It runs on a
+  # installed binary must see (`build-targets.sh --bundled`). It runs on a
   # manual dispatch and on a tag run once `publish` succeeded; on a tag run
   # `releases/latest` must be that tag. Its token is read-only; it publishes
   # nothing.
@@ -794,8 +799,8 @@ jobs:
       - name: Bundled plugin languages
         shell: bash
         run: |
-          bundled="$(bash scripts/build-targets.sh --plugins | tr '\n' ' ')"
-          [ -n "${bundled// /}" ] || { echo "build-targets.sh --plugins named no plugin" >&2; exit 1; }
+          bundled="$(bash scripts/build-targets.sh --bundled | tr '\n' ' ')"
+          [ -n "${bundled// /}" ] || { echo "build-targets.sh --bundled named no plugin" >&2; exit 1; }
           echo "G_MESH_BUNDLED_PLUGINS=${bundled% }" >> "$GITHUB_ENV"
       - name: README one-liner under PowerShell 7 (pwsh)
         shell: pwsh

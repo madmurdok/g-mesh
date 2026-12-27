@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The plugin list of build-targets.sh as it stands in `PLUGINS=( ... )`.
-const PLUGIN_LIST: &str = "PLUGINS=(\n\ttypescript:cargo\n\tgo:go\n\trust:cargo\n\tpython:cargo\n)\n";
+const PLUGIN_LIST: &str =
+    "PLUGINS=(\n\ttypescript:cargo:bundled\n\tgo:go:bundled\n\trust:cargo:bundled\n\tpython:cargo:bundled\n\tgdscript:cargo:optional\n)\n";
 
-/// The same list with a fifth, cargo-built plugin `foo`.
+/// The bundled plugins with an optional, cargo-built plugin `foo`.
 const WITH_FOO: &str =
-    "PLUGINS=(\n\ttypescript:cargo\n\tgo:go\n\trust:cargo\n\tpython:cargo\n\tfoo:cargo\n)\n";
+    "PLUGINS=(\n\ttypescript:cargo:bundled\n\tgo:go:bundled\n\trust:cargo:bundled\n\tpython:cargo:bundled\n\tfoo:cargo:optional\n)\n";
 
 /// What every stand-in plugin binary holds.
 const PLUGIN_STAND_IN: &str = "#!/bin/sh\nexit 0\n";

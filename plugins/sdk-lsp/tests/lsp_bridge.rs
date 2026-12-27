@@ -735,16 +735,17 @@ fn a_didchange_race_is_not_recorded_as_no_target() {
 /// "there is no such symbol": one missing edge bought with two seconds, which
 /// this design refuses to trade.
 ///
-/// What makes it safe instead is the rule that was already there and is
-/// deliberately left alone. `run_pass` defers an empty answer that arrives
-/// while the client has *not* been continuously quiet for a whole
-/// `budgets.settle`, and a deferred question returns to the queue only when
-/// that same continuous quiet arrives. A server mid-sequence cannot supply it:
-/// the gaps between its phases are shorter than the settle (traced on
-/// rust-analyzer 1.97.1 at 157-182ms against a 2s settle), and its own next
-/// `begin` clears the clock. So the early `null` is not believed, the site is
-/// re-asked after the sequence really ends, and the edge is the one the
-/// server's truthful answer produces.
+/// What makes it safe instead is the edit window. `run_pass` defers an empty
+/// answer from an on-demand server that arrives within `budgets.settle` of the
+/// last `didOpen`/`didChange` (`LspClient::may_be_stale`), and the deferred
+/// question returns to the queue once that settle has passed since the edit.
+/// Here the whole scripted sequence (300 + 60 + 60 + 60 ms) ends well inside
+/// the 2s window, so the early `null` is not believed, the site is re-asked
+/// after the sequence has ended, and the edge is the one the server's truthful
+/// answer produces. That is all this test shows: an on-demand client no longer
+/// reads progress for its deferral, so a mis-declared indexing server whose
+/// sequence outlasts the edit window would lose the edge - the guarantee ADR
+/// 0050 withdraws.
 ///
 /// The phase sequence begins after a real delay rather than at `initialized`,
 /// and that is load-bearing: rust-analyzer's own first token begins ~313ms
@@ -754,11 +755,11 @@ fn a_didchange_race_is_not_recorded_as_no_target() {
 /// simply wait for the in-flight progress in `wait_ready` and never exercise
 /// the deferral at all.
 ///
-/// Shown capable of failing: with `LspClient::quiet_for` reduced to "is
-/// anything in flight right now" - GM-289's rule 1, the bug GM-290 found
-/// twice - this test fails with zero semantic edges while reporting the pass
-/// complete, which is the worse half of that bug and exactly what it is here
-/// to catch.
+/// Shown capable of failing: with the on-demand branch of
+/// `LspClient::may_be_stale` returning `false`, the first `null` is recorded
+/// and this test fails with zero semantic edges while reporting the pass
+/// complete. Reducing `LspClient::quiet_for` is no longer a control here: an
+/// on-demand client's deferral does not read it.
 #[test]
 fn an_indexing_server_is_not_believed_early_even_when_the_manifest_says_on_demand() {
     let scratch = Scratch::new("on-demand-wrong");
@@ -1936,6 +1937,266 @@ fn a_question_modified_twice_is_refused_rather_than_asked_forever() {
     assert!(!answer.complete);
     assert!(reason(&answer).contains("content modified"), "{}", reason(&answer));
     assert_eq!(asked(&log, "textDocument/definition"), 2, "asked twice, not more");
+}
+
+/// ADR 0050, the rule's two arms side by side: the same scripted server -
+/// it opens a progress token with its first answer, holds it for 1.5s, and
+/// answers `null` to everything while it is open - asked once under each
+/// readiness claim, with its first answer arriving 700ms after the question
+/// (more than the 300ms settle, so more than a settle after the `didOpen`).
+///
+/// An indexed server's empty answer is deferred until the server has been
+/// quiet for a settle: the question is asked again after the token ends and
+/// the edge arrives. An on-demand server's progress is not read: the empty
+/// answer came more than a settle after the edit, so it is believed at once
+/// - no re-ask, no edge, the pass complete.
+///
+/// Controls: make the on-demand branch of `LspClient::may_be_stale` return
+/// `!self.quiet_for(settle)` (the on-demand arm re-asks); make its indexed
+/// branch return `false` (the indexed arm believes the first `null`).
+#[test]
+fn an_on_demand_empty_answer_a_settle_after_the_edit_is_believed_with_progress_open_and_an_indexed_one_is_not(
+) {
+    let scratch = Scratch::new("on-demand-progress-open");
+    let (index, _) = fixture(&scratch);
+    let mut results = Vec::new();
+    for readiness in [ServerReadiness::Indexed, ServerReadiness::OnDemand] {
+        let log = scratch.path().join(format!("asked-{readiness:?}.log"));
+        let mut config = scratch.server(json!({
+            "readiness": { "kind": "none" },
+            "reindex": { "atRequest": 1, "holdMs": 1_500 },
+            "nullWhileIndexing": true,
+            "delayMs": 700,
+            "positionEncoding": "utf-16",
+            "answers": answers_the_site(&scratch),
+            "log": log.to_string_lossy(),
+        }));
+        config.readiness = readiness;
+        let mut budgets = budgets();
+        budgets.settle = Duration::from_millis(300);
+        let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets);
+
+        let answer = pass(&mut bridge, &index);
+        assert!(answer.complete, "{readiness:?}: {:?}", answer.reason);
+        results.push((semantic_edges(&answer).len(), asked(&log, "textDocument/definition")));
+    }
+    let load = uptime();
+    assert_eq!(
+        results[0],
+        (1, 2),
+        "indexed: deferred while the token was open, re-asked after it ended ({load})"
+    );
+    assert_eq!(results[1], (0, 1), "on-demand: believed, since a settle had passed since the edit ({load})");
+}
+
+/// ADR 0050: an on-demand server's empty answer within a settle of an edit is
+/// re-asked once, a settle after the edit, whether or not a progress token is
+/// open then. The server here has not noticed the `didChange` for 250ms
+/// (`reindexOnChange`, so the first answer is `null`), and opens a 6s token
+/// with its second answer. The re-ask goes out at 600ms after the edit with
+/// that token still open, and the real answer comes back; an on-demand rule
+/// that waited for the token to close would take 6s.
+///
+/// Controls: make the on-demand branch of `LspClient::may_be_stale` return
+/// `!self.quiet_for(settle)` (the pass takes the token's 6s, not under 4s);
+/// make it return `false` (one ask, no edge).
+#[test]
+fn an_on_demand_empty_answer_inside_the_edit_window_is_re_asked_a_settle_after_the_edit_with_progress_open() {
+    let scratch = Scratch::new("on-demand-reask-open");
+    let mut index = fixture(&scratch).0;
+    let log = scratch.path().join("asked.log");
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": answers_the_site(&scratch),
+        "reindexOnChange": { "beginAfterMs": 100, "holdMs": 150 },
+        "reindex": { "atRequest": 2, "holdMs": 6_000 },
+        "log": log.to_string_lossy(),
+    }));
+    config.readiness = ServerReadiness::OnDemand;
+    let mut budgets = budgets();
+    budgets.settle = Duration::from_millis(600);
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets);
+
+    let first = pass(&mut bridge, &index);
+    assert_eq!(semantic_edges(&first).len(), 1, "the baseline pass resolves the site: {:#?}", first.diff);
+
+    let b = RelPath::new("src/b.toy");
+    let graph = index.entry(&b).expect("the fixture has it").graph.clone();
+    index.insert(b.clone(), format!("{B_TOY}// edited\n"), graph);
+    let before = asked(&log, "textDocument/definition");
+    let started = std::time::Instant::now();
+    let second = bridge.answer(&[b], &index).expect("the bridge answers");
+    let elapsed = started.elapsed();
+
+    let load = uptime();
+    assert_eq!(
+        semantic_edges(&second).len(),
+        1,
+        "the re-ask got the real answer ({load}): {:#?}",
+        second.diff
+    );
+    assert!(second.complete);
+    assert_eq!(asked(&log, "textDocument/definition") - before, 2, "asked, deferred, asked once more");
+    assert!(
+        elapsed >= Duration::from_millis(550),
+        "the re-ask waits a settle after the edit: {elapsed:?} ({load})"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "the re-ask does not wait for the open 6s token: {elapsed:?} ({load})"
+    );
+}
+
+/// ADR 0050: a `ContentModified` answer is re-asked once the server has been
+/// quiet for a settle, on an on-demand server too - not a settle after the
+/// edit. The server opens a 1.5s token with its first answer, which is
+/// `ContentModified`. The edit clock would release the question 400ms in,
+/// into the same open token; the quiet rule releases it after the token ends,
+/// so the pass cannot finish before 1.5s.
+///
+/// Control: in `run_pass`, release `modified` on `!client.may_be_stale(
+/// budgets.settle)` instead of `client.quiet_for(budgets.settle)` (the pass
+/// ends in well under 1.5s).
+#[test]
+fn an_on_demand_content_modified_waits_for_the_server_to_be_quiet_not_for_the_edit_clock() {
+    let scratch = Scratch::new("on-demand-content-modified");
+    let (index, _) = fixture(&scratch);
+    let log = scratch.path().join("asked.log");
+    let mut answers = answers_the_site(&scratch);
+    answers[0]["error"] = json!("content modified");
+    answers[0]["errorCode"] = json!(-32801);
+    answers[0]["errorTimes"] = json!(1);
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "reindex": { "atRequest": 1, "holdMs": 1_500 },
+        "positionEncoding": "utf-16",
+        "answers": answers,
+        "log": log.to_string_lossy(),
+    }));
+    config.readiness = ServerReadiness::OnDemand;
+    let mut budgets = budgets();
+    budgets.settle = Duration::from_millis(400);
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets);
+
+    let started = std::time::Instant::now();
+    let answer = pass(&mut bridge, &index);
+    let elapsed = started.elapsed();
+
+    let load = uptime();
+    assert!(answer.complete, "a single ContentModified is not a refusal ({load}): {:?}", answer.reason);
+    assert_eq!(semantic_edges(&answer).len(), 1, "the re-ask is answered: {:#?}", answer.diff);
+    assert_eq!(asked(&log, "textDocument/definition"), 2, "asked, modified, asked again");
+    assert!(
+        elapsed >= Duration::from_millis(1_500),
+        "the re-ask waited for the token to end and a quiet settle: {elapsed:?} ({load})"
+    );
+}
+
+/// ADR 0050: a `workspace/didChangeWatchedFiles` stamps the edit clock too.
+/// The second pass announces a file the index does not hold (`Cargo.toml`)
+/// 800ms after the first pass (more than the 600ms settle) and re-asks the
+/// unchanged `b.toy`, so nothing but the notification can have stamped the
+/// clock. The server answers `null` while a 250ms reindex runs, which is
+/// deferred only if the clock was stamped.
+///
+/// Control: in `LspBridge::forward_watched`, drop the `client.mark_edited()`
+/// after the `workspace/didChangeWatchedFiles` notification (the `null` is
+/// believed: no edge).
+#[test]
+fn a_watched_file_notification_stamps_the_edit_clock() {
+    let scratch = Scratch::new("watched-edit-clock");
+    let (index, _) = fixture(&scratch);
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": answers_the_site(&scratch),
+        "reindex": { "atRequest": 2, "holdMs": 250 },
+        "nullWhileIndexing": true,
+    }));
+    config.readiness = ServerReadiness::OnDemand;
+    let mut budgets = budgets();
+    budgets.settle = Duration::from_millis(600);
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets).with_profile(WATCHING);
+    let b = RelPath::new("src/b.toy");
+
+    let first = bridge.answer(std::slice::from_ref(&b), &index).expect("the bridge answers");
+    assert_eq!(semantic_edges(&first).len(), 1, "the baseline pass resolves the site: {:#?}", first.diff);
+    std::thread::sleep(Duration::from_millis(800));
+
+    scratch.write("Cargo.toml", "[package]\nname = \"toy\"\n");
+    let second = bridge.answer(&[b, RelPath::new("Cargo.toml")], &index).expect("the bridge answers");
+    let load = uptime();
+    assert_eq!(
+        semantic_edges(&second).len(),
+        1,
+        "the null right after the notification was deferred ({load}): {:#?}",
+        second.diff
+    );
+}
+
+/// A server that dies while a question is deferred leaves that question's
+/// file unfinished, not covered: the empty answer was never confirmed.
+///
+/// Control: in `run_pass`'s `Poll::Closed` arm, drop
+/// `.chain(deferred.drain(..))` (`unfinished` comes back empty).
+#[test]
+fn a_server_that_dies_with_a_question_deferred_leaves_its_file_unfinished() {
+    let scratch = Scratch::new("died-deferred");
+    let (index, _) = fixture(&scratch);
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": [],
+        "crashAfterRequests": 1,
+    }));
+    config.readiness = ServerReadiness::OnDemand;
+    let mut budgets = budgets();
+    budgets.settle = Duration::from_secs(30);
+    budgets.request = Duration::from_secs(10);
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets);
+
+    let answer = pass(&mut bridge, &index);
+    assert!(!answer.complete);
+    assert!(reason(&answer).contains("exited during the pass"), "{}", reason(&answer));
+    assert_eq!(answer.unfinished, Some(files(&["src/b.toy"])), "the deferred question's file is not covered");
+}
+
+/// A server that dies while one question is deferred and another is still
+/// in flight leaves both files unfinished. The server answers its first
+/// question empty inside the edit window (so it is deferred) and exits
+/// without reading the second, which is then still waiting for its answer
+/// when the server's output closes. Which of the two files is asked first is
+/// not fixed; both end up unfinished either way.
+///
+/// Control: in `run_pass`'s `Poll::Closed` arm taken with a question in
+/// flight, drop `.chain(deferred.drain(..))` (`unfinished` names only the
+/// file whose question was in flight).
+#[test]
+fn a_server_that_dies_with_one_question_deferred_and_another_in_flight_leaves_both_files_unfinished() {
+    let scratch = Scratch::new("died-deferred-in-flight");
+    let (mut index, _) = fixture(&scratch);
+    crowd_file(&scratch, &mut index, "src/c.toy", 1);
+    let mut config = scratch.server(json!({
+        "readiness": { "kind": "none" },
+        "positionEncoding": "utf-16",
+        "answers": [],
+        "crashAfterRequests": 1,
+    }));
+    config.readiness = ServerReadiness::OnDemand;
+    let mut budgets = budgets();
+    budgets.settle = Duration::from_secs(30);
+    budgets.request = Duration::from_secs(10);
+    let mut bridge = LspBridge::with_budgets("toy", scratch.path(), config, budgets);
+
+    let answer = pass(&mut bridge, &index);
+    assert!(!answer.complete);
+    assert!(reason(&answer).contains("exited during the pass"), "{}", reason(&answer));
+    assert_eq!(
+        answer.unfinished,
+        Some(files(&["src/b.toy", "src/c.toy"])),
+        "the deferred question's file and the in-flight question's file are both not covered"
+    );
 }
 
 /// `prepare` (core's `prepareSemanticPass`) starts the server before any

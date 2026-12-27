@@ -641,7 +641,7 @@ const RECEIVER_OPENING: &str = "The one legitimate reason to grep afterward";
 fn working_names_every_indexed_language_from_the_real_manifests() {
     let all = ["go", "python", "rust", "typescript"];
     let found = real_plugins(&all);
-    assert!(real_missing(&found).is_empty(), "every catalogue language has a bundled plugin");
+    assert_eq!(real_missing(&found), ["gdscript"], "only the opt-in catalogue language is missing");
     let coverage = warm_real(&found, &all, all.iter().map(|language| (*language, indexed())).collect());
 
     let rendered = build(&coverage);
@@ -671,7 +671,7 @@ fn working_names_every_indexed_language_from_the_real_manifests() {
 fn plugin_absent_names_the_file_count_and_the_exact_install_command() {
     let found = real_plugins(&["typescript"]);
     let missing = real_missing(&found);
-    assert_eq!(missing, ["python", "rust", "go"], "the catalogue order, less the one installed");
+    assert_eq!(missing, ["python", "rust", "go", "gdscript"], "the catalogue order, less the one installed");
     let coverage = warm_real(
         &found,
         &["typescript"],
@@ -968,11 +968,12 @@ fn cold_start_names_the_installed_plugins_and_the_missing_ones_conditionally() {
         assert!(rendered.contains(&format!("Plugins installed: typescript. {UNSUPPORTED}")), "{rendered}");
         assert!(
             rendered.contains(&format!(
-                "If this project has python, rust or go files, they are not indexed: no plugin installed \
-                 ({}, {}, {}).",
+                "If this project has python, rust, go or gdscript files, they are not indexed: no plugin \
+                 installed ({}, {}, {}, {}).",
                 command("python"),
                 command("rust"),
-                command("go")
+                command("go"),
+                command("gdscript")
             )),
             "{rendered}"
         );
@@ -980,13 +981,13 @@ fn cold_start_names_the_installed_plugins_and_the_missing_ones_conditionally() {
         assert!(!rendered.contains("Indexed here"), "a cold start has read no index: {rendered}");
     }
 
-    let all = real_plugins(&["go", "python", "rust", "typescript"]);
+    let all = real_plugins(&["gdscript", "go", "python", "rust", "typescript"]);
     let everything = Coverage {
-        covered: Covered::Installed(real_present(&all, &["go", "python", "rust", "typescript"])),
+        covered: Covered::Installed(real_present(&all, &["gdscript", "go", "python", "rust", "typescript"])),
         uncovered: Uncovered::missing(real_missing(&all)),
     };
     let rendered = cold_start(&root_of_byte_len(40), false, ColdCause::Fresh, &everything);
-    assert!(rendered.contains("Plugins installed: go, python, rust and typescript."), "{rendered}");
+    assert!(rendered.contains("Plugins installed: gdscript, go, python, rust and typescript."), "{rendered}");
     assert!(!rendered.contains("If this project has"), "{rendered}");
 
     let none = real_plugins(&[]);
@@ -996,7 +997,10 @@ fn cold_start_names_the_installed_plugins_and_the_missing_ones_conditionally() {
     };
     let rendered = cold_start(&root_of_byte_len(40), false, ColdCause::Fresh, &nothing);
     assert!(rendered.contains(HEAD_INSTALLED_NONE), "{rendered}");
-    assert!(rendered.contains("If this project has typescript, python, rust or go files"), "{rendered}");
+    assert!(
+        rendered.contains("If this project has typescript, python, rust, go or gdscript files"),
+        "{rendered}"
+    );
     assert!(!rendered.contains(RECEIVER_OPENING), "{rendered}");
 }
 
@@ -1211,7 +1215,7 @@ fn from_outcomes_without_any_outcome_falls_back_to_the_missing_wording() {
     assert_eq!(coverage.uncovered, Uncovered::Missing(real_missing(&found)));
     let rendered = build(&coverage);
     assert!(
-        rendered.contains("If this project has python, rust or go files, they are not indexed"),
+        rendered.contains("If this project has python, rust, go or gdscript files, they are not indexed"),
         "{rendered}"
     );
 
@@ -1501,11 +1505,12 @@ fn an_outcomes_read_error_falls_back_to_the_missing_wording() {
     assert!(rendered.contains("Indexed here: typescript."), "{rendered}");
     assert!(
         rendered.contains(&format!(
-            "If this project has python, rust or go files, they are not indexed: no plugin installed \
-             ({}, {}, {}).",
+            "If this project has python, rust, go or gdscript files, they are not indexed: no plugin \
+             installed ({}, {}, {}, {}).",
             command("python"),
             command("rust"),
-            command("go")
+            command("go"),
+            command("gdscript")
         )),
         "{rendered}"
     );
@@ -1568,7 +1573,7 @@ fn the_server_cold_start_names_installed_and_missing_plugins() {
         let server = server_over(&dir, real_plugins(&["typescript"]), Arc::clone(&store), phase);
         let rendered = server.instructions();
         assert!(rendered.contains("Plugins installed: typescript."), "{rendered}");
-        assert!(rendered.contains("If this project has python, rust or go files"), "{rendered}");
+        assert!(rendered.contains("If this project has python, rust, go or gdscript files"), "{rendered}");
         assert!(rendered.contains("slow, not wrong"), "{rendered}");
     }
 }
