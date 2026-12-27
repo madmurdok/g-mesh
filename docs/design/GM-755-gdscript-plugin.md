@@ -694,7 +694,9 @@ message of section 5.1), but nothing reinstalls it.
 
 ## 9. Scenes (`.tscn`), GM-794
 
-Status: design (GM-794/S1), awaiting the owner's answers to Q7-Q8 (9.9).
+Status: design (GM-794/S1), approved. Owner decisions 2026-12-27 (9.9):
+Q7 "Сцена как один файл (Recommended)" (option a), Q8 "Да, и ссылка на
+сигнал (Recommended)" (option a).
 Line numbers are 1-based at `4eb2cf48` (release-4.44.0, version bump on
 main `91be8368`; the plugin's code equals main's, so the main checkout's
 g-mesh index answered the cross-file questions). No production or test
