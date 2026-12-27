@@ -25,7 +25,7 @@
 //! - **Index progress**: `index.progress` counters, shown only while their
 //!   pid is the live daemon's ([`live_progress`]).
 //! - **Dirty files / index coverage**: a gitignore-aware walk cross-referenced
-//!   against `File` nodes and `indexed_files` baselines (see [`Coverage`]).
+//!   against `File` nodes and `indexed_files` baselines (see [`Coverage`](crate::index_health::Coverage)).
 //!   The only part that costs one `stat` per project file, so it runs only
 //!   under `--full` ([`Mode::Full`]); the default view says it was not checked.
 //! - **Languages**: what the last walk recorded per language
