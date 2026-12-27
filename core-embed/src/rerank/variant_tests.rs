@@ -266,7 +266,7 @@ fn order_under(reranker: &Reranker, cosines: &[f64]) -> Vec<usize> {
 }
 
 /// The fitted betas: `l6` 20 over jina's cosines and 80 over CRE's; `qat`
-/// none over jina's and 10 over CRE's.
+/// 5 over jina's and 10 over CRE's.
 #[test]
 fn the_fitted_betas_are_per_embedding_variant() {
     assert_eq!((L6.betas.jina, L6.betas.cre), (20.0, 80.0));
@@ -344,8 +344,8 @@ fn qat_reads_as_published() {
 /// Over jina's cosines the published `qat` has its fitted beta 5 and loads
 /// itself: from its own directory, no stand-in line.
 ///
-/// *Control (lib):* `QAT.betas.jina` back to `UNFITTED_BETA` (NaN) or to
-/// 20 -> the order is not beta 5's.
+/// *Control (lib):* `QAT.betas.jina` to NaN or to 20 -> the order is not
+/// beta 5's.
 #[test]
 fn qat_over_jina_loads_itself_at_its_jina_beta() {
     let dir = tempfile::tempdir().unwrap();
