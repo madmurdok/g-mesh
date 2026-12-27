@@ -171,7 +171,7 @@ not (
     (binary_id(g-mesh::scripts) & test(=prune_stale_objects_script::real_crate::a_rebuild_leaves_the_old_objects_and_the_prune_removes_only_them)) |
     (binary_id(g-mesh::it) & test(=cli_clean::clean_and_clean_orphaned_handle_a_front_state_dir)) |
     (binary_id(g-mesh::it) & test(=default_export_linking::usages_of_a_renamed_default_import_reach_the_class_it_really_names)) |
-    (binary_id(g-mesh) & test(=daemon::registry::tests::two_languages_spawn_at_the_same_time_rather_than_one_after_the_other)) |
+    (binary_id(g-mesh) & test(=daemon::plugin_host::registry::tests::two_languages_spawn_at_the_same_time_rather_than_one_after_the_other)) |
     (binary_id(g-mesh::it) & test(=serving_while_indexing::a_restart_against_an_already_walked_project_never_reports_itself_as_still_indexing)) |
     (binary_id(g-mesh::scripts) & test(=cut_release_plugin_versions::a_bump_without_a_change_is_accepted)) |
     (binary_id(g-mesh::scripts) & test(=cut_release_plugin_versions::a_plugin_absent_at_the_tag_is_accepted)) |

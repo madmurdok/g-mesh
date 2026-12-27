@@ -220,7 +220,7 @@ fn without_comments(text: &str) -> String {
     text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
 }
 
-/// A lib test file: its module path (`daemon::registry::tests`) and the text
+/// A lib test file: its module path (`daemon::plugin_host::registry::tests`) and the text
 /// that is test code. The file's module comes from its path, or from the
 /// `#[path = "x"]` attribute and `mod <name>;` that declare it.
 struct LibTest {

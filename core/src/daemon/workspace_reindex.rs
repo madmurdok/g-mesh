@@ -1,6 +1,6 @@
 //! The per-language reindex a settled edit to one of a manifest's
 //! `[plugin.workspace] watch_files` triggers (`go.mod`, `Cargo.toml`,
-//! `*.csproj`...). `daemon::registry::PluginRegistry::
+//! `*.csproj`...). `daemon::plugin_host::registry::PluginRegistry::
 //! workspace_language_matches` decides *whether* a settled path triggers
 //! this; this module runs it.
 //!
@@ -83,9 +83,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::daemon::bulk_index::{self, WalkContext};
-use crate::daemon::lifecycle::PluginSupervisor;
-use crate::daemon::plugin::PluginProcess;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginProcess;
+use crate::daemon::plugin_host::PluginRegistry;
+use crate::daemon::plugin_host::PluginSupervisor;
 use crate::daemon::semantic;
 use crate::embedding::pipeline::ComputedBatch;
 use crate::embedding::EmbedStats;

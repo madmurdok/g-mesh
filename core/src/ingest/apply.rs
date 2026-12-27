@@ -45,7 +45,7 @@ use crate::storage::{schema, vectors, write};
 /// call sites, because "the reparse has settled" is precisely the condition
 /// it needs and this is the only place that knows it. Every caller that
 /// reparses a file gets it for free: the watcher (via
-/// `daemon::lifecycle::PluginSupervisor::file_changed`), the wake-up replay
+/// `daemon::plugin_host::PluginSupervisor::file_changed`), the wake-up replay
 /// of everything queued while the plugin slept, and the query-time
 /// staleness catch-up in `ingest::staleness::ensure_fresh` - which is a
 /// reparse settling as much as any other, and whose edges deserve the

@@ -141,7 +141,7 @@ impl Project {
         std::fs::create_dir_all(self.state_dir()).expect("failed to create the state directory");
         let conn = Connection::open(self.state_dir().join("index.db")).expect("failed to open index.db");
         // The same generation a daemon would stamp this index with (see
-        // `daemon::registry::indexer_version`), computed the same way from the
+        // `daemon::plugin_host::registry::indexer_version`), computed the same way from the
         // plugins actually installed - so a daemon started against this
         // project afterwards finds it current and leaves the backdated
         // `lastUsed` this fixture is about alone, instead of wiping it.

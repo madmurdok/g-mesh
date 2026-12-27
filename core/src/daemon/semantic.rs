@@ -151,9 +151,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::daemon::lifecycle::AwakeHold;
-use crate::daemon::plugin::PluginProcess;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::AwakeHold;
+use crate::daemon::plugin_host::PluginProcess;
+use crate::daemon::plugin_host::PluginRegistry;
 use crate::embedding::EmbeddingPipeline;
 use crate::indexing_status::IndexingStatus;
 use crate::ingest::apply::SemanticPassOutcome;
@@ -963,9 +963,9 @@ mod tests {
         registry
             .get_or_spawn("alpha")
             .expect("the stalling fixture plugin must still shake hands and start normally")
-            .set_round_trip_timeouts(crate::daemon::plugin::RoundTripTimeouts {
+            .set_round_trip_timeouts(crate::daemon::plugin_host::RoundTripTimeouts {
                 semantic_pass_project: Duration::from_millis(150),
-                ..crate::daemon::plugin::RoundTripTimeouts::default()
+                ..crate::daemon::plugin_host::RoundTripTimeouts::default()
             });
 
         // `owed_semantic_pass_languages` sorts, so "alpha" is always asked

@@ -42,7 +42,7 @@ cd "$(dirname "$0")/.."
 # plugin processes start while each other's spawn is in flight, within a
 # deadline; the one-process lib run puts every other spawning test beside it,
 # the load that breaks it, so it stays in the `daemon-spawning` group.
-ISOLATED='test(=daemon::registry::tests::two_languages_spawn_at_the_same_time_rather_than_one_after_the_other)'
+ISOLATED='test(=daemon::plugin_host::registry::tests::two_languages_spawn_at_the_same_time_rather_than_one_after_the_other)'
 
 # The sections whose tests are (partly) a lib: the g-mesh lib, and the
 # plugin, sdk, sdk-lsp and wire crates' libs.

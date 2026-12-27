@@ -263,7 +263,7 @@ fn the_real_bundled_plugin_root_produces_a_readable_generation() {
     let discovered = discover(&[bundled_root]).expect("the bundled root must discover cleanly");
 
     assert!(
-        discovered.manifests.contains_key(crate::daemon::plugin::BUNDLED_LANGUAGE),
+        discovered.manifests.contains_key(crate::daemon::plugin_host::process::BUNDLED_LANGUAGE),
         "the bundled plugin must be among what was discovered"
     );
     for manifest in discovered.manifests.values() {

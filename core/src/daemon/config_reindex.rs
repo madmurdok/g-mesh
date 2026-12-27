@@ -43,10 +43,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::daemon::lifecycle::PluginSupervisor;
 use crate::daemon::path_case;
-use crate::daemon::plugin::PluginProcess;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginProcess;
+use crate::daemon::plugin_host::PluginRegistry;
+use crate::daemon::plugin_host::PluginSupervisor;
 use crate::daemon::workspace_reindex;
 use crate::embedding::EmbeddingPipeline;
 use crate::ingest::select::{select, Selection};

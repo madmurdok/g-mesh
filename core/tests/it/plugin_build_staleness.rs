@@ -24,7 +24,7 @@
 //! condition under which a check on the executable alone sees nothing.
 //!
 //! The override drives both halves of the chain these tests walk end to end:
-//! the index's generation (`daemon::registry::indexer_version`) and the build
+//! the index's generation (`daemon::plugin_host::registry::indexer_version`) and the build
 //! stamp (`daemon::build_stamp`, which is what makes a shim retire the
 //! incumbent daemon at all) are both digests over the *discovered* plugins.
 

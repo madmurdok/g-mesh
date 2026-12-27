@@ -113,8 +113,8 @@ lib:cli::plugins                                         none
 lib:cli::status::tests                                   none
 lib:daemon::failed_language_tests                        none
 lib:daemon::member_name_collision_tests                  typescript rust python gdscript go
-lib:daemon::plugin::tests                                typescript
-lib:daemon::registry::tests                              typescript rust python gdscript go
+lib:daemon::plugin_host::process::tests                  typescript
+lib:daemon::plugin_host::registry::tests                 typescript rust python gdscript go
 lib:daemon::unlinked_usages_tests                        rust
 lib:daemon::workspace_reindex                            none
 lib:instructions::tests                                  none

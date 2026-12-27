@@ -16,7 +16,7 @@
 //! stale data.
 //!
 //! Wired into `mcp::GMeshMcpServer` via
-//! `daemon::lifecycle::PluginSupervisor::ensure_fresh` /
+//! `daemon::plugin_host::PluginSupervisor::ensure_fresh` /
 //! `daemon::plugin::PluginProcess::ensure_fresh`, for the three tools that
 //! anchor a query on one specific file (`find_definition`,
 //! `get_file_outline`, `get_dependencies`). See that module's doc comment for

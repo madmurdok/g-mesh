@@ -94,8 +94,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 
-use crate::daemon::lifecycle::PluginSupervisor;
 use crate::daemon::path_case;
+use crate::daemon::plugin_host::PluginSupervisor;
 use crate::daemon::watch_loop::WatcherClock;
 use crate::embedding::EmbeddingPipeline;
 use crate::ingest::staleness::{self, StalenessOutcome};

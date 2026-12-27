@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use crate::daemon::activation;
 use crate::daemon::build_stamp;
 use crate::daemon::lifecycle::{self, CoreActivity, IdleTimeouts};
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginRegistry;
 use crate::daemon::seed;
 use crate::daemon::watch_loop::{spawn_watch_consumer, ConsumerStart, WATCH_CANARY_DIR};
 use crate::daemon::workspace_reindex;

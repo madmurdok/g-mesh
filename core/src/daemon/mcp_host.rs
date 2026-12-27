@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::lifecycle::CoreActivity;
-use super::registry::PluginRegistry;
+use super::plugin_host::PluginRegistry;
 use crate::mcp::{Activity, McpHost, PathCoverage};
 use crate::plugin_manifest::{Capabilities, PluginManifest};
 use crate::storage::index_store::IndexStore;

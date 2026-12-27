@@ -71,7 +71,7 @@ use rusqlite::Connection;
 use super::checks::is_placeholder;
 use super::expectations::FilesCreatedPair;
 use crate::daemon::bulk_index::{self, WalkContext, BULK_INDEX_FLAG};
-use crate::daemon::plugin::RoundTripTimeouts;
+use crate::daemon::plugin_host::RoundTripTimeouts;
 use crate::embedding::EmbeddingPipeline;
 use crate::graph::queries;
 pub(crate) use crate::graph::queries::{ImportRow, StoredRange};
@@ -408,7 +408,8 @@ pub(crate) fn run_bulk(manifest: &PluginManifest, scratch: &Scratch, timeout: Du
     // produces them and this kit deliberately does not run it - see this
     // module's doc comment on why a crash/missing binary is a finding, not
     // something to work around.
-    if let Some(hint) = crate::daemon::plugin::missing_workspace_binary_hint(&manifest.command) {
+    if let Some(hint) = crate::daemon::plugin_host::process::missing_workspace_binary_hint(&manifest.command)
+    {
         return BulkRun { bytes: Vec::new(), lines: Vec::new(), failure: Some(hint) };
     }
 
@@ -1595,7 +1596,9 @@ impl<'a> Driver<'a> {
         // combined `missing_plugin_binary_hint`, for the same reason given there:
         // the typescript plugin's own spawn failure here is already honest and
         // must stay untouched.
-        if let Some(hint) = crate::daemon::plugin::missing_workspace_binary_hint(&manifest.command) {
+        if let Some(hint) =
+            crate::daemon::plugin_host::process::missing_workspace_binary_hint(&manifest.command)
+        {
             return Err(Box::new(Session { failure: Some(hint), ..Session::default() }));
         }
 

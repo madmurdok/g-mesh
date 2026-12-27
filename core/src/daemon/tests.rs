@@ -34,6 +34,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+use super::plugin_host::registry;
 use super::watch_loop::{
     watch_and_route_once, Rescans, WatcherClock, DEBOUNCE_WINDOW, WATCHER_QUIET_HINT_AFTER,
 };

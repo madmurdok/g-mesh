@@ -7,7 +7,7 @@
 //! [`PluginProcess`]/[`PluginState`] here are generic over any one plugin;
 //! discovery and per-language routing live in `plugin_manifest`
 //! (`~/.g-mesh/plugins/<language>/plugin.toml` + the bundled root) and
-//! `daemon::registry::PluginRegistry`, which spawns one `PluginProcess` per
+//! `daemon::plugin_host::registry::PluginRegistry`, which spawns one `PluginProcess` per
 //! discovered language, lazily, the first time anything needs it. Every
 //! plugin, the bundled ones included, is found by that discovery; this module
 //! has no hand-written view of any one plugin.
@@ -659,7 +659,7 @@ impl PluginProcess {
     /// (`self.relaunch`, the same "existing crash-recovery path" an ordinary
     /// crash uses), but leaves `file_path` sitting in the pending queue and
     /// returns the timeout error rather than calling `replay_pending` -
-    /// `daemon::lifecycle::PluginSupervisor::file_changed` is what notices
+    /// `daemon::plugin_host::PluginSupervisor::file_changed` is what notices
     /// that error is a timeout and requeues the file onto its own dirty
     /// queue, to be replayed by whatever next touches this language, exactly
     /// like a file that arrived while the plugin was asleep.
@@ -675,7 +675,7 @@ impl PluginProcess {
     /// second edit went unseen (GM-292) - this method replayed after *any*
     /// send error, and `process_has_exited` merely decided whether to
     /// relaunch first. The caller reports what this returns - see
-    /// `daemon::lifecycle::PluginSupervisor::file_changed`'s non-timeout
+    /// `daemon::plugin_host::PluginSupervisor::file_changed`'s non-timeout
     /// branch.
     ///
     /// Returning the error is not enough on its own, because that cache is
@@ -706,7 +706,7 @@ impl PluginProcess {
     /// path below) - a language whose supervisor found its process tree over
     /// `memoryLimitMb` never receives a `semanticPass` request through this
     /// method, whether or not its manifest otherwise declares the capability.
-    /// The caller (`daemon::lifecycle::PluginSupervisor::file_changed`/
+    /// The caller (`daemon::plugin_host::PluginSupervisor::file_changed`/
     /// `replay_pending`) is what actually knows whether this language is
     /// suspended - a fact that outlives any one `PluginProcess`, since a
     /// suspended language's plugin still gets a *fresh* `PluginProcess` on
@@ -879,7 +879,7 @@ impl PluginProcess {
 
     /// Synchronous per-file staleness check plus reindex-if-needed, per
     /// `ingest::staleness::ensure_fresh` - see
-    /// `daemon::lifecycle::PluginSupervisor::ensure_fresh`'s doc for why this
+    /// `daemon::plugin_host::PluginSupervisor::ensure_fresh`'s doc for why this
     /// exists and what gap it closes.
     ///
     /// The mtime/hash comparison (`ingest::staleness::is_stale`) runs

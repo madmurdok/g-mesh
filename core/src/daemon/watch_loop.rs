@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::daemon::registry::{self, PluginRegistry};
+use crate::daemon::plugin_host::{registry, PluginRegistry};
 use crate::daemon::seed;
 use crate::storage::index_store::IndexStore;
 use crate::storage::schema;
