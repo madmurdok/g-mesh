@@ -37,6 +37,17 @@
 //! directory, read once when the process starts; the binary's module doc
 //! lists every file it reads and writes there.
 //!
+//! # A language to index
+//!
+//! [`install_toy`] and [`install_toy_semantic_pass_capable`] make the plugin
+//! speak the toy language of `plugins/sdk/fake/toy.rs` (`fn NAME`, `call
+//! NAME`, `use FILE NAME`, `import FILE`) over files ending in the given
+//! extension: its bulk walk, `fileChanged` and `semanticPass` answers are
+//! real diffs of the files on disk, so a test can query what was indexed
+//! after an edit. Every scripted answer still wins over the toy one, and
+//! [`set_file_changed_answers`] scripts `fileChanged` per path where a
+//! diff's exact shape is the subject.
+//!
 //! # Counting spawns
 //!
 //! Each fake process appends its own pid to `spawns.log` in its plugin
@@ -138,6 +149,10 @@ const SEMANTIC_PASS_GATED: &str = "semantic-pass.gated";
 /// see [`open_semantic_pass_gate`].
 const SEMANTIC_PASS_GATE_OPEN: &str = "semantic-pass.allow";
 
+/// A plugin directory holding this file answers `fileChanged` for the paths
+/// it names from its script. See [`set_file_changed_answers`].
+const FILE_CHANGED_ANSWER: &str = "file-changed.json";
+
 /// Writes a discoverable plugin directory named `language` under `root`,
 /// claiming `extensions`, and returns the directory it created.
 ///
@@ -209,6 +224,30 @@ pub fn install_with_workspace_semantic_pass_capable(
 /// it.
 pub fn install_semantic_pass_capable(root: &Path, language: &str, extensions: &[&str]) -> PathBuf {
     install_inner(root, language, extensions, false, false, true, false, &[], &[])
+}
+
+/// [`install`], but the plugin extracts the toy language from every file
+/// ending in `extension` (with its dot, e.g. `".fk"`), which is also the one
+/// extension its manifest claims. No `semanticPass` is ever sent to it.
+pub fn install_toy(root: &Path, language: &str, extension: &str) -> PathBuf {
+    let dir = install(root, language, &[extension]);
+    write_options(
+        &dir,
+        &Options { extractor: Some(TOY_EXTRACTOR), extension: Some(extension), ..Options::default() },
+    );
+    dir
+}
+
+/// [`install_toy`], with `[plugin.capabilities] semantic_pass = true`: its
+/// `semanticPass` answers upgrade `use` placeholders to resolved cross-file
+/// edges.
+pub fn install_toy_semantic_pass_capable(root: &Path, language: &str, extension: &str) -> PathBuf {
+    let dir = install_semantic_pass_capable(root, language, &[extension]);
+    write_options(
+        &dir,
+        &Options { extractor: Some(TOY_EXTRACTOR), extension: Some(extension), ..Options::default() },
+    );
+    dir
 }
 
 /// [`install`], but the plugin does not answer its handshake until
@@ -587,6 +626,30 @@ pub fn set_bulk_stream(project: &Path, language: &str, lines: &[String], exit_co
         .expect("failed to write the bulk exit status");
 }
 
+/// Scripts the `fileChanged` answers for `file_path` (as core sends it,
+/// project-relative): the k-th request for it, counted over every process
+/// of this plugin directory, gets `answers[k-1]` (each a `FileChangeDiff` as
+/// JSON), and every one past the end gets the last. Empty `answers` removes
+/// the script for that path. Read per request, so it takes effect at once.
+pub fn set_file_changed_answers(plugin_dir: &Path, file_path: &str, answers: &[&str]) {
+    let path = plugin_dir.join(FILE_CHANGED_ANSWER);
+    let mut script: serde_json::Map<String, serde_json::Value> = match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).expect("the fileChanged script is not a JSON object"),
+        Err(_) => serde_json::Map::new(),
+    };
+    if answers.is_empty() {
+        script.remove(file_path);
+    } else {
+        let parsed = answers
+            .iter()
+            .map(|answer| serde_json::from_str(answer).expect("a fileChanged answer is not JSON"))
+            .collect();
+        script.insert(file_path.to_string(), serde_json::Value::Array(parsed));
+    }
+    fs::write(&path, serde_json::Value::Object(script).to_string())
+        .expect("failed to write the fileChanged script");
+}
+
 /// The bulk-walk trailer line a `resolution_delta` plugin ends its stream
 /// with, for [`set_bulk_stream`]'s `lines`: `facts`, plus `watchPaths` when
 /// `watch_paths` is non-empty (absent otherwise, as the SDK writes it).
@@ -689,6 +752,9 @@ pub fn build_artifact(plugin_dir: &Path) -> PathBuf {
 /// The binary every manifest written here names - see this module's doc.
 const FAKE_PLUGIN_BIN: &str = "g-mesh-fake-plugin";
 
+/// The options file's `extractor` value for the toy language.
+const TOY_EXTRACTOR: &str = "toy";
+
 /// What one fake plugin process does beyond answering - mirrors the options
 /// file `plugins/sdk/fake/main.rs` reads at start.
 #[derive(Default)]
@@ -699,10 +765,14 @@ struct Options<'a> {
     incomplete_once: bool,
     incomplete_reason: Option<&'a str>,
     exit_without_handshake_after_ms: Option<u64>,
+    extractor: Option<&'a str>,
+    extension: Option<&'a str>,
 }
 
 /// Writes `options` where the fake plugin in `dir` reads them, failing with
-/// the build command when the binary itself has not been built.
+/// the build command when the binary itself has not been built. Without an
+/// `extractor` of its own, `options` keeps the file's current `extractor` and
+/// `extension`: a toy plugin stays one through a later option change.
 fn write_options(dir: &Path, options: &Options<'_>) {
     let bin_dir = crate::plugin_manifest::current_bin_dir().expect("the test binary's directory is unknown");
     let binary = bin_dir.join(format!("{FAKE_PLUGIN_BIN}{}", std::env::consts::EXE_SUFFIX));
@@ -711,7 +781,7 @@ fn write_options(dir: &Path, options: &Options<'_>) {
         "{} does not exist - run `cargo build --workspace` before core's tests",
         binary.display()
     );
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "gated": options.gated,
         "stalling": options.stalling,
         "memoryHungry": options.memory_hungry,
@@ -719,5 +789,16 @@ fn write_options(dir: &Path, options: &Options<'_>) {
         "incompleteReason": options.incomplete_reason,
         "exitWithoutHandshakeAfterMs": options.exit_without_handshake_after_ms,
     });
+    if options.extractor.is_some() {
+        json["extractor"] = serde_json::json!(options.extractor);
+        json["extension"] = serde_json::json!(options.extension);
+    } else if let Ok(text) = fs::read_to_string(dir.join(OPTIONS_FILE)) {
+        let current: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        for key in ["extractor", "extension"] {
+            if let Some(value) = current.get(key).filter(|value| !value.is_null()) {
+                json[key] = value.clone();
+            }
+        }
+    }
     fs::write(dir.join(OPTIONS_FILE), json.to_string()).expect("failed to write the fake plugin's options");
 }

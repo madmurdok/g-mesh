@@ -31,7 +31,8 @@
 //! - `fake-plugin.json`: options read once at start - `gated`, `stalling`,
 //!   `memoryHungry`, `incompleteOnce`, `incompleteReason`,
 //!   `exitWithoutHandshakeAfterMs` (a broken plugin: it says nothing, in
-//!   either mode, and exits 1 after that long).
+//!   either mode, and exits 1 after that long), `extractor` and `extension`
+//!   (below).
 //! - `handshake.allow`: a `gated` plugin's handshake waits for it.
 //! - `stalled-once.marker`: a `stalling` plugin leaves the first request this
 //!   directory ever receives unanswered, then writes this marker.
@@ -51,12 +52,36 @@
 //!   `unfinishedFiles`); read per request.
 //! - `semantic-passes.log`: each `semanticPass` request's `filePaths`, as a
 //!   JSON array, one line per request, appended before it is answered.
+//! - `file-changed.json`: an object from `filePath` to an array of
+//!   `fileChanged` results. The k-th `fileChanged` for a path, counted from
+//!   its `fileChanged <path>` lines in `requests.log` (so the count survives
+//!   a relaunch), is answered with entry k; past the end the last entry
+//!   repeats. Read per request; a path it does not name is answered as
+//!   below.
 //!
 //! Every answer's `result` is `{}` unless one of the above says otherwise. The
 //! bulk walk emits two nodes `<L>-n1`/`<L>-n2` and the edge `<L>-e1` between
 //! them, with a signature/doc comment from `<root>/.<L>-nN.sig`/`.doc` when
 //! present; `<root>/.<L>-bulk.ndjson` replaces the whole stream and
 //! `<root>/.<L>-bulk.exit` sets the exit status after it.
+//!
+//! With `"extractor": "toy"` the fixture speaks the toy language of `toy.rs`
+//! for language `<L>`, over the files ending in `"extension"` (default
+//! `.fk`), with no defect, and each node made from a source line carries
+//! that line as its `signature`:
+//!
+//! - the bulk walk, unless `.<L>-bulk.ndjson` replaces it, streams the toy
+//!   rows of every such file under the root;
+//! - the control-plane process walks the project root (its first positional
+//!   argument) for its file set before its handshake; `filesCreated`, as a
+//!   notification or a request, adds its paths, and a request is answered
+//!   `{"acknowledged": true}`;
+//! - `fileChanged` gets the toy diff of the file as it is on disk against
+//!   what this process last answered for it;
+//! - a complete `semanticPass` gets the toy semantic diff.
+//!
+//! Every scripted file above (`file-changed.json`, `semantic-pass.json`,
+//! `incompleteOnce`, `resolution-changed.json`) wins over a toy answer.
 //!
 //! **Stub** (no `--dir`, `core/tests/it/semantic_pass_trigger.rs`). Appends each
 //! received method (and `bulkIndex` for a walk) to `$G_MESH_FAKE_PLUGIN_LOG`
@@ -106,6 +131,10 @@ const SEMANTIC_PASS_GATED: &str = "semantic-pass.gated";
 const SEMANTIC_PASS_GATE_OPEN: &str = "semantic-pass.allow";
 const BULK_WALK_GATED: &str = "bulk-walk.gated";
 const BULK_WALK_GATE_OPEN: &str = "bulk-walk.allow";
+const FILE_CHANGED_ANSWER: &str = "file-changed.json";
+/// The only `extractor` option value.
+const TOY_EXTRACTOR: &str = "toy";
+const TOY_DEFAULT_EXTENSION: &str = ".fk";
 const METHOD_LOG_ENV: &str = "G_MESH_FAKE_PLUGIN_LOG";
 const STDERR_SPAM_ENV: &str = "G_MESH_FAKE_PLUGIN_STDERR_SPAM";
 
@@ -125,7 +154,26 @@ struct Options {
     incomplete_once: bool,
     incomplete_reason: Option<String>,
     exit_without_handshake_after_ms: Option<u64>,
+    extractor: Option<String>,
+    extension: Option<String>,
 }
+
+impl Options {
+    /// The toy dialect for `language` when `extractor` asks for one.
+    fn toy_dialect(&self, language: &str) -> Option<toy::Dialect> {
+        match self.extractor.as_deref() {
+            None => None,
+            Some(TOY_EXTRACTOR) => Some(toy::Dialect::new(
+                language,
+                self.extension.as_deref().unwrap_or(TOY_DEFAULT_EXTENSION),
+                true,
+            )),
+            Some(other) => fail(&format!("bad {OPTIONS_FILE}: unknown extractor {other:?}")),
+        }
+    }
+}
+
+type Toy = Arc<Mutex<toy::Session>>;
 
 struct Args {
     language: String,
@@ -266,10 +314,16 @@ fn fixture(args: &Args, dir: &Path) {
         process::exit(1);
     }
 
+    let dialect = options.toy_dialect(&args.language);
     if let Some(root) = &args.bulk_root {
-        process::exit(fixture_bulk(&args.language, root));
+        process::exit(fixture_bulk(&args.language, root, dialect.as_ref()));
     }
 
+    // Before the handshake, as the toy persona builds its file set.
+    let toy: Option<Toy> = dialect.map(|dialect| {
+        let root = args.root.clone().unwrap_or_default();
+        Arc::new(Mutex::new(toy::Session::new(toy::NO_DEFECT, dialect, &root)))
+    });
     let out: Out = Arc::new(Mutex::new(io::stdout()));
     // stdin is served from the start, as it is while a gated handshake waits:
     // core closing stdin then still ends this process.
@@ -277,7 +331,9 @@ fn fixture(args: &Args, dir: &Path) {
         let out = Arc::clone(&out);
         let language = args.language.clone();
         let dir = dir.to_path_buf();
-        thread::spawn(move || serve(|message| fixture_frame(&out, &language, &dir, &options, message)))
+        thread::spawn(move || {
+            serve(|message| fixture_frame(&out, &language, &dir, &options, toy.as_ref(), message))
+        })
     };
     if gated {
         wait_for(&dir.join(HANDSHAKE_GATE));
@@ -287,10 +343,34 @@ fn fixture(args: &Args, dir: &Path) {
     drop(hog);
 }
 
-fn fixture_frame(out: &Out, language: &str, dir: &Path, options: &Options, message: Value) {
+fn lock(toy: &Toy) -> std::sync::MutexGuard<'_, toy::Session> {
+    toy.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn file_paths(params: &Value) -> Vec<String> {
+    params
+        .get("filePaths")
+        .and_then(Value::as_array)
+        .map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn fixture_frame(
+    out: &Out,
+    language: &str,
+    dir: &Path,
+    options: &Options,
+    toy: Option<&Toy>,
+    message: Value,
+) {
     let method = method_of(&message);
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     append(&dir.join("..").join(FRAME_LOG), &format!("{language} {method}"));
+    if method == "filesCreated" {
+        if let Some(toy) = toy {
+            lock(toy).files_created(file_paths(&params));
+        }
+    }
 
     let id = match message.get("id") {
         Some(id) if !id.is_null() => id.clone(),
@@ -330,7 +410,11 @@ fn fixture_frame(out: &Out, language: &str, dir: &Path, options: &Options, messa
         let incomplete_once = options.incomplete_once;
         let reason = options.incomplete_reason.clone();
         let method = method.clone();
-        move || write(&out, &fixture_answer(&dir, &method, id, incomplete_once, reason))
+        let toy = toy.cloned();
+        move || {
+            let answer = fixture_answer(&dir, &method, &params, id, incomplete_once, reason, toy.as_ref());
+            write(&out, &answer);
+        }
     };
     if method == "semanticPass" && dir.join(SEMANTIC_PASS_GATED).exists() {
         // Held on its own thread so later frames are still answered meanwhile.
@@ -344,12 +428,30 @@ fn fixture_frame(out: &Out, language: &str, dir: &Path, options: &Options, messa
     }
 }
 
+/// The `file-changed.json` entry for this `fileChanged` of `file_path`, whose
+/// own line `requests.log` already holds.
+fn scripted_file_change(dir: &Path, file_path: &str) -> Option<Value> {
+    let text = fs::read_to_string(dir.join(FILE_CHANGED_ANSWER)).ok()?;
+    let mut answers: Map<String, Value> =
+        serde_json::from_str(&text).unwrap_or_else(|err| fail(&format!("bad {FILE_CHANGED_ANSWER}: {err}")));
+    let Value::Array(mut entries) = answers.remove(file_path)? else {
+        fail(&format!("bad {FILE_CHANGED_ANSWER}: {file_path:?} is not an array"));
+    };
+    let line = format!("fileChanged {file_path}");
+    let seen =
+        fs::read_to_string(dir.join(REQUEST_LOG)).unwrap_or_default().lines().filter(|l| *l == line).count();
+    let k = seen.max(1).min(entries.len());
+    (k > 0).then(|| entries.swap_remove(k - 1))
+}
+
 fn fixture_answer(
     dir: &Path,
     method: &str,
+    params: &Value,
     id: Value,
     incomplete_once: bool,
     reason: Option<String>,
+    toy: Option<&Toy>,
 ) -> Value {
     let incomplete_marker = dir.join(INCOMPLETE_MARKER);
     if incomplete_once && method == "semanticPass" && !incomplete_marker.exists() {
@@ -360,12 +462,20 @@ fn fixture_answer(
         }
         return response;
     }
+    let file_path = params.get("filePath").and_then(Value::as_str).unwrap_or_default();
+    if method == "fileChanged" {
+        if let Some(result) = scripted_file_change(dir, file_path) {
+            return json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        }
+    }
     let mut response = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
     if method == "semanticPass" {
         if let Ok(text) = fs::read_to_string(dir.join(SEMANTIC_ANSWER)) {
             let result: Value = serde_json::from_str(&text)
                 .unwrap_or_else(|err| fail(&format!("bad {SEMANTIC_ANSWER}: {err}")));
             response["result"] = result;
+        } else if let Some(toy) = toy {
+            response["result"] = lock(toy).semantic_pass(file_paths(params));
         }
         if let Ok(text) = fs::read_to_string(dir.join(SEMANTIC_FIELDS)) {
             let fields: Map<String, Value> = serde_json::from_str(&text)
@@ -383,11 +493,18 @@ fn fixture_answer(
         };
         return json!({ "jsonrpc": "2.0", "id": id, "result": result });
     }
+    if let Some(toy) = toy {
+        match method {
+            "fileChanged" => response["result"] = lock(toy).file_changed(file_path),
+            "filesCreated" => response["result"] = json!({ "acknowledged": true }),
+            _ => {}
+        }
+    }
     response
 }
 
 /// The fixture's walk; returns the exit status.
-fn fixture_bulk(language: &str, root: &Path) -> i32 {
+fn fixture_bulk(language: &str, root: &Path, toy: Option<&toy::Dialect>) -> i32 {
     let optional = |name: String| fs::read_to_string(root.join(name)).ok();
     let mut stdout = io::stdout().lock();
 
@@ -397,6 +514,10 @@ fn fixture_bulk(language: &str, root: &Path) -> i32 {
         return optional(format!(".{language}-bulk.exit"))
             .and_then(|code| code.trim().parse().ok())
             .unwrap_or(0);
+    }
+    if let Some(dialect) = toy {
+        drop(stdout);
+        return toy::bulk(toy::NO_DEFECT, dialect, root);
     }
 
     let node = |n: u32, file: &str| {

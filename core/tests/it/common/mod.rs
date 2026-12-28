@@ -488,6 +488,56 @@ pub fn add_real_rust_plugin(root: &Path) {
     .expect("failed to copy the real Rust manifest");
 }
 
+/// A plugin discovery root holding only the fake plugins a test installs, so
+/// no bundled plugin is discovered or started. Removed on drop.
+pub struct FakePlugins {
+    dir: tempfile::TempDir,
+}
+
+impl FakePlugins {
+    pub fn new() -> Self {
+        Self { dir: tempfile::tempdir().expect("failed to create a fake plugin discovery root") }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Installs a fake plugin for `language` that extracts the toy language
+    /// from files ending in `extension` (`g_mesh::test_plugin::install_toy`);
+    /// returns its plugin directory.
+    pub fn toy(&self, language: &str, extension: &str) -> PathBuf {
+        g_mesh::test_plugin::install_toy(self.root(), language, extension)
+    }
+
+    /// The variable that points a daemon, shim or CLI `Command` at this root
+    /// and nothing else.
+    pub fn env(&self) -> (&'static str, &Path) {
+        (g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, self.root())
+    }
+}
+
+/// A plugin discovery root holding the checked-in `plugin.toml` of each
+/// bundled plugin in `plugins` (directory names under `plugins/`), and no
+/// other plugin. Each `${G_MESH_BIN_DIR}` resolves as the bundled one does,
+/// and a `command = "./..."` (go's) is rewritten to the bundled directory's
+/// file, which the copy does not hold.
+pub fn real_plugin_root(plugins: &[&str]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("failed to create a plugin discovery root");
+    for plugin in plugins {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins").join(plugin);
+        let manifest = std::fs::read_to_string(source.join("plugin.toml"))
+            .unwrap_or_else(|err| panic!("failed to read plugins/{plugin}/plugin.toml: {err}"));
+        // TOML string: escape backslashes for a Windows path.
+        let bundled = format!("command = \"{}/", source.display().to_string().replace('\\', "\\\\"));
+        let dir = root.path().join(plugin);
+        std::fs::create_dir_all(&dir).expect("failed to create a plugin directory");
+        std::fs::write(dir.join("plugin.toml"), manifest.replace("command = \"./", &bundled))
+            .unwrap_or_else(|err| panic!("failed to write {plugin}'s plugin.toml: {err}"));
+    }
+    root
+}
+
 /// Two discovered plugins, one of them unusable: the real Rust plugin, and
 /// [`missing_workspace_binary_plugin_root`]'s Python plugin whose binary was
 /// never built - "one plugin binary removed" (ADR 0021). Returns the root and

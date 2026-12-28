@@ -12,7 +12,19 @@
 //!     marker is a string literal that ends in one of `<p>`'s extensions (read
 //!     from `plugins/<p>/plugin.toml`), names `plugins/<p>` or
 //!     `g-mesh-plugin-<p>`; or, for a fixture dir, a file with such an
-//!     extension (for typescript, also `tsconfig.json` and `package.json`);
+//!     extension (for typescript, also `tsconfig.json` and `package.json`).
+//!     Two kinds of module are read differently:
+//!     1. a module whose source mentions `PLUGIN_ROOTS_OVERRIDE` or
+//!        `FakePlugins` starts only what its own plugin root holds, so its
+//!        extension literals are not markers; a plugin is named by
+//!        `plugins/<p>`, `g-mesh-plugin-<p>`, an argument of
+//!        `real_plugin_root(&[...])`, or a `common` helper that copies a real
+//!        manifest in (`add_real_rust_plugin`,
+//!        `rust_and_missing_python_plugin_root`, `typescript_manifest`);
+//!     2. a module in [`MARKERS_NOT_SPAWNS`] starts no plugin: its literals
+//!        are file names, so it has no markers and its row may be `none`.
+//!        Full CI's `scripts/test-plugin-spawns.sh check` fails if one of
+//!        them ever starts a plugin, because its row then lacks it;
 //! (c) a lib test module of core, `g-mesh-index` (`core-index/src`),
 //!     `g-mesh-embed` (`core-embed/src`) or `g-mesh-mcp` (`core-mcp/src`) reads
 //!     `../plugins` or uses `typescript_manifest`,
@@ -30,8 +42,8 @@
 //!
 //! Plain file reading: it runs in milliseconds, in `core-it`, so in CI and in
 //! every narrowed run that touches `core/tests/it/`. A literal such as
-//! `"main.rs"` is a rust marker, so the rows of this file and of `layout.rs`
-//! list rust though neither starts a plugin.
+//! `"main.rs"` is a rust marker, so a module that only names files belongs
+//! in [`MARKERS_NOT_SPAWNS`] (this file and `layout.rs` are there).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -144,6 +156,39 @@ fn extensions(root: &Path, plugin: &str) -> Vec<String> {
 /// The double quote, spelled so that this scanner's own source has balanced quotes.
 const QUOTE: char = '\u{22}';
 
+/// `it` modules that start no plugin though their source holds markers, each
+/// with what its literals are instead. Rule (b) reads no markers in them.
+const MARKERS_NOT_SPAWNS: &[(&str, &str)] = &[
+    ("cli_clean", "`.ts` file names; it runs no walk"),
+    ("cli_clean_sweeping", "`.ts` file names; it runs no walk"),
+    ("cli_model_fetch", "a `.rs` file name; a model fetch starts no plugin"),
+    ("cli_model_rerank_variant", "a `.rs` file name; model selection starts no plugin"),
+    ("cli_servers", "`.js` file names; it reads manifests and probes language servers"),
+    ("daemon_log_lines", "a `.ts` file name; its plugin is the fake stub"),
+    ("daemon_start_clears_dead_state", "a `.ts` file name; the daemon stops before any walk"),
+    ("edit_timing_lines", "a `.ts` file name; its plugin is the fake stub"),
+    ("embed_model_selection", "a `.rs` file name; model selection starts no plugin"),
+    ("layout", "`main.rs` and other test file names; it reads core/tests"),
+    ("log_line_atomic", "a `.rs` file name; it tests `log_line!`"),
+    ("module_boundaries", "`.rs` file names; it scans sources"),
+    ("plugin_install", "`.rs` file names; it installs and removes an archive"),
+    ("plugin_spawn_map", "`.rs` file names; it reads the map and core's tests"),
+    ("protocol_conformance", "`.ts` file names in NDJSON fixtures read into an in-memory index"),
+    ("semantic_pass_trigger", "`seed.ts`; its plugin is the fake stub"),
+    ("shim_handle_inheritance", "a `.ts` file name; it starts no walk"),
+    ("wedged_daemon", "a `.ts` file name; the wedged daemon serves nothing, so nothing walks"),
+];
+
+/// Spellings that mark a module as starting only what its own plugin root holds.
+const OWN_ROOT_SPELLINGS: [&str; 2] = ["PLUGIN_ROOTS_OVERRIDE", "FakePlugins"];
+
+/// `common` helpers that put a real plugin's manifest into a plugin root.
+const REAL_PLUGIN_HELPERS: [(&str, &str); 3] = [
+    ("add_real_rust_plugin", "rust"),
+    ("rust_and_missing_python_plugin_root", "rust"),
+    ("typescript_manifest", "typescript"),
+];
+
 /// Every double-quoted string literal in `text`, comments included.
 fn literals(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -176,16 +221,47 @@ fn literals(text: &str) -> Vec<String> {
 
 /// The plugins whose marker a source text holds.
 fn text_markers(text: &str, exts: &BTreeMap<&str, Vec<String>>) -> BTreeSet<String> {
+    let mut found = name_markers(text);
+    for lit in literals(text) {
+        for plugin in PLUGINS {
+            if exts[plugin].iter().any(|e| lit.ends_with(e.as_str())) {
+                found.insert(plugin.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// The plugins a source text names: by a literal holding `plugins/<p>` or
+/// `g-mesh-plugin-<p>`.
+fn name_markers(text: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for lit in literals(text) {
         for plugin in PLUGINS {
-            let by_extension = exts[plugin].iter().any(|e| lit.ends_with(e.as_str()));
-            if by_extension
-                || lit.contains(&format!("plugins/{plugin}"))
-                || lit.contains(&format!("g-mesh-plugin-{plugin}"))
+            if lit.contains(&format!("plugins/{plugin}")) || lit.contains(&format!("g-mesh-plugin-{plugin}"))
             {
                 found.insert(plugin.to_string());
             }
+        }
+    }
+    found
+}
+
+/// The markers of a module that starts only what its own plugin root holds:
+/// its [`name_markers`], each `real_plugin_root(&[...])` argument, and the
+/// plugin of each [`REAL_PLUGIN_HELPERS`] entry it calls.
+fn own_root_markers(text: &str) -> BTreeSet<String> {
+    let mut found = name_markers(text);
+    const CALL: &str = "real_plugin_root(&[";
+    let mut rest = text;
+    while let Some(at) = rest.find(CALL) {
+        rest = &rest[at + CALL.len()..];
+        let args = &rest[..rest.find(']').unwrap_or(rest.len())];
+        found.extend(literals(args).into_iter().filter(|lit| PLUGINS.contains(&lit.as_str())));
+    }
+    for (helper, plugin) in REAL_PLUGIN_HELPERS {
+        if text.contains(helper) {
+            found.insert(plugin.to_string());
         }
     }
     found
@@ -330,9 +406,14 @@ fn violations(root: &Path) -> Vec<String> {
         .unwrap_or_default();
     for module in &modules {
         let Some(listed) = rows.get(&format!("it:{module}")) else { continue };
+        if MARKERS_NOT_SPAWNS.iter().any(|(name, _)| name == module) {
+            continue;
+        }
         let source = module_source(&it_dir, module);
+        let own_root = OWN_ROOT_SPELLINGS.iter().any(|spelling| source.contains(spelling));
+        let markers = if own_root { own_root_markers(&source) } else { text_markers(&source, &exts) };
         let mut needed: BTreeMap<String, String> = BTreeMap::new();
-        for plugin in text_markers(&source, &exts) {
+        for plugin in markers {
             needed.insert(plugin, "its source".to_string());
         }
         for dir in &fixture_dirs {
