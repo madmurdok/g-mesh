@@ -519,10 +519,11 @@ fn first_page_reranked(
     };
     let nl = reranker
         .fitted_stack()
-        .filter(|&(variant, beta, overridden)| {
-            nl_verdict::stack_fits(embedding.variant(), variant, beta, overridden)
+        .and_then(|(variant, beta, overridden)| {
+            nl_verdict::fitted_model(embedding.variant(), variant, beta, overridden)
         })
-        .map(|_| NlWindow {
+        .map(|model| NlWindow {
+            model,
             languages: window.results[..reranked].iter().map(|row| row.language.clone()).collect(),
             cosines,
             logits: logits.iter().copied().map(f64::from).collect(),

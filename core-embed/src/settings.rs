@@ -523,20 +523,36 @@ mod tests {
         )
     }
 
-    /// With no setting the rerank is today's: `l6` from
-    /// `~/.g-mesh/models/ms-marco-MiniLM-L6-v2` at beta 20, no fallback, no
-    /// stand-in note.
+    /// With no setting the rerank is `qat`, not explicit: from
+    /// `~/.g-mesh/models/g-mesh-reranker-l6-qat` at beta 5 over jina's
+    /// cosines, with `l6`'s directory as its fallback and no stand-in note.
     ///
-    /// *Control:* `RerankVariant::DEFAULT = Self::Qat` -> the default
-    /// selects `qat`.
+    /// *Control:* `RerankVariant::DEFAULT = Self::L6` -> the default
+    /// selects `l6`.
     #[test]
-    fn with_no_setting_the_rerank_is_l6_as_before() {
-        assert_eq!(selected(&[], None), ((L6, false), vec![]));
-        assert_eq!(selected(&[(RERANK_MODEL_ENV, "")], Some("")), ((L6, false), vec![]));
-        let settings = settle_rerank(true, L6, false, EmbedVariant::Cre, None, None);
+    fn with_no_setting_the_rerank_is_qat_with_l6_as_its_fallback() {
+        assert_eq!(selected(&[], None), ((QAT, false), vec![]));
+        assert_eq!(selected(&[(RERANK_MODEL_ENV, "")], Some("")), ((QAT, false), vec![]));
+        let settings = settle_rerank(true, QAT, false, EmbedVariant::Jina, None, None);
+        assert_eq!(parts(&settings), (true, QAT, Some(default_dir("ms-marco-MiniLM-L6-v2")), None, None));
+        assert_eq!(settings.model_dir.unwrap(), default_dir("g-mesh-reranker-l6-qat"));
+        assert_eq!(QAT.beta(EmbedVariant::Jina).unwrap(), 5.0);
+    }
+
+    /// The rollback: `l6` named by the environment or the file is explicit,
+    /// loads from its own directory at its own beta, and has no fallback.
+    ///
+    /// *Control:* make `select_variant` return `(RerankVariant::DEFAULT,
+    /// false)` for a value naming `l6` -> the `selected` rows fail.
+    #[test]
+    fn the_l6_rollback_loads_l6_from_its_own_directory_with_no_fallback() {
+        assert_eq!(RerankVariant::DEFAULT, QAT);
+        assert_eq!(selected(&[(RERANK_MODEL_ENV, "l6")], None), ((L6, true), vec![]));
+        assert_eq!(selected(&[], Some("l6")), ((L6, true), vec![]));
+        let settings = settle_rerank(true, L6, true, EmbedVariant::Jina, None, None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
         assert_eq!(settings.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
-        assert_eq!(L6.beta(crate::EmbedVariant::Jina).unwrap(), 20.0);
+        assert_eq!(L6.beta(EmbedVariant::Jina).unwrap(), 20.0);
     }
 
     /// `G_MESH_RERANK_MODEL` beats `[rerank] model`, which beats the
@@ -557,14 +573,14 @@ mod tests {
     /// line naming where it came from and what is accepted.
     #[test]
     fn a_value_naming_no_variant_logs_one_line_and_gives_the_default() {
-        let (picked, lines) = selected(&[(RERANK_MODEL_ENV, "l12")], Some("qat"));
-        assert_eq!(picked, (L6, false));
+        let (picked, lines) = selected(&[(RERANK_MODEL_ENV, "l12")], Some("l6"));
+        assert_eq!(picked, (QAT, false));
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains(&format!("{RERANK_MODEL_ENV} = \"l12\"")), "{lines:?}");
         assert!(lines[0].contains("accepted: l6, qat"), "{lines:?}");
 
         let (picked, lines) = selected(&[], Some("bogus"));
-        assert_eq!(picked, (L6, false));
+        assert_eq!(picked, (QAT, false));
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("[rerank] model = \"bogus\""), "{lines:?}");
     }
@@ -651,10 +667,11 @@ mod tests {
         });
     }
 
-    /// `G_MESH_RERANK_MODEL_DIR` with no variant set keeps today's setup:
-    /// `l6` in that directory, no fallback, no note.
+    /// `l6` selected by no setting (the default once rolled back) with
+    /// `G_MESH_RERANK_MODEL_DIR` set: `l6` in that directory, no fallback, no
+    /// note.
     #[test]
-    fn a_rerank_directory_with_no_variant_set_loads_l6_from_it() {
+    fn an_unchosen_l6_with_a_rerank_directory_loads_from_it() {
         let dir = Path::new("/models/my-l6");
         let settings = settle_rerank(true, L6, false, EmbedVariant::Cre, Some(dir), None);
         assert_eq!(parts(&settings), (true, L6, None, None, None));
