@@ -11,8 +11,9 @@
 //! (`super::similarity::low_similarity`).
 //!
 //! The shipped verdict ([`shipped_refuses`]) also keeps the floor for a
-//! shown row in a language of [`FLOOR_LANGUAGES`], whatever the model says;
-//! [`refuses`] stays the model's own verdict for every measured language.
+//! shown row in a language [`FLOOR_LANGUAGES`] lists for the model's stack,
+//! whatever the model says; [`refuses`] stays the model's own verdict for
+//! every measured language.
 //!
 //! The formula is the export script's line by line: standardise each
 //! feature by the fit's mean and SD, take the weighted sum plus the
@@ -141,16 +142,21 @@ pub(super) fn refuses(nl: &NlWindow) -> Option<bool> {
     Some(z(nl.model, &x) < threshold)
 }
 
-/// Languages whose shown row keeps the per-language floor on every fitted
-/// stack even though the models have a threshold for them. Hand-written,
-/// not generated: a model file keeps every measured language's threshold.
-pub(super) const FLOOR_LANGUAGES: &[&str] = &["typescript"];
+/// Per fitted stack's rerank variant, the languages whose shown row keeps
+/// the per-language floor even though the model has a threshold for them.
+/// Hand-written, not generated: a model file keeps every measured
+/// language's threshold. A model whose rerank variant has no entry keeps the
+/// floor for every language.
+pub(super) const FLOOR_LANGUAGES: &[(&str, &[&str])] =
+    &[("l6", &["typescript"]), ("qat", &["python", "typescript"])];
 
 /// The verdict production uses: [`refuses`], except `None` (keep the floor)
-/// when the shown row's language is in [`FLOOR_LANGUAGES`].
+/// when the shown row's language is in [`FLOOR_LANGUAGES`] for the model's
+/// stack.
 pub(super) fn shipped_refuses(nl: &NlWindow) -> Option<bool> {
     let shown = nl.order.first().and_then(|&i| nl.languages.get(i))?;
-    if FLOOR_LANGUAGES.contains(&shown.as_str()) {
+    let (_, floor) = FLOOR_LANGUAGES.iter().find(|(rerank, _)| *rerank == nl.model.stack.rerank)?;
+    if floor.contains(&shown.as_str()) {
         return None;
     }
     refuses(nl)

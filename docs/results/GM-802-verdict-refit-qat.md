@@ -35,6 +35,14 @@ set: 84/63/52/88; GM-735 results: 67/50/49/74), so the columns are not paired an
 Report-only, GM-735 shape (model on all four languages): pooled dCW over go/python/rust -19.36, upper -16.46;
 the TypeScript misled delta would be +18.18 [+7.95, +28.41], which is why TypeScript stays on F4.
 
+## Owner decision (2026-12-28)
+
+"Python на правиле при QAT (Recommended)": on the qat stack a prose page whose shown row is Python keeps F4,
+as TypeScript does (`FLOOR_LANGUAGES` in `core-mcp/src/nl_verdict.rs` is now per stack: l6 `typescript`, qat
+`python`, `typescript`). Go and Rust use the refit qat verdict; the l6 stack is unchanged (Go, Python and Rust on
+the model). This read is not re-run: the held-out numbers above stay as measured, and the measure script's shipped
+arm now treats Python as F4 at `--ce qat`.
+
 ## Control: the arms differ
 
 273 held-out NL verdicts differ between F4 and learned-qat (model on all four languages); 194 differ for

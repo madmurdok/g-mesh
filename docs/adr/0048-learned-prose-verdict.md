@@ -61,6 +61,11 @@ outweighs a second rule.
   fitted stacks too (`FLOOR_LANGUAGES` in `core-mcp/src/nl_verdict.rs`)
   until a fresh TypeScript query set decides it; each generated model keeps
   its TypeScript threshold, so the parity tests still cover it.
+- **Python keeps the floor on the qat stack.** The qat refit's held-out read
+  ([results](../results/GM-802-verdict-refit-qat.md)) passed Go and Rust and
+  failed Python on the misled criterion (+4.76 pts, 21/63 vs F4's 18/63).
+  Owner decision (2026-12-28): "Python на правиле при QAT (Recommended)".
+  `FLOOR_LANGUAGES` is listed per stack: on l6 Python stays on the model.
 
 ## Consequences
 - Any change to an input the fit read (blend weight, cross-encoder weights,
@@ -75,4 +80,5 @@ outweighs a second rule.
   as before this ADR.
 - A language that fails the confirmation run's misled criterion goes to the
   owner; there is no automatic per-language fallback. A language the owner
-  holds back is listed by hand in `FLOOR_LANGUAGES` (TypeScript today).
+  holds back is listed by hand in `FLOOR_LANGUAGES`, per stack (TypeScript on
+  both, Python on qat today).

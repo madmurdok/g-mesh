@@ -8,8 +8,8 @@ scores F4 and the verdict on the NL rows of one side, at that stack (jina, the C
 gm461_learned_verdict.arm_outs at that beta (blend order, shipped floors on the cosine-top row). Two verdict arms,
 both the same outcomes with the verdict replaced (refuse when z < threshold of the shown row's language):
   model    every NL row (the GM-735 shape); reported, and the arm the FIT kept-count check reads.
-  shipped  what production ships: a row whose shown language is in nl_verdict.rs' FLOOR_LANGUAGES keeps F4's
-           verdict. Criteria 2 and 3 read this arm.
+  shipped  what production ships: a row whose shown language is in nl_verdict.rs' FLOOR_LANGUAGES entry for
+           the stack keeps F4's verdict. Criteria 2 and 3 read this arm.
 
   --side fit      dry run: no held-out outcome is computed. Checks F4's and the model's kept right tops per
                   shown-row language on FIT (the model must match F4 by construction).
@@ -87,12 +87,17 @@ def shipped_constants(ce):
     return k
 
 
-def floor_languages():
-    """nl_verdict.rs' FLOOR_LANGUAGES: shown-row languages whose prose pages keep F4 in production."""
-    m = re.search(r"pub\(super\) const FLOOR_LANGUAGES: &\[&str\] = &\[(.*?)\];", VERDICT_RS.read_text(), re.S)
+def floor_languages(ce):
+    """nl_verdict.rs' FLOOR_LANGUAGES entry for --ce: shown-row languages whose prose pages keep F4 in production."""
+    m = re.search(r"pub\(super\) const FLOOR_LANGUAGES: &\[\(&str, &\[&str\]\)\] =\s*&\[(.*?)\];",
+                  VERDICT_RS.read_text(), re.S)
     if m is None:
         stop(f"no FLOOR_LANGUAGES in {VERDICT_RS.relative_to(ROOT)}")
-    return re.findall(r'"(\w+)"', m.group(1))
+    entries = {stack: re.findall(r'"(\w+)"', langs)
+               for stack, langs in re.findall(r'\(\s*"(\w+)"\s*,\s*&\[(.*?)\]\s*\)', m.group(1), re.S)}
+    if ce not in entries:
+        stop(f"no FLOOR_LANGUAGES entry for {ce} in {VERDICT_RS.relative_to(ROOT)}")
+    return entries[ce]
 
 
 def z_of(k, X):
@@ -182,7 +187,7 @@ def main():
     # ---- arms (same outcomes, verdict replaced for NL rows) ----
     zmap = {r["key"]: (f"clf:{r['tlang']}", float(z_)) for r, z_ in zip(nl, z)}
     model_outs, model_floors = L.as_verdict(f4, zmap, {f"clf:{l}": t for l, t in k["th"].items()})
-    floor_langs = floor_languages()
+    floor_langs = floor_languages(a.ce)
     floor_keys = {r["key"] for r in nl if r["tlang"] in floor_langs}
     shipped_outs, shipped_floors = shipped_arm(f4, model_outs, model_floors, floors, floor_keys)
     side_of = {r["key"]: r["ho"] for r in rows}
