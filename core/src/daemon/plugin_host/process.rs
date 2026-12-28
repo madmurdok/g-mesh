@@ -1083,8 +1083,8 @@ impl PluginProcess {
     /// acknowledgement".
     ///
     /// Only ever reached for a plugin whose own manifest declared at least
-    /// one `[plugin.workspace] watch_files` pattern (`daemon::registry
-    /// ::PluginRegistry::workspace_language_matches` is what decided this
+    /// one `[plugin.workspace] watch_files` pattern (`daemon::plugin_host
+    /// ::LanguageRouter::workspace_language_matches` is what decided this
     /// language was even in play), so a plugin that predates this message -
     /// the bundled TS one, whose `watch_files` is empty - never receives it
     /// in the first place; see `daemon::workspace_reindex`'s module doc for

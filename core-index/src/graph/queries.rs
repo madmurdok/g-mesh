@@ -337,7 +337,7 @@ pub fn find_in_file_named(conn: &Connection, name: &str, limit: usize) -> Result
 /// `entry_points` is the caller's job to assemble, concretely the union of
 /// every discovered plugin's `[plugin.workspace] entry_points`
 /// (`plugin_manifest::WorkspaceConfig`,
-/// `daemon::plugin_host::registry::PluginRegistry::entry_points`), passed in rather than
+/// `daemon::plugin_host::router::LanguageRouter::entry_points`), passed in rather than
 /// looked up here so this module, which is a thin SQL layer under
 /// `storage`/`graph`, never has to depend on `plugin_manifest` to answer a
 /// query. A caller with no manifest available at all (this module's own

@@ -251,7 +251,7 @@ pub(crate) fn resume_owed_reextracts(registry: &PluginRegistry, store: &IndexSto
         }
     };
     for (language, trigger, files) in owed {
-        if !registry.has_manifest(&language) {
+        if !registry.router().has_manifest(&language) {
             if let Err(err) = store.with(|conn| schema::clear_owed_reextracts(conn, &language)) {
                 crate::log_role!("could not drop {language}'s owed re-extracts ({err:#})");
             }

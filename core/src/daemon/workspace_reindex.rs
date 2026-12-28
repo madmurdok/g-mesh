@@ -304,7 +304,7 @@ fn semantic_pass_after_swap(
             }
         }
 
-        let capable: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
+        let capable: HashSet<String> = registry.router().semantic_pass_languages().into_iter().collect();
         if let Err(err) = store.with(|conn| schema::reconcile_semantic_pass_rollup(conn, &capable)) {
             crate::log_role!("failed to update the project-wide semantic-pass roll-up ({err:#})");
         }
@@ -440,7 +440,8 @@ fn rebuild(
     };
     at(Stage::Planned);
 
-    let semantic_pass_languages: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
+    let semantic_pass_languages: HashSet<String> =
+        registry.router().semantic_pass_languages().into_iter().collect();
     let fingerprint = crate::plugin_manifest::fingerprint::fingerprint(manifest);
     let write = embedding.vector_write(&computed);
     let vectors = match kind {

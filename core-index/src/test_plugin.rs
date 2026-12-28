@@ -155,8 +155,8 @@ pub fn install(root: &Path, language: &str, extensions: &[&str]) -> PathBuf {
 }
 
 /// [`install`], but the manifest also carries a `[plugin.workspace]` table
-/// with `watch_files`/`exclude_dirs` - GM-272's fixture for a language whose
-/// `daemon::plugin_host::registry::PluginRegistry::workspace_language_matches`/
+/// with `watch_files`/`exclude_dirs` - the fixture for a language whose
+/// `daemon::plugin_host::router::LanguageRouter::workspace_language_matches`/
 /// `route_settled_path` must route a settled path to a per-language reindex
 /// (`watch_files`) or refuse to route one at all (`exclude_dirs`), instead of
 /// the ordinary extension routing every other `install*` fixture here

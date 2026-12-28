@@ -367,7 +367,7 @@ impl OwedPass {
 /// rest of its life, so nothing is torn down here.
 ///
 /// Languages are asked sequentially, in the sorted order
-/// `PluginRegistry::semantic_pass_languages`/`storage::schema::
+/// `LanguageRouter::semantic_pass_languages`/`storage::schema::
 /// owed_semantic_pass_languages` already return - see this module's doc
 /// comment ("Sequential, not concurrent") for why.
 ///
@@ -414,7 +414,7 @@ fn run_owed(
     progress: Option<&IndexingStatus>,
     only: Option<&str>,
 ) -> SemanticPassRun {
-    let capable: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
+    let capable: HashSet<String> = registry.router().semantic_pass_languages().into_iter().collect();
     let mut owed = match conn.with(|conn| schema::owed_semantic_pass_languages(conn, &capable)) {
         Ok(owed) => owed,
         Err(err) => {
@@ -475,7 +475,7 @@ fn run_owed(
 /// that follows tries the same spawn again and records its own failure.
 fn prepare_owed(registry: &PluginRegistry, owed: &[String]) -> HashMap<String, AwakeHold> {
     let mut holds = HashMap::new();
-    for language in owed.iter().filter(|language| registry.wants_semantic_prepare(language)) {
+    for language in owed.iter().filter(|language| registry.router().wants_semantic_prepare(language)) {
         // The hold is taken before telling, so no idle tick can slip in
         // between the two; it is kept only if the plugin was actually told.
         let prepared = registry.get_or_spawn(language).and_then(|supervisor| {
@@ -789,7 +789,7 @@ mod tests {
     /// through the same functions its report is built with.
     fn status_lines(conn: &IndexStore, registry: &PluginRegistry) -> Vec<String> {
         let guard = conn.lock().unwrap();
-        let capable: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
+        let capable: HashSet<String> = registry.router().semantic_pass_languages().into_iter().collect();
         let (owed, failures) = crate::index_health::semantic_pass_state(&guard, &capable).unwrap();
         let completed = schema::semantic_pass_completed(&guard).unwrap();
         let leftovers: Vec<_> = schema::semantic_leftovers(&guard)
@@ -815,7 +815,7 @@ mod tests {
     /// one whose manifest declares `capabilities.semantic_pass = true`
     /// receives a `semanticPass` request at all.
     ///
-    /// Discriminates: replace `registry.semantic_pass_languages()` inside
+    /// Discriminates: replace `registry.router().semantic_pass_languages()` inside
     /// `run_with_registry` with "every discovered language" (e.g. the keys of
     /// `registry`'s own discovered manifests, unfiltered) and the
     /// `assert!(incapable_requests.is_empty())` below fails, because `beta`

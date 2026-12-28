@@ -11,7 +11,7 @@
 //! - routing the edited config itself resolves it.
 //!
 //! Controls: drop `under_excluded_dir` from
-//! `PluginRegistry::workspace_language_matches` -> the `node_modules` route
+//! `LanguageRouter::workspace_language_matches` -> the `node_modules` route
 //! reindexes and the import resolves too early; remove the file's pattern from
 //! `watch_files` in `plugins/typescript/plugin.toml` -> the config route is
 //! an ordinary file change and the import stays unresolved.

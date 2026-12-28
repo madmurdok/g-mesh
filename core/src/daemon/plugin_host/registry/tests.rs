@@ -1,5 +1,12 @@
 use super::*;
+use std::fs;
+
 use rusqlite::Connection;
+
+#[cfg(windows)]
+use super::super::reconcile::windows_change_time;
+use super::super::reconcile::{filetime_to_system_time, gitignore_edit_time};
+use super::super::{ReconcileMode, ReconcileScope, GITIGNORE_REINDEX_GUARD};
 
 use crate::plugin_manifest::discover;
 use crate::plugin_manifest::fingerprint::{
@@ -287,74 +294,6 @@ fn the_real_bundled_plugin_root_produces_a_readable_generation() {
 /// up" this asks for on both.
 fn kill_out_of_band(pid: u32) {
     let _ = crate::process::force_stop(pid);
-}
-
-#[test]
-fn routing_resolves_an_extension_to_its_language_and_ignores_case() {
-    let (_project, _plugins, _dirs, registry) = registry_over(&["python"]);
-
-    assert_eq!(registry.language_for("src/app.python-src"), Some("python"));
-    assert_eq!(registry.language_for("src/App.PYTHON-SRC"), Some("python"));
-    assert_eq!(registry.language_for("README.md"), None);
-    assert_eq!(registry.language_for("Makefile"), None);
-}
-
-/// [`PluginRegistry::entry_points`]'s own test: built directly from
-/// `PluginManifest` literals rather than [`registry_over`]'s fixture
-/// plugins - `test_plugin`'s stub manifests never set
-/// `[plugin.workspace] entry_points`, and this method's whole job is to
-/// surface exactly that field. Proves the union-of-discovered-manifests
-/// plumbing GM-273 wires `mcp::get_dependencies` through (see
-/// `graph::queries::entry_point_rank_expr`'s doc comment for the other
-/// end of it), at the layer that actually owns discovery's results.
-#[test]
-fn entry_points_unions_every_discovered_manifests_own_list_deduplicated() {
-    use crate::plugin_manifest::{Capabilities, PluginManifest, WorkspaceConfig};
-
-    let manifest = |language: &str, entry_points: &[&str]| PluginManifest {
-        language: language.to_string(),
-        protocol_version: 1,
-        plugin_version: "0.0.0".to_string(),
-        command: PathBuf::from("true"),
-        args: Vec::new(),
-        extensions: Vec::new(),
-        fingerprint_ignore: Vec::new(),
-        manifest_dir: PathBuf::from("/dev/null"),
-        capabilities: Capabilities::default(),
-        workspace: WorkspaceConfig {
-            entry_points: entry_points.iter().map(|s| s.to_string()).collect(),
-            ..Default::default()
-        },
-        non_symbol_queries: Default::default(),
-        symbol_query_prefixes: Default::default(),
-        reexports: Default::default(),
-    };
-
-    let mut discovered = DiscoveredPlugins::default();
-    discovered.manifests.insert("typescript".to_string(), manifest("typescript", &["index"]));
-    // Declares the same literal as "typescript" above, on purpose - the
-    // half of this test that proves dedup, not just union.
-    discovered.manifests.insert("also_index".to_string(), manifest("also_index", &["index"]));
-    discovered.manifests.insert("rust".to_string(), manifest("rust", &["mod.rs", "main.rs", "lib.rs"]));
-
-    let project = tempfile::tempdir().expect("failed to create a project root");
-    let state_dir = crate::paths::state_dir::project_dir(project.path())
-        .expect("failed to resolve the fixture project's state directory");
-    fs::create_dir_all(&state_dir).expect("failed to create the fixture state directory");
-    let registry = PluginRegistry::new(
-        project.path(),
-        state_dir,
-        discovered,
-        None,
-        None,
-        Arc::new(EmbeddingPipeline::disabled()),
-    );
-
-    assert_eq!(
-        registry.entry_points(),
-        vec!["index".to_string(), "lib.rs".to_string(), "main.rs".to_string(), "mod.rs".to_string()],
-        "sorted, deduplicated union of every discovered manifest's own entry_points"
-    );
 }
 
 /// The acceptance criterion for an unclaimed extension: skipped, not an
@@ -754,56 +693,9 @@ fn an_empty_discovery_result_routes_nothing_and_starts_nothing() {
     let (_project, _plugins, _dirs, registry) = registry_over(&[]);
     let conn = test_plugin::empty_index();
 
-    assert_eq!(registry.language_for("app.py"), None);
+    assert_eq!(registry.router().language_for("app.py"), None);
     registry.file_changed(&conn, "app.py".to_string());
     assert!(registry.supervisors.lock().unwrap().is_empty());
-}
-
-// -----------------------------------------------------------------
-// GM-272: workspace-file routing (`workspace_language_matches`,
-// `under_excluded_dir`, `route_settled_path`). The end-to-end "a
-// matched language actually gets reindexed" acceptance test lives in
-// `daemon::workspace_reindex`'s own test module, alongside the rest of
-// the reindex machinery it exercises - what belongs here is the pure
-// routing *decision*: which language(s) a settled path matches, and
-// whether `exclude_dirs` rules a match out, both answerable with no
-// plugin process involved at all.
-// -----------------------------------------------------------------
-
-#[test]
-fn file_name_of_returns_the_final_path_segment() {
-    assert_eq!(file_name_of("go.mod"), "go.mod");
-    assert_eq!(file_name_of("a/b/go.mod"), "go.mod");
-    assert_eq!(file_name_of(""), "");
-}
-
-#[test]
-fn under_excluded_dir_matches_a_whole_segment_at_any_depth_never_a_prefix() {
-    let excluded = vec!["vendor".to_string()];
-
-    assert!(under_excluded_dir("vendor/build.alpha", &excluded), "a leading segment must match");
-    assert!(
-        under_excluded_dir("pkg/vendor/deep/build.alpha", &excluded),
-        "a segment at any depth must match, not only a leading one"
-    );
-    assert!(
-        !under_excluded_dir("vendored-tools/build.alpha", &excluded),
-        "a segment that merely starts with the excluded name is not a match - \
-         no prefix matching"
-    );
-    assert!(
-        !under_excluded_dir("build.alpha", &excluded),
-        "the file name itself is never checked as a directory segment"
-    );
-    assert!(
-        !under_excluded_dir("src/vendor.go", &excluded),
-        "the excluded name appearing only in the file name, not as a directory, is not a match"
-    );
-}
-
-#[test]
-fn under_excluded_dir_is_false_with_no_exclude_dirs_configured() {
-    assert!(!under_excluded_dir("vendor/build.alpha", &[]));
 }
 
 /// A registry over one fake language installed with `[plugin.workspace]
@@ -840,66 +732,6 @@ fn registry_over_workspace(
         Arc::new(EmbeddingPipeline::disabled()),
     );
     (project, plugins, dir, registry)
-}
-
-#[test]
-fn workspace_language_matches_an_exact_watched_file_name_in_any_directory() {
-    let (_project, _plugins, _dir, registry) =
-        registry_over_workspace("alpha", ".alpha-src", &["go.mod"], &[]);
-
-    assert_eq!(registry.workspace_language_matches("go.mod"), vec!["alpha".to_string()]);
-    assert_eq!(
-        registry.workspace_language_matches("nested/dir/go.mod"),
-        vec!["alpha".to_string()],
-        "watch_files matches by file name alone, any directory"
-    );
-    assert!(registry.workspace_language_matches("go.sum").is_empty(), "a different file name must not match");
-}
-
-/// This task's own glob-matching acceptance criterion (e.g. `*.csproj`
-/// from the architecture doc's paper stress test), reproduced with a
-/// fixture extension so it exercises the exact same `Glob` compilation
-/// path a real `*.csproj` pattern would.
-#[test]
-fn workspace_language_matches_a_glob_pattern() {
-    let (_project, _plugins, _dir, registry) =
-        registry_over_workspace("csharp", ".cs-src", &["*.csproj"], &[]);
-
-    assert_eq!(registry.workspace_language_matches("MyProject.csproj"), vec!["csharp".to_string()]);
-    assert_eq!(registry.workspace_language_matches("src/nested/Other.csproj"), vec!["csharp".to_string()]);
-    assert!(
-        registry.workspace_language_matches("MyProject.sln").is_empty(),
-        "a name the glob does not match must not match"
-    );
-}
-
-#[test]
-fn workspace_language_matches_excludes_a_path_under_the_manifests_own_exclude_dirs() {
-    let (_project, _plugins, _dir, registry) =
-        registry_over_workspace("alpha", ".alpha-src", &["go.mod"], &["vendor"]);
-
-    assert_eq!(
-        registry.workspace_language_matches("go.mod"),
-        vec!["alpha".to_string()],
-        "an ordinary path is still routed"
-    );
-    assert!(
-        registry.workspace_language_matches("vendor/go.mod").is_empty(),
-        "a go.mod-like file under an excluded directory must not be routed at all"
-    );
-}
-
-/// A manifest whose `watch_files` is empty (every fixture predating
-/// GM-272, and the bundled TS plugin itself) never matches anything -
-/// the construction this module's `notify_workspace_changed` doc comment
-/// relies on to say a plugin like TS never even reaches the workspace-
-/// routing path.
-#[test]
-fn a_manifest_with_no_watch_files_never_matches_the_workspace_routing() {
-    let (_project, _plugins, _dirs, registry) = registry_over(&["python"]);
-
-    assert!(registry.workspace_language_matches("go.mod").is_empty());
-    assert!(registry.workspace_language_matches("anything").is_empty());
 }
 
 #[test]
