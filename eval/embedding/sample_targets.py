@@ -127,6 +127,12 @@ def main():
         default=[],
         help="eval dir of an earlier study whose targets and expected symbols are dropped (repeatable)",
     )
+    ap.add_argument(
+        "--skip-path",
+        action="append",
+        default=[],
+        help="regex on filePath; matching rows are dropped as test_or_fixture (repeatable; for demo/sample app dirs)",
+    )
     ap.add_argument("--expect-sha256", help="stop unless the frame database has this sha256")
     args = ap.parse_args()
 
@@ -134,6 +140,7 @@ def main():
         db_sha = hashlib.sha256(f.read()).hexdigest()
     if args.expect_sha256 and db_sha != args.expect_sha256:
         sys.exit(f"STOP: {args.index_db} has sha256 {db_sha}, expected {args.expect_sha256}")
+    skip_paths = [re.compile(p) for p in args.skip_path]
     excluded, summaries = set(), []
     for study in args.exclude:
         keys, summary = exclusion(study, args.corpus)
@@ -157,7 +164,11 @@ def main():
         if not embeddable(r["docComment"], r["signature"]):
             dropped["not_embeddable"] += 1
             continue
-        if TEST_PATH.search(r["filePath"]) or TEST_QNAME.search(r["qualifiedName"]):
+        if (
+            TEST_PATH.search(r["filePath"])
+            or TEST_QNAME.search(r["qualifiedName"])
+            or any(p.search(r["filePath"]) for p in skip_paths)
+        ):
             dropped["test_or_fixture"] += 1
             continue
         if (r["filePath"], r["qualifiedName"]) in excluded:
