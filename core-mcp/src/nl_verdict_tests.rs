@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::nl_verdict::{features, fitted_model, refuses, shipped_refuses, z, NlWindow};
+use super::nl_verdict::{features, fitted_model, refuses, shipped_refuses, z, Model, NlWindow, Stack};
 use super::nl_verdict_model_l6::MODEL;
+use super::nl_verdict_model_qat::MODEL as QAT_MODEL;
 use super::query_shapes::QueryShapes;
 use super::search_code::SearchResult;
 use super::search_code_rerank_tests::{body, call, store_for, Row};
@@ -23,6 +24,7 @@ use g_mesh_embed::rerank::{self, RerankSettings, RerankVariant, Reranker, Scorer
 use g_mesh_embed::{EmbedVariant, EmbeddingPipeline};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/nl_verdict_parity_l6.json");
+const QAT_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/nl_verdict_parity_qat.json");
 
 /// Python's features agree with Rust's up to summation order.
 const FEATURE_TOLERANCE: f64 = 1e-12;
@@ -66,6 +68,10 @@ fn fixture() -> Fixture {
     serde_json::from_str(&fixture_text()).unwrap()
 }
 
+fn fixture_at(path: &str) -> Fixture {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
 fn shipped() -> &'static QueryShapes {
     QueryShapes::shipped()
 }
@@ -74,8 +80,12 @@ fn shipped() -> &'static QueryShapes {
 /// logit `logit`, every row documented. With all logits equal the shown
 /// row is row 0.
 fn window(rows: usize, logit: f64, language: &str) -> NlWindow {
+    window_of(&MODEL, rows, logit, language)
+}
+
+fn window_of(model: &'static Model, rows: usize, logit: f64, language: &str) -> NlWindow {
     NlWindow {
-        model: &MODEL,
+        model,
         cosines: (0..rows).map(|i| 0.70 - 0.001 * i as f64).collect(),
         logits: vec![logit; rows],
         order: (0..rows).collect(),
@@ -117,16 +127,28 @@ fn keeping_in(language: &str) -> NlWindow {
 /// `gap_logit` in embedding order.
 #[test]
 fn nl_verdict_parity_with_the_export_on_every_prose_row() {
-    let fixture = fixture();
+    assert_parity(&MODEL, fixture());
+}
+
+/// The same parity for the qat model against its own fixture.
+///
+/// *Controls:* the qat model's constants are the l6 model's; skip the
+/// standardisation in `z`.
+#[test]
+fn nl_verdict_qat_parity_with_the_export_on_every_prose_row() {
+    assert_parity(&QAT_MODEL, fixture_at(QAT_FIXTURE));
+}
+
+fn assert_parity(model: &'static Model, fixture: Fixture) {
     assert_eq!(fixture.nl.len(), 1652, "every v2 prose row with a window");
     let mut refused = 0;
     for row in &fixture.nl {
         let logits32: Vec<f32> = row.logit.iter().map(|&l| l as f32).collect();
-        let order = rerank::blended_order(&logits32, &row.cos, MODEL.stack.beta).unwrap();
+        let order = rerank::blended_order(&logits32, &row.cos, model.stack.beta).unwrap();
         assert_eq!(order, row.order, "{}: order", row.id);
 
         let nl = NlWindow {
-            model: &MODEL,
+            model,
             cosines: row.cos.clone(),
             logits: logits32.iter().copied().map(f64::from).collect(),
             order,
@@ -140,10 +162,10 @@ fn nl_verdict_parity_with_the_export_on_every_prose_row() {
                 (rust - python).abs() <= FEATURE_TOLERANCE,
                 "{}: feature {} is {rust}, Python's {python}",
                 row.id,
-                MODEL.columns[i]
+                model.columns[i]
             );
         }
-        let z = z(&MODEL, &x);
+        let z = z(model, &x);
         assert!((z - row.z).abs() <= Z_TOLERANCE, "{}: z is {z}, Python's {}", row.id, row.z);
         assert_eq!(refuses(&nl), Some(row.refuse), "{}: verdict", row.id);
         refused += usize::from(row.refuse);
@@ -229,17 +251,29 @@ fn same_bits(key: &str, constants: &[f64], fixture: &[f64]) {
 /// so the parity test checks the model that ships.
 #[test]
 fn nl_verdict_constants_equal_the_fixture_model_block() {
-    let text = fixture_text();
+    assert_constants_equal_fixture(&MODEL, FIXTURE);
+}
+
+/// The qat constants equal the qat fixture's `model` block bit for bit.
+///
+/// *Control:* perturb one qat weight.
+#[test]
+fn nl_verdict_qat_constants_equal_the_fixture_model_block() {
+    assert_constants_equal_fixture(&QAT_MODEL, QAT_FIXTURE);
+}
+
+fn assert_constants_equal_fixture(model: &Model, path: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let block = &json["model"];
 
     let columns: Vec<&str> =
         block["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-    assert_eq!(columns, MODEL.columns);
-    same_bits("mean", &MODEL.mean, &model_numbers(&text, "mean"));
-    same_bits("sd", &MODEL.sd, &model_numbers(&text, "sd"));
-    same_bits("weights", &MODEL.weights, &model_numbers(&text, "weights"));
-    same_bits("intercept", &[MODEL.intercept], &model_numbers(&text, "intercept"));
+    assert_eq!(columns, model.columns);
+    same_bits("mean", &model.mean, &model_numbers(&text, "mean"));
+    same_bits("sd", &model.sd, &model_numbers(&text, "sd"));
+    same_bits("weights", &model.weights, &model_numbers(&text, "weights"));
+    same_bits("intercept", &[model.intercept], &model_numbers(&text, "intercept"));
 
     let languages: Vec<&str> = block["thresholdByLanguage"]
         .as_array()
@@ -247,17 +281,17 @@ fn nl_verdict_constants_equal_the_fixture_model_block() {
         .iter()
         .map(|pair| pair[0].as_str().unwrap())
         .collect();
-    let constant_languages: Vec<&str> = MODEL.threshold_by_language.iter().map(|&(l, _)| l).collect();
+    let constant_languages: Vec<&str> = model.threshold_by_language.iter().map(|&(l, _)| l).collect();
     assert_eq!(languages, constant_languages);
-    let thresholds: Vec<f64> = MODEL.threshold_by_language.iter().map(|&(_, t)| t).collect();
+    let thresholds: Vec<f64> = model.threshold_by_language.iter().map(|&(_, t)| t).collect();
     same_bits("thresholdByLanguage", &thresholds, &model_numbers(&text, "thresholdByLanguage"));
 
     let stack = &block["stack"];
-    assert_eq!(stack["embedding"], MODEL.stack.embedding);
-    assert_eq!(stack["rerank"], MODEL.stack.rerank);
-    same_bits("beta", &[MODEL.stack.beta], &model_numbers(&text, "beta"));
-    assert_eq!(stack["window"].as_u64(), Some(MODEL.stack.window as u64));
-    assert_eq!(stack["ceSha256"], MODEL.stack.ce_sha256);
+    assert_eq!(stack["embedding"], model.stack.embedding);
+    assert_eq!(stack["rerank"], model.stack.rerank);
+    same_bits("beta", &[model.stack.beta], &model_numbers(&text, "beta"));
+    assert_eq!(stack["window"].as_u64(), Some(model.stack.window as u64));
+    assert_eq!(stack["ceSha256"], model.stack.ce_sha256);
 }
 
 /// The constants name the stack the model was fitted on: `l6`'s weights
@@ -280,6 +314,47 @@ fn nl_verdict_constants_name_the_fitted_stack() {
     for (language, _) in MODEL.threshold_by_language {
         assert!(features(&window(2, 0.0, language)).is_some(), "{language}");
     }
+}
+
+/// The qat constants name the qat stack: jina, qat's weights and jina beta,
+/// the rerank window; every column is one `features` reads.
+///
+/// *Control:* the qat constants record l6's weights hash.
+#[test]
+fn nl_verdict_qat_constants_name_the_fitted_stack() {
+    assert_eq!(EmbedVariant::parse(QAT_MODEL.stack.embedding), Some(EmbedVariant::Jina));
+    assert_eq!(RerankVariant::parse(QAT_MODEL.stack.rerank), Some(RerankVariant::Qat));
+    assert_eq!(QAT_MODEL.stack.ce_sha256, rerank::QAT.onnx_sha256);
+    assert_eq!(QAT_MODEL.stack.beta.to_bits(), rerank::QAT.betas.jina.to_bits());
+    assert_eq!(QAT_MODEL.stack.window, rerank::WINDOW);
+    for column in QAT_MODEL.columns {
+        let known = ["cos1", "cos_t", "logit_t", "gap_cos", "gap_logit", "has_doc"].contains(&column)
+            || column
+                .strip_prefix("lang:")
+                .is_some_and(|l| QAT_MODEL.threshold_by_language.iter().any(|&(t, _)| t == l));
+        assert!(known, "a column features does not read: {column}");
+    }
+    for (language, _) in QAT_MODEL.threshold_by_language {
+        assert!(features(&window_of(&QAT_MODEL, 2, 0.0, language)).is_some(), "{language}");
+    }
+}
+
+/// Each stack selects its own model, and any other stack selects none.
+///
+/// *Controls:* `MODELS` lists the l6 model twice; `fitted_model` drops
+/// `beta == stack.beta`, the embedding comparison, or `!beta_overridden`.
+#[test]
+fn nl_verdict_stack_gate_selects_the_model_of_the_stack() {
+    let rerank_of = |embed, variant, beta, overridden| {
+        fitted_model(embed, variant, beta, overridden).map(|model| model.stack.rerank)
+    };
+    assert_eq!(rerank_of(EmbedVariant::Jina, RerankVariant::Qat, 5.0, false), Some("qat"));
+    assert_eq!(rerank_of(EmbedVariant::Jina, RerankVariant::L6, 20.0, false), Some("l6"));
+    assert_eq!(rerank_of(EmbedVariant::Cre, RerankVariant::Qat, 5.0, false), None, "another embedding");
+    assert_eq!(rerank_of(EmbedVariant::Jina, RerankVariant::Qat, 20.0, false), None, "qat at l6's beta");
+    assert_eq!(rerank_of(EmbedVariant::Jina, RerankVariant::L6, 5.0, false), None, "l6 at qat's beta");
+    assert_eq!(rerank_of(EmbedVariant::Jina, RerankVariant::Qat, 5.0, true), None, "an equal override");
+    assert_eq!(rerank_of(EmbedVariant::Jina, RerankVariant::L6, 20.0, true), None, "an equal override");
 }
 
 /// The gate passes only on the fitted stack, and each single change closes
@@ -450,6 +525,55 @@ fn nl_verdict_shipped_verdict_keeps_the_floor_for_a_typescript_shown_row() {
     for nl in [refusing(), keeping()] {
         assert!(refuses(&nl).is_some(), "the model still judges typescript");
         assert_eq!(shipped_refuses(&nl), None, "a typescript shown row keeps the floor");
+    }
+}
+
+/// On the qat stack python and go use the model's verdict and typescript
+/// keeps the floor; only the shown row's language counts.
+///
+/// *Control:* put `python` in the `"qat"` entry of `FLOOR_LANGUAGES`
+/// (python then returns `None`); drop `typescript` from it.
+#[test]
+fn nl_verdict_shipped_verdict_on_qat_uses_the_model_except_for_typescript() {
+    let refusing = |language| {
+        let nl = window_of(&QAT_MODEL, 3, -50.0, language);
+        assert_eq!(refuses(&nl), Some(true), "fixture: qat refuses this {language} window");
+        nl
+    };
+    let keeping = |language| {
+        let nl = window_of(&QAT_MODEL, 3, 50.0, language);
+        assert_eq!(refuses(&nl), Some(false), "fixture: qat keeps this {language} window");
+        nl
+    };
+    for language in ["python", "go", "rust"] {
+        assert_eq!(shipped_refuses(&refusing(language)), Some(true), "{language} refusing");
+        assert_eq!(shipped_refuses(&keeping(language)), Some(false), "{language} keeping");
+    }
+    for nl in [refusing("typescript"), keeping("typescript")] {
+        assert_eq!(shipped_refuses(&nl), None, "a typescript shown row keeps the floor");
+    }
+}
+
+/// A model whose rerank variant has no `FLOOR_LANGUAGES` entry keeps the
+/// floor for every language, while `refuses` still judges the window.
+///
+/// *Control:* `shipped_refuses` falls through to `refuses` when the entry is
+/// missing.
+#[test]
+fn nl_verdict_a_variant_without_a_floor_entry_keeps_the_floor_everywhere() {
+    static UNLISTED: Model = Model {
+        columns: MODEL.columns,
+        mean: MODEL.mean,
+        sd: MODEL.sd,
+        weights: MODEL.weights,
+        intercept: MODEL.intercept,
+        threshold_by_language: MODEL.threshold_by_language,
+        stack: Stack { rerank: "unlisted", ..MODEL.stack },
+    };
+    for language in ["go", "python", "rust", "typescript"] {
+        let nl = window_of(&UNLISTED, 3, -50.0, language);
+        assert_eq!(refuses(&nl), Some(true), "fixture: the model judges {language}");
+        assert_eq!(shipped_refuses(&nl), None, "{language}");
     }
 }
 
@@ -648,4 +772,27 @@ fn nl_verdict_handle_keeps_the_floor_for_typescript_prose() {
 
     assert!(!says_low(&page(&fitted_refusing, 0.70)), "the model would refuse above the floor");
     assert!(says_low(&page(&fitted_keeping, 0.45)), "the model would keep below the floor");
+}
+
+/// Through the real handler on the qat stack, the model's verdict replaces
+/// the floor for python and go prose first pages (qat ranks at beta 5, not
+/// l6's 20), and typescript keeps the floor.
+///
+/// *Control:* `MODELS` lists the l6 model twice (the qat stack gets no
+/// model).
+#[test]
+fn nl_verdict_handle_on_the_qat_stack_uses_the_model_except_for_typescript() {
+    let dir = tempfile::tempdir().unwrap();
+    let prose = "parses the config file";
+    let refusing = pipeline(dir.path(), Some(reranker_of(RerankVariant::Qat, None, -50.0)));
+    let keeping = pipeline(dir.path(), Some(reranker_of(RerankVariant::Qat, None, 50.0)));
+    let page = |embedding: &Arc<EmbeddingPipeline>, language: &'static str, top: f64| {
+        body(&call(&store_for(prose, &rows(top, language)), embedding, prose, Some(10), None))
+    };
+    for language in ["python", "go"] {
+        assert!(says_low(&page(&refusing, language, 0.70)), "{language}: the model refuses above the floor");
+        assert!(!says_low(&page(&keeping, language, 0.45)), "{language}: the model keeps below the floor");
+    }
+    assert!(!says_low(&page(&refusing, "typescript", 0.70)), "typescript: the floor, above it");
+    assert!(says_low(&page(&keeping, "typescript", 0.45)), "typescript: the floor, below it");
 }
