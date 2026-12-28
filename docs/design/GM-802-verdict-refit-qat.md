@@ -211,3 +211,7 @@ with the old reranker (l6), and so does anyone who switches back to it.
 - **Only qat.** Benefit: simpler, one set of numbers. Risk: everyone still on
   l6 (not fetched, or rolled back) quietly goes back to the old simple rule for
   prose queries until they run `model fetch`.
+
+## Owner decisions (2026-12-28)
+
+- Q1: "Для обоих реранкеров (Recommended)" - the verdict keeps the l6 constants for the l6 stack and adds refit constants for the qat stack; the gate accepts both.
