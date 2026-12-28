@@ -11,8 +11,9 @@
 //! another file (a `pending_symbol` placeholder, upgraded to a resolved
 //! cross-file edge by the semantic pass). `import FILE` imports a whole file:
 //! an `IMPORTS` edge from the `File` node onto a `resolved_module`
-//! placeholder addressed at FILE when FILE is in the plugin's file set, or
-//! onto an `external_module` node when it is not - the way the TS and Python
+//! placeholder addressed at FILE (id `<file>#import:FILE`) when FILE is in
+//! the plugin's file set, or onto an `external_module` node (id
+//! `<file>#import:FILE#external`) when it is not - the way the TS and Python
 //! plugins resolve a specifier.
 //!
 //! # Dialects
@@ -35,6 +36,9 @@
 //! `$G_MESH_PLUGIN_CHECK_MARKER_DIR/notifications`, so a test can see what
 //! the kit sent.
 //!
+//! Every walk is the SDK's (`walk_project`), so `.gitignore` and the
+//! dialect's `exclude_dirs` keep files out as they do for a real plugin.
+//!
 //! Lengths and columns are counted in UTF-16 code units, as the Node fake
 //! this replaces counted them.
 //!
@@ -46,6 +50,7 @@
 //! - `stream-order-cross-file`: an extra unresolved edge onto another file's node.
 //! - `same-file-rule`: same-file `CALLS` edges are `resolved: false`.
 //! - `bulk-repeat`: `a.fk`'s bulk walk adds a node whose id holds the pid.
+//!   Its `fileChanged` answers never say `complete`.
 //! - `whitespace-moves-range`: the `File` node's end column is the text length.
 //! - `file-end-past-last-line`: the `File` node keeps the old end, `(newline
 //!   count, length after the last newline)` - `(lines, 0)` after a final newline.
@@ -99,6 +104,8 @@ pub(super) struct Dialect {
     extension: String,
     /// Whether each node made from a source line carries it as `signature`.
     signatures: bool,
+    /// The manifest's `[plugin.workspace] exclude_dirs`, which the walks skip.
+    exclude_dirs: Vec<String>,
 }
 
 impl Dialect {
@@ -106,7 +113,13 @@ impl Dialect {
     pub(super) fn new(language: &str, extension: &str, signatures: bool) -> Self {
         let extension =
             if extension.starts_with('.') { extension.to_string() } else { format!(".{extension}") };
-        Self { language: language.to_string(), extension, signatures }
+        Self { language: language.to_string(), extension, signatures, exclude_dirs: Vec::new() }
+    }
+
+    /// This dialect, its walks also skipping the directories named `exclude_dirs`.
+    pub(super) fn excluding(mut self, exclude_dirs: Vec<String>) -> Self {
+        self.exclude_dirs = exclude_dirs;
+        self
     }
 
     fn toy() -> Self {
@@ -284,7 +297,16 @@ fn extract(
                 edges.push(edge(&current, &format!("{target}#fn:{name}"), "REFERENCES", false));
             }
         } else if let Some(target) = statement(line, "import", 1).map(|w| w[0]) {
-            let id = format!("{file_path}#import:{target}");
+            // The placeholder's id says whether it resolved, as the TS
+            // plugin's (named by the resolved path or by the raw specifier)
+            // does: a target appearing or going changes the id, so the
+            // `IMPORTS` edge core repointed is deleted and sent anew.
+            let resolved = present.contains(target);
+            let id = if resolved {
+                format!("{file_path}#import:{target}")
+            } else {
+                format!("{file_path}#import:{target}#external")
+            };
             let mut placeholder = node(
                 dialect,
                 &id,
@@ -296,7 +318,7 @@ fn extract(
             );
             placeholder.insert("visibility".into(), json!("file"));
             sign(dialect, &mut placeholder, line);
-            if present.contains(target) {
+            if resolved {
                 placeholder.insert("nativeKind".into(), json!("resolved_module"));
                 placeholder
                     .insert("target".into(), json!({ "scope": { "file": target }, "key": { "name": "*" } }));
@@ -328,32 +350,17 @@ fn extract(
     }
 }
 
-/// Every file under `dir` ending in `extension`, relative to `root` with `/`
-/// separators, each directory's entries in name order.
-fn walk(root: &Path, dir: &Path, extension: &str, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(root, &path, extension, out);
-        } else if entry.file_name().to_string_lossy().ends_with(extension) {
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            let parts: Vec<String> =
-                relative.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            out.push(parts.join("/"));
-        }
-    }
-}
-
+/// The files the plugin claims, through the SDK walk real plugins use:
+/// `.gitignore` layering, the baseline excludes and the dialect's
+/// `exclude_dirs` apply, in component-wise path order.
 fn walk_all(root: &Path, dialect: &Dialect) -> Vec<String> {
-    let mut out = Vec::new();
-    walk(root, root, &dialect.extension, &mut out);
-    out
+    g_mesh_plugin_sdk::walk_project(root, std::slice::from_ref(&dialect.extension), &dialect.exclude_dirs)
+        .into_iter()
+        .map(|path| path.as_str().to_string())
+        .collect()
 }
 
-/// A missing or unreadable file reads as empty, as a deleted one should.
+/// A missing or unreadable file reads as empty.
 fn read(root: &Path, file_path: &str) -> String {
     fs::read_to_string(root.join(file_path)).unwrap_or_default()
 }
@@ -535,44 +542,58 @@ fn file_changed(
     present: &mut BTreeSet<String>,
     file_path: &str,
 ) -> Value {
-    // The file's own presence, from the disk, before it is extracted.
-    if fs::read(root.join(file_path)).is_ok() {
-        present.insert(file_path.to_string());
-    } else {
-        present.remove(file_path);
-    }
-    let next = extract(defect, dialect, file_path, &read(root, file_path), Mode::Control, present);
-    let previous = cache.remove(file_path).unwrap_or(Rows { nodes: Vec::new(), edges: Vec::new() });
+    // The file's own presence, from the disk, before it is extracted. A gone
+    // (or unreadable) file has no rows: every id sent for it is deleted, as
+    // the SDK's `diff_file` against an empty graph deletes them.
+    let source = fs::read_to_string(root.join(file_path)).ok();
+    let next = match &source {
+        Some(text) => {
+            present.insert(file_path.to_string());
+            extract(defect, dialect, file_path, text, Mode::Control, present)
+        }
+        None => {
+            present.remove(file_path);
+            Rows { nodes: Vec::new(), edges: Vec::new() }
+        }
+    };
+    // A file this process never answered for gets the whole file, marked
+    // `complete` so core retires what it holds from an earlier process.
+    // `bulk-repeat` never says `complete`: its bulk-only node then stays in
+    // the index, so the defect fails `bulk-repeat` alone.
+    let previous = cache.remove(file_path);
+    let complete = previous.is_none() && defect != "bulk-repeat";
+    let previous = previous.unwrap_or(Rows { nodes: Vec::new(), edges: Vec::new() });
     let mut upserts = [Vec::new(), Vec::new()];
     let mut deletes = [Vec::new(), Vec::new()];
     for (slot, (before, after)) in
         [(&previous.nodes, &next.nodes), (&previous.edges, &next.edges)].into_iter().enumerate()
     {
-        // Gone ids are deleted; new or changed ones are upserted in place (by
-        // id). (The TS plugin deletes and re-upserts a changed node instead;
-        // both are conformant.)
+        // As the SDK's `diff_file`: a gone id is deleted, a new one upserted,
+        // and a changed one (any field, the range included) is both deleted
+        // and upserted; an unchanged one is not sent.
+        //
+        // The `stale-ranges` defect only sends ids it has never sent before,
+        // so a declaration that is still there but has moved or grown is
+        // never re-sent - every id check still passes, and the index keeps
+        // the old range.
         let before_by_id: BTreeMap<&str, &Value> = before.iter().map(|item| (id_of(item), item)).collect();
         let after_by_id: BTreeMap<&str, &Value> = after.iter().map(|item| (id_of(item), item)).collect();
+        let changed = |old: &Value, new: &Value| defect != "stale-ranges" && old != new;
         for item in before {
-            if !after_by_id.contains_key(id_of(item)) {
+            if after_by_id.get(id_of(item)).is_none_or(|new| changed(item, new)) {
                 deletes[slot].push(json!(id_of(item)));
             }
         }
         for item in after {
-            // The `stale-ranges` defect only sends ids it has never sent
-            // before, so a declaration that is still there but has moved or
-            // grown is never re-sent - every id check still passes, and the
-            // index keeps the old range.
-            let changed = match before_by_id.get(id_of(item)) {
-                None => true,
-                Some(old) => defect != "stale-ranges" && *old != item,
-            };
-            if changed {
+            if before_by_id.get(id_of(item)).is_none_or(|old| changed(old, item)) {
                 upserts[slot].push(item.clone());
             }
         }
     }
-    cache.insert(file_path.to_string(), next);
+    // A gone file is forgotten, so its re-creation is a first sighting.
+    if source.is_some() {
+        cache.insert(file_path.to_string(), next);
+    }
     let [mut upsert_nodes, upsert_edges] = upserts;
     let [mut delete_node_ids, delete_edge_ids] = deletes;
     let empty = upsert_nodes.is_empty()
@@ -586,12 +607,16 @@ fn file_changed(
         let other = extract(defect, dialect, "b.fk", &read(root, "b.fk"), Mode::Control, present);
         upsert_nodes.push(other.nodes[0].clone());
     }
-    json!({
+    let mut answer = json!({
         "upsertNodes": upsert_nodes,
         "deleteNodeIds": delete_node_ids,
         "upsertEdges": upsert_edges,
         "deleteEdgeIds": delete_edge_ids,
-    })
+    });
+    if complete {
+        answer["complete"] = json!(true);
+    }
+    answer
 }
 
 /// `(target, name)` of a placeholder id `<file>#use:<target>#<name>`.

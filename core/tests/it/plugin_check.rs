@@ -279,7 +279,7 @@ fn the_conformant_fake_passes_every_check() {
     assert!(!run.stdout.contains("WARN"), "a v2-speaking plugin gets no legacy warning:\n{}", run.stdout);
     // The emptied-file step really deleted something, so `deletes-known`
     // passed on evidence rather than on an empty list.
-    assert!(run.stdout.contains("(a.fk emptied) -> fileChanged: +1 / -3 node(s)"), "{}", run.stdout);
+    assert!(run.stdout.contains("(a.fk emptied) -> fileChanged: +1 / -4 node(s)"), "{}", run.stdout);
     // Likewise the declaration edit really moved something - `alpha` is the
     // first declaration, on line 1, so the break goes before it and every
     // node of a.fk moves - so `declaration-edit-applies` compared real ranges.
@@ -290,7 +290,7 @@ fn the_conformant_fake_passes_every_check() {
         run.stdout
     );
     assert!(
-        run.stdout.contains("the last line of \"alpha\") -> fileChanged: +4 / -0 node(s)"),
+        run.stdout.contains("the last line of \"alpha\") -> fileChanged: +4 / -4 node(s)"),
         "{}",
         run.stdout
     );

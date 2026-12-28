@@ -319,7 +319,7 @@ fn fixture(args: &Args, dir: &Path) {
         process::exit(1);
     }
 
-    let dialect = options.toy_dialect(&args.language);
+    let dialect = options.toy_dialect(&args.language).map(|dialect| dialect.excluding(exclude_dirs(dir)));
     if let Some(root) = &args.bulk_root {
         process::exit(fixture_bulk(&args.language, root, dialect.as_ref()));
     }
@@ -506,6 +506,17 @@ fn fixture_answer(
         }
     }
     response
+}
+
+/// The `[plugin.workspace] exclude_dirs` of the `plugin.toml` in `dir`, as
+/// the SDK reads them for a real plugin's walk; none without a readable one.
+fn exclude_dirs(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("plugin.toml"))
+        .ok()
+        .and_then(|text| g_mesh_manifest::parse(&text).ok())
+        .and_then(|manifest| manifest.plugin)
+        .map(|plugin| plugin.workspace.exclude_dirs)
+        .unwrap_or_default()
 }
 
 /// The fixture's walk; returns the exit status.

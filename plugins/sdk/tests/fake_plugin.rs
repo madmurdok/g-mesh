@@ -391,7 +391,7 @@ fn a_toy_bulk_walk_streams_every_row_kind_with_the_language_and_the_declaration_
     let resolved = row(&rows, "a.fk#import:b.fk");
     assert_eq!(resolved["nativeKind"], "resolved_module");
     assert_eq!(resolved["signature"], "import b.fk");
-    assert_eq!(row(&rows, "a.fk#import:ext.fk")["nativeKind"], "external_module");
+    assert_eq!(row(&rows, "a.fk#import:ext.fk#external")["nativeKind"], "external_module");
     let calls = row(&rows, "a.fk#fn:foo -CALLS-> a.fk#fn:bar");
     assert_eq!((calls["kind"].as_str(), calls["resolved"].as_bool()), (Some("CALLS"), Some(true)));
     assert_eq!(row(&rows, "a.fk#file -IMPORTS-> a.fk#import:b.fk")["kind"], "IMPORTS");
@@ -451,7 +451,7 @@ fn a_toy_file_changed_answers_complete_then_empty_then_the_edit_then_the_deletes
 
     fs::remove_file(root.join("a.fk")).unwrap();
     let gone = ask(&mut fake, 4);
-    assert_eq!(ids(&gone, "deleteNodeIds"), ["a.fk#fn:baz", "a.fk#fn:foo"]);
+    assert_eq!(ids(&gone, "deleteNodeIds"), ["a.fk#file", "a.fk#fn:baz", "a.fk#fn:foo"]);
 }
 
 #[test]
@@ -504,7 +504,12 @@ fn kind_of_the_import_after_an_edit(fake: &mut Fake, root: &Path) -> Value {
     fs::write(root.join("a.fk"), "import new.fk\nfn edited\n").unwrap();
     fake.send(call(9, "fileChanged", json!({ "filePath": "a.fk" })));
     let diff = fake.next_frame("fileChanged after the edit")["result"].clone();
-    let import = row(diff["upsertNodes"].as_array().unwrap(), "a.fk#import:new.fk").clone();
+    let upserts = diff["upsertNodes"].as_array().unwrap();
+    let import = upserts
+        .iter()
+        .find(|node| node["id"].as_str().is_some_and(|id| id.starts_with("a.fk#import:new.fk")))
+        .unwrap_or_else(|| panic!("no import of new.fk in {diff}"))
+        .clone();
     import["nativeKind"].clone()
 }
 
