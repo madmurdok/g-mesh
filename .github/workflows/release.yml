@@ -78,6 +78,37 @@
 #    re-run the job, which publishes a still-draft Release. Notes can be
 #    edited after publishing.
 #
+# ---------------------------------------------------------------------------
+# MACOS LEFT OUT OF A RELEASE: `RELEASE_SKIP_MACOS`
+#
+# The one switch that publishes a release without the two macOS targets
+# (x86_64-apple-darwin and aarch64-apple-darwin). It is the workflow-level
+# `env` below; the `release-targets` job reads it and every other job takes
+# the result from that job's outputs, because GitHub offers no `env` in a
+# matrix or in a reusable workflow's `with:`. With it `"true"`:
+#
+#   - `build` has two rows instead of four (no macOS runner is requested);
+#   - `tests` calls ci.yml with `skip_macos: true`, which drops ci.yml's two
+#     macOS test rows and the macOS row of its install.sh PATH tests, and
+#     marks that run partial;
+#   - `verify` and `publish` pass the two remaining targets to
+#     prepare-release-assets.sh as G_MESH_RELEASE_TARGETS, so the Release
+#     holds half the archives (any macOS asset would be refused), and the
+#     release notes list two targets and say macOS is missing.
+#
+# Why it exists: on 2026-12-28 GitHub refused the arm64 `macos-15` runner
+# five times in a row ("The job was not acquired by Runner of type hosted"),
+# and that runner builds both macOS archives, so v4.45.0 could not publish.
+# The owner chose to publish 4.45.1 for Linux and Windows only. This breaks
+# item 3 of HOW TO CUT A RELEASE on purpose: while a release without macOS
+# is `releases/latest`, scripts/install.sh on a Mac finds no archive for its
+# target and stops with "could not download ... may not include a build for
+# <target>"; `--version 4.44.0` installs the last release that has one.
+#
+# It must be `"false"` for every normal release: flip it back in the next
+# release that can get a macOS runner.
+#
+# ---------------------------------------------------------------------------
 # THE ASSETS, AND THE CONTRACT WITH #66
 #
 #   g-mesh-v<version>-<target>.tar.gz          (.zip for the windows target)
@@ -218,7 +249,60 @@ concurrency:
   # half-formed draft that the next run then has to reconcile.
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+env:
+  # "true" publishes without macOS; "false" is every normal release. See
+  # "MACOS LEFT OUT OF A RELEASE" at the top of this file.
+  RELEASE_SKIP_MACOS: "true"
+
 jobs:
+  # Turns RELEASE_SKIP_MACOS into what the other jobs consume: the `build`
+  # matrix rows, the space-separated target list for prepare-release-assets.sh
+  # and the release notes, and the boolean for ci.yml's `skip_macos`. Fails on
+  # any value but "true" or "false".
+  release-targets:
+    name: Targets this release builds
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      targets: ${{ steps.targets.outputs.targets }}
+      skip_macos: ${{ steps.targets.outputs.skip_macos }}
+    steps:
+      - id: targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Every target's build row; the comments on `build`'s matrix say why
+          # each runs where it does.
+          all='[
+            {"target":"x86_64-apple-darwin","runner":"macos-15"},
+            {"target":"aarch64-apple-darwin","runner":"macos-15"},
+            {"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04"},
+            {"target":"x86_64-pc-windows-msvc","runner":"windows-2022"}
+          ]'
+          case "$RELEASE_SKIP_MACOS" in
+          true) matrix="$(printf '%s' "$all" | jq -c '[.[] | select(.target | endswith("-apple-darwin") | not)]')" ;;
+          false) matrix="$(printf '%s' "$all" | jq -c .)" ;;
+          *)
+            echo "::error::RELEASE_SKIP_MACOS is '$RELEASE_SKIP_MACOS'; it must be \"true\" or \"false\"" >&2
+            exit 1
+            ;;
+          esac
+          targets="$(printf '%s' "$matrix" | jq -r '[.[].target] | join(" ")')"
+          {
+            echo "matrix=$matrix"
+            echo "targets=$targets"
+            echo "skip_macos=$RELEASE_SKIP_MACOS"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$RELEASE_SKIP_MACOS" = true ]; then
+            {
+              echo '### Release without macOS'
+              echo
+              echo "RELEASE_SKIP_MACOS is \`true\`: this run builds, tests and publishes only \`$targets\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "targets: $targets"
+
   # GM-613: has ci.yml already passed a *full* run on this code? A tag is cut
   # by scripts/cut-release.sh only after GM-391 checked the release branch's
   # ci.yml run, and the tag commit's tree is that commit's tree, so testing it
@@ -288,20 +372,23 @@ jobs:
   # `select` job requests it, and a called job cannot request more than this
   # job grants. ci.yml's own floor keeps every other job at `contents: read`.
   tests:
-    needs: ci-gate
+    needs: [ci-gate, release-targets]
     if: needs.ci-gate.outputs.green != 'true'
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_macos: ${{ needs.release-targets.outputs.skip_macos == 'true' }}
 
   build:
     name: ${{ matrix.target }}
-    needs: [ci-gate, tests]
+    needs: [ci-gate, release-targets, tests]
     # `tests` is either green or deliberately skipped by the gate. Not
     # `always()`: a cancelled release must not start building; and a failed
-    # `tests` or `ci-gate` skips this job, and with it publish/verify.
-    if: ${{ !cancelled() && needs.ci-gate.result == 'success' && (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+    # `tests`, `ci-gate` or `release-targets` skips this job, and with it
+    # publish/verify.
+    if: ${{ !cancelled() && needs.ci-gate.result == 'success' && needs.release-targets.result == 'success' && (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     # GM-613: a smoke check that cannot run fails the build instead of
     # logging "smoke test skipped" (scripts/lib/runnable.sh).
@@ -315,54 +402,55 @@ jobs:
       # One platform failing should not hide whether the other three work.
       fail-fast: false
       matrix:
-        include:
-          # Intel macOS, cross-built on the arm64 runner and smoke-tested
-          # there under Rosetta (GM-613; see "WHY A MATRIX ON NATIVE
-          # RUNNERS" above). Its *tests* still run on real Intel
-          # (`macos-15-intel`) in ci.yml - only the build moved. That image
-          # is GitHub's last Intel one; x86_64 macOS runners go away in
-          # autumn 2027, after which only this cross-build remains.
-          - target: x86_64-apple-darwin
-            runner: macos-15
-          - target: aarch64-apple-darwin
-            runner: macos-15
-          # Pinned to the oldest supported Ubuntu on purpose: the glibc the
-          # binary links against is the runner's (2.35 here), and a binary
-          # built on a newer image simply will not start on an older distro.
-          # `ubuntu-latest` would move the floor up; it does not follow that
-          # this pin keeps the floor low. GM-332 measured where it actually
-          # sits, and the answer is **glibc 2.34 / GLIBCXX_3.4.29 (GCC 11)**:
-          #
-          #   ubuntu:22.04  glibc 2.35   starts, indexes
-          #   ubuntu:24.04  glibc 2.39   starts, indexes
-          #   ubuntu:20.04  glibc 2.31   does not start:
-          #     libstdc++.so.6: version `GLIBCXX_3.4.29' not found
-          #     libc.so.6: version `GLIBC_2.34' not found
-          #
-          # So Ubuntu 20.04, Debian 11, RHEL 8, Amazon Linux 2 and CentOS 7
-          # cannot run the artifact at all. Two separate causes, neither of
-          # them a dependency we could drop:
-          #
-          #   * GLIBC_2.34 comes from glibc itself. 2.34 absorbed libpthread,
-          #     libdl and librt into libc, so `pthread_create`, `dlopen` and
-          #     `__libc_start_main` are only offered at that version here. A
-          #     five-line Rust program with no dependencies, built on this
-          #     runner, needs the same 12 symbols at GLIBC_2.34. The builder's
-          #     glibc is the floor; the crate graph has nothing to do with it.
-          #   * GLIBCXX_3.4.29 comes from ONNX Runtime (`ort`), the only C++
-          #     in the tree - the same probe links no libstdc++ at all.
-          #
-          # Which kills the obvious idea: making the embedding runtime
-          # optional would drop 36MB but NOT one version of floor, because
-          # GCC 11 and glibc 2.34 ship on the same distros. Lowering the floor
-          # means building against an older glibc - a manylinux/older-Ubuntu
-          # *container* on this runner, since GitHub retired the 20.04 image -
-          # or a musl target. Both are real work and neither is scheduled; see
-          # GM-332 for the decision and the numbers behind it.
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-          - target: x86_64-pc-windows-msvc
-            runner: windows-2022
+        # The rows come from `release-targets`: these four, less the two
+        # macOS ones while RELEASE_SKIP_MACOS is "true". Why each runs where:
+        #
+        # x86_64-apple-darwin on macos-15: Intel macOS, cross-built on the
+        # arm64 runner and smoke-tested there under Rosetta (GM-613; see "WHY
+        # A MATRIX ON NATIVE RUNNERS" above). Its *tests* still run on real
+        # Intel (`macos-15-intel`) in ci.yml - only the build moved. That
+        # image is GitHub's last Intel one; x86_64 macOS runners go away in
+        # autumn 2027, after which only this cross-build remains.
+        #
+        # aarch64-apple-darwin on macos-15.
+        #
+        # x86_64-unknown-linux-gnu on ubuntu-22.04, pinned to the oldest
+        # supported Ubuntu on purpose: the glibc the binary links against is
+        # the runner's (2.35 here), and a binary built on a newer image simply
+        # will not start on an older distro.
+        # `ubuntu-latest` would move the floor up; it does not follow that
+        # this pin keeps the floor low. GM-332 measured where it actually
+        # sits, and the answer is **glibc 2.34 / GLIBCXX_3.4.29 (GCC 11)**:
+        #
+        #   ubuntu:22.04  glibc 2.35   starts, indexes
+        #   ubuntu:24.04  glibc 2.39   starts, indexes
+        #   ubuntu:20.04  glibc 2.31   does not start:
+        #     libstdc++.so.6: version `GLIBCXX_3.4.29' not found
+        #     libc.so.6: version `GLIBC_2.34' not found
+        #
+        # So Ubuntu 20.04, Debian 11, RHEL 8, Amazon Linux 2 and CentOS 7
+        # cannot run the artifact at all. Two separate causes, neither of
+        # them a dependency we could drop:
+        #
+        #   * GLIBC_2.34 comes from glibc itself. 2.34 absorbed libpthread,
+        #     libdl and librt into libc, so `pthread_create`, `dlopen` and
+        #     `__libc_start_main` are only offered at that version here. A
+        #     five-line Rust program with no dependencies, built on this
+        #     runner, needs the same 12 symbols at GLIBC_2.34. The builder's
+        #     glibc is the floor; the crate graph has nothing to do with it.
+        #   * GLIBCXX_3.4.29 comes from ONNX Runtime (`ort`), the only C++
+        #     in the tree - the same probe links no libstdc++ at all.
+        #
+        # Which kills the obvious idea: making the embedding runtime
+        # optional would drop 36MB but NOT one version of floor, because
+        # GCC 11 and glibc 2.34 ship on the same distros. Lowering the floor
+        # means building against an older glibc - a manylinux/older-Ubuntu
+        # *container* on this runner, since GitHub retired the 20.04 image -
+        # or a musl target. Both are real work and neither is scheduled; see
+        # GM-332 for the decision and the numbers behind it.
+        #
+        # x86_64-pc-windows-msvc on windows-2022.
+        include: ${{ fromJSON(needs.release-targets.outputs.matrix) }}
 
     steps:
       # Pinned to the current major of each action as of 2026-08.
@@ -876,7 +964,7 @@ jobs:
   # hold `contents: write`, and it never calls `gh`.
   verify:
     name: Verify assets (dry run)
-    needs: build
+    needs: [build, release-targets]
     # `!cancelled() && needs.build.result == 'success'` rather than the
     # implicit success(): that one also looks at `build`'s own ancestors, and
     # `tests` is skipped whenever ci-gate found a green run (GM-613), which
@@ -895,6 +983,8 @@ jobs:
         shell: bash
         # No G_MESH_VERSION: off a tag, core/Cargo.toml is the only version
         # there is, and it is exactly what the archives were named after.
+        env:
+          G_MESH_RELEASE_TARGETS: ${{ needs.release-targets.outputs.targets }}
         run: bash scripts/prepare-release-assets.sh dist
       - name: Show what a release would publish
         shell: bash
@@ -919,8 +1009,9 @@ jobs:
     # and `tests` is *skipped* whenever ci-gate found a green full run
     # (GM-613) - the implicit check would then skip publishing although all
     # four legs succeeded. `!cancelled()` (not `always()`) keeps a cancelled
-    # release from publishing.
-    needs: build
+    # release from publishing. "All four" is every row `release-targets`
+    # gave `build` (two while RELEASE_SKIP_MACOS is "true").
+    needs: [build, release-targets]
     # Publishing is bound to a version tag and nothing else. Manual and PR runs
     # still build and upload all four artifacts, so the pipeline stays testable
     # without any path from a button press to a public Release.
@@ -945,12 +1036,14 @@ jobs:
           merge-multiple: true
 
       # The check that makes the rest of this job safe. It fails the release if
-      # any archive, checksum or name is not exactly what a full four-target
-      # build produces - including the case that matters most to #66's
+      # any archive, checksum or name is not exactly what a build of every
+      # target in `release-targets` produces - including the case that matters most to #66's
       # installer, an asset whose URL is not the one the naming convention
       # predicts. It also writes dist/SHA256SUMS.
       - name: Verify the assets and build SHA256SUMS
         shell: bash
+        env:
+          G_MESH_RELEASE_TARGETS: ${{ needs.release-targets.outputs.targets }}
         run: |
           # The tag decides the version here. If it disagrees with
           # core/Cargo.toml the archives are named after the crate version, the
@@ -963,16 +1056,24 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TARGETS: ${{ needs.release-targets.outputs.targets }}
+          SKIP_MACOS: ${{ needs.release-targets.outputs.skip_macos }}
         run: |
           version="${GITHUB_REF_NAME#v}"
 
+          [ -n "$RELEASE_TARGETS" ] || { echo "::error::release-targets gave no targets" >&2; exit 1; }
           plugin_line=""
           {
+            if [ "$SKIP_MACOS" = true ]; then
+              echo "**This release has no macOS build** (GitHub's macOS runner was unavailable)."
+              echo "On a Mac, install an earlier release that has one: \`install.sh\` takes \`--version X.Y.Z\`."
+              echo
+            fi
             echo "## Downloads"
             echo
             echo "| target | archive | Go compiler used | built with |"
             echo "| --- | --- | --- | --- |"
-            for target in $(bash scripts/build-targets.sh --list); do
+            for target in $RELEASE_TARGETS; do
               # First line is the archive, second is its .sha256. Piping to
               # `head -1` would risk a SIGPIPE failure under `pipefail`.
               names="$(G_MESH_VERSION="$version" bash scripts/build-targets.sh --asset-names "$target")"
