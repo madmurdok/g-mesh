@@ -264,8 +264,8 @@ fn outline_symbol_names(response: &Value) -> Vec<String> {
 /// registered - the one whose reparse gets held. `b.ts` is never touched
 /// after the warm-up query below records its baseline, so its own
 /// `ensure_fresh` fast path needs only `conn`'s lock, briefly
-/// (`ingest::staleness`'s own module doc) - never `daemon::lifecycle::
-/// PluginSupervisor::inner`/`daemon::plugin::PluginProcess::state`, the
+/// (`ingest::staleness`'s own module doc) - never `daemon::plugin_host::supervisor::
+/// PluginSupervisor::inner`/`daemon::plugin_host::process::PluginProcess::state`, the
 /// *other* lock `a.ts`'s stuck round trip is holding for its whole duration
 /// (`daemon::lifecycle`'s "Lock order" section) and which this test is
 /// deliberately not about: only `conn`'s lock is what GM-396 changes.

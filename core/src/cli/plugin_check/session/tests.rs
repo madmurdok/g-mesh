@@ -32,7 +32,7 @@ fn fake_workspace_plugin_manifest(command: PathBuf) -> PluginManifest {
 
 /// `run_bulk` against a manifest whose cargo-workspace binary was never
 /// built must report the same friendly hint
-/// `daemon::plugin::missing_workspace_binary_hint` gives the daemon's own
+/// `daemon::plugin_host::process::missing_workspace_binary_hint` gives the daemon's own
 /// spawn sites - not the bare `Command::spawn` OS error this test would
 /// see if the GM-375 check above `command.spawn()` in `run_bulk` were
 /// removed (confirmed by temporarily reverting it: the assertion below

@@ -59,7 +59,7 @@ fn a_supervisor_wakes_the_plugin_its_own_manifest_names() {
 /// forever - `file_changed` below would simply never return, and this
 /// test would hang rather than fail. With the fix: the request times out
 /// (a short, test-only budget given to the supervisor - see
-/// `daemon::plugin::RoundTripTimeouts` - so this test does not wait the
+/// `daemon::plugin_host::process::RoundTripTimeouts` - so this test does not wait the
 /// production 30s budget), the plugin is killed and relaunched through
 /// the same crash-recovery path an out-of-band kill already used
 /// (`plugin_crash_recovery.rs`), the file stays dirty rather than being

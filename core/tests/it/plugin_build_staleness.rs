@@ -19,7 +19,7 @@
 //! The manifest's command names the workspace-built binary by
 //! `${G_MESH_BIN_DIR}`, so the copy runs the real plugin. A "rebuild" is a byte
 //! change to a file in the copied plugin directory, which is what
-//! `daemon::plugin::fingerprint` hashes. The core executable the shim and the
+//! `daemon::plugin_host::process::fingerprint` hashes. The core executable the shim and the
 //! daemon come from is the same file throughout, which is precisely the
 //! condition under which a check on the executable alone sees nothing.
 //!

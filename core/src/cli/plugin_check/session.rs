@@ -14,7 +14,7 @@
 //! `cli::plugin_check::expectations` queries exactly the linked state this
 //! builds.
 //!
-//! Four things differ from `daemon::plugin::PluginProcess` /
+//! Four things differ from `daemon::plugin_host::process::PluginProcess` /
 //! `daemon::bulk_index::walk_one_language`, each on purpose:
 //!
 //! - **The pipes are tee'd.** [`TeeReader`]/[`TeeWriter`] copy every byte
@@ -397,7 +397,7 @@ pub(crate) fn run_bulk(manifest: &PluginManifest, scratch: &Scratch, timeout: Du
 
     // The same missing-binary check `daemon::bulk_index::walk_one_language`
     // makes before spawning this same plugin, for the same reason - see
-    // `daemon::plugin::missing_workspace_binary_hint`'s doc comment. Without
+    // `daemon::plugin_host::process::missing_workspace_binary_hint`'s doc comment. Without
     // it, a fresh worktree's unbuilt `target/debug/g-mesh-plugin-{python,rust}`
     // fails `Command::spawn` below with a bare `No such file or directory
     // (os error 2)`, which blames the plugin for a build step nothing in
@@ -1591,7 +1591,7 @@ impl<'a> Driver<'a> {
             .stderr(Stdio::piped());
         scratch.isolate(&mut command);
 
-        // As in `run_bulk` above - see `daemon::plugin::missing_workspace_binary_hint`'s
+        // As in `run_bulk` above - see `daemon::plugin_host::process::missing_workspace_binary_hint`'s
         // doc comment. `missing_workspace_binary_hint` alone, not the
         // combined `missing_plugin_binary_hint`, for the same reason given there:
         // the typescript plugin's own spawn failure here is already honest and

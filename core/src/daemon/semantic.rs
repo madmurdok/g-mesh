@@ -48,7 +48,7 @@
 //! language whose manifest never declares the capability (the conservative
 //! default - see `Capabilities::default`) is never asked, exactly as it was
 //! never asked for a per-file pass either (`ingest::apply::apply_file_change`,
-//! gated the same way by `daemon::plugin::PluginProcess`, which owns the
+//! gated the same way by `daemon::plugin_host::process::PluginProcess`, which owns the
 //! manifest that decision comes from).
 //!
 //! **"Owed" is per language.** A language is owed a pass when it is present

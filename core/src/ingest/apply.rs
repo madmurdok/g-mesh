@@ -56,7 +56,7 @@ use crate::storage::{schema, vectors, write};
 /// serviceable: failing the whole reparse because the semantic layer was
 /// unavailable would turn a better answer that did not arrive into a worse
 /// one that did. (A plugin that died is still noticed - the next request's
-/// write fails, which is what `daemon::plugin::PluginProcess` relaunches
+/// write fails, which is what `daemon::plugin_host::process::PluginProcess` relaunches
 /// and replays on.)
 ///
 /// `request_id` is supplied by the caller rather than generated internally
@@ -65,7 +65,7 @@ use crate::storage::{schema, vectors, write};
 ///
 /// `file_changed_timeout`/`semantic_pass_timeout` bound each of this
 /// function's two round trips independently - see
-/// `daemon::plugin::RoundTripTimeouts`'s doc comment for why they differ and
+/// `daemon::plugin_host::process::RoundTripTimeouts`'s doc comment for why they differ and
 /// how their values are chosen. `on_timeout` is called at most once, from
 /// whichever round trip actually times out (the two never overlap: a timed-
 /// out `FileChanged` returns early via `?` before the semantic pass is ever
@@ -80,7 +80,7 @@ use crate::storage::{schema, vectors, write};
 /// empty-diff answer is required"). A plain `bool` rather than the
 /// `Capabilities` type itself: this module is transport-agnostic and knows
 /// nothing about manifests on purpose (see its own doc comment), so the
-/// caller that *does* own the manifest - `daemon::plugin::PluginProcess`,
+/// caller that *does* own the manifest - `daemon::plugin_host::process::PluginProcess`,
 /// via its own `manifest.capabilities.semantic_pass` - resolves the
 /// capability and hands down only the one bit this function needs, rather
 /// than this module reaching into `plugin_manifest` for itself.
@@ -872,7 +872,7 @@ struct RoundTrip {
 /// that file change's own id.
 ///
 /// Both round trips happen back to back on one stream that the caller
-/// (`daemon::plugin::PluginProcess`) holds locked for their whole duration,
+/// (`daemon::plugin_host::process::PluginProcess`) holds locked for their whole duration,
 /// so the second needs an id the plugin cannot confuse with the first, not
 /// a globally unique one. Deriving beats threading a second id through
 /// every caller, and cannot collide with the counter-issued ids either:
@@ -934,7 +934,7 @@ fn reextract_id(base: &RequestId, index: usize) -> RequestId {
 /// whether `reader`/`writer` are a spawned plugin's pipes or a test's bare
 /// `std::io::pipe()`, so it cannot itself know what "make the peer stop being
 /// silent" means - only the caller that owns the transport does (for a real
-/// plugin, `daemon::plugin::PluginProcess` kills the child).
+/// plugin, `daemon::plugin_host::process::PluginProcess` kills the child).
 ///
 /// # Lock holds
 ///
@@ -942,7 +942,7 @@ fn reextract_id(base: &RequestId, index: usize) -> RequestId {
 /// the diff, the other stores its vectors. Embedding inference runs between
 /// them, so under that unit's per-step policy no other store user waits on
 /// it. The plugin round trip itself stays serialized by
-/// `daemon::plugin::PluginProcess`'s own `state` lock.
+/// `daemon::plugin_host::process::PluginProcess`'s own `state` lock.
 ///
 /// In the gap, another writer can commit newer content for a node this
 /// round trip is about to store a vector for. [`EmbeddingPipeline::store`]
