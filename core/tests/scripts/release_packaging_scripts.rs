@@ -806,8 +806,8 @@ fn fake_release_dist_for(targets: &[String]) -> tempfile::TempDir {
     let work = tempfile::tempdir().expect("failed to create a scratch stage root");
     let plugins = build_targets_query(&["--plugins"]);
     let bundled = build_targets_query(&["--bundled"]);
-    for target in targets.iter().cloned() {
-        let stem = main_stem(&target);
+    for target in targets {
+        let stem = main_stem(target);
         let stage = work.path().join(&stem);
         let optional_stage = work.path().join("optional").join(&stem);
         let core = if target.contains("-windows-") { "g-mesh.exe" } else { "g-mesh" };
@@ -815,12 +815,12 @@ fn fake_release_dist_for(targets: &[String]) -> tempfile::TempDir {
         for lang in &plugins {
             let plugins_dir =
                 if bundled.contains(lang) { stage.join("plugins") } else { optional_stage.join("plugins") };
-            write_fake_plugin(&plugins_dir, lang, &target);
-            let asset = plugin_asset_name(lang, &target);
+            write_fake_plugin(&plugins_dir, lang, target);
+            let asset = plugin_asset_name(lang, target);
             tar_gz(&dist.path().join(&asset), &plugins_dir, lang);
             write_sha256(dist.path(), &asset);
         }
-        let archive = main_archive_name(&target);
+        let archive = main_archive_name(target);
         if target.contains("-windows-") {
             bash_ok(
                 r#"cd "$1" && zip -qr "$2" "$3""#,
