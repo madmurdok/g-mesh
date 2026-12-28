@@ -426,6 +426,12 @@ modules on `x86_64-pc-windows-msvc`.
    plugin-only CI run by most of its core time, at the risk that a core test
    the map misses would only fail at the batch-end full run.
 
+## 8.1 Owner decisions (2026-12-28)
+
+- Design: "Утверждаю (Recommended)".
+- Question 1: "Перенести в проверки плагина (Recommended)" - language-output tests move into each plugin's conformance cases or crate tests (C1, C2).
+- Question 2: "CI пока не трогать (Recommended)" - CI keeps running every core section on a plugin-only change; only local selection narrows.
+
 ## Appendix A: cross-file questions and what answered them
 
 The g-mesh server indexes the main checkout, which matched this tip. Its
