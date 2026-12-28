@@ -475,14 +475,14 @@ mod tests {
             use std::io::BufRead;
 
             let exe = std::env::current_exe().expect("the test binary's own path");
+            // The libtest name is this module's path without the crate name,
+            // so it follows the module when it moves.
+            let helper = match module_path!().split_once("::") {
+                Some((_, module)) => format!("{module}::threaded_child_helper"),
+                None => "threaded_child_helper".to_string(),
+            };
             let mut child = Command::new(exe)
-                .args([
-                    "--exact",
-                    "daemon::memory::tests::threaded_child_helper",
-                    "--ignored",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
+                .args(["--exact", &helper, "--ignored", "--nocapture", "--test-threads=1"])
                 .env(HELPER_ENV, "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

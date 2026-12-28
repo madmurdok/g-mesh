@@ -543,14 +543,18 @@ pub fn real_plugin_root(plugins: &[&str]) -> tempfile::TempDir {
 /// missing name is this root's own, so a test may build the binary there
 /// ([`install_fake_plugin_binary`]) without touching any other test's.
 /// Returns the missing binary's path.
+///
+/// The name has no `.` in it: a command path with an extension never gets the
+/// platform's `.exe` appended when it is resolved, so on Windows the binary
+/// [`install_fake_plugin_binary`] copies in would not be found.
 pub fn add_fake_python_plugin_with_missing_binary(plugins: &FakePlugins) -> PathBuf {
     let dir = plugins.toy("python", ".py");
     let shared = g_mesh::testkit::test_plugin::point_at_a_missing_binary(&dir);
-    let unique = format!(
-        "g-mesh-fake-plugin-never-built-{}",
-        plugins.root().file_name().expect("a temp root has a name").to_string_lossy()
-    );
+    let root_name =
+        plugins.root().file_name().expect("a temp root has a name").to_string_lossy().replace('.', "");
+    let unique = format!("g-mesh-fake-plugin-never-built-{root_name}");
     let binary = shared.with_file_name(unique.as_str());
+    assert_eq!(binary.extension(), None, "{} must have no extension", binary.display());
     let manifest_path = dir.join("plugin.toml");
     let manifest = std::fs::read_to_string(&manifest_path).expect("failed to read the fake manifest");
     std::fs::write(&manifest_path, manifest.replace("g-mesh-fake-plugin-never-built", &unique))
