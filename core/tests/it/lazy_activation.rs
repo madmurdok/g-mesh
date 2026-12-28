@@ -52,7 +52,7 @@ struct Project {
 impl Project {
     fn empty() -> Self {
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             log_dir: tempfile::tempdir().expect("failed to create a temp log directory"),
@@ -410,7 +410,7 @@ async fn a_failed_walk_is_a_tool_error_and_is_retried() {
     let project = Project::empty();
     std::fs::write(project.root().join("greet.fk"), "fn greet\n").expect("failed to write a fixture file");
     let plugin_dir = project.plugins.root().join(FAKE_LANGUAGE);
-    let shared = g_mesh::test_plugin::point_at_a_missing_binary(&plugin_dir);
+    let shared = g_mesh::testkit::test_plugin::point_at_a_missing_binary(&plugin_dir);
     // A name of this test's own, so the stand-in written below never lands on
     // the path other tests' missing binary shares.
     let binary = shared.with_file_name("g-mesh-fake-plugin-never-built-lazy-activation");

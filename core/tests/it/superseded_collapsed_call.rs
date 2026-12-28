@@ -168,16 +168,20 @@ impl Project {
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
         let plugin_dir =
-            g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
-        g_mesh::test_plugin::set_semantic_pass_answer(&plugin_dir, Some(&Script::semantic_pass()));
-        g_mesh::test_plugin::set_file_changed_answers(&plugin_dir, "use.fk", &[&Script::use_file_changed()]);
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::set_semantic_pass_answer(&plugin_dir, Some(&Script::semantic_pass()));
+        g_mesh::testkit::test_plugin::set_file_changed_answers(
+            &plugin_dir,
+            "use.fk",
+            &[&Script::use_file_changed()],
+        );
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             daemon: None,
             hold_file: None,
             plugins,
         };
-        g_mesh::test_plugin::set_bulk_stream(project.root(), LANGUAGE, &Script::bulk(), 0);
+        g_mesh::testkit::test_plugin::set_bulk_stream(project.root(), LANGUAGE, &Script::bulk(), 0);
         project
     }
 

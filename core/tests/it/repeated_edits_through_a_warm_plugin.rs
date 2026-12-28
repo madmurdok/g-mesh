@@ -81,7 +81,7 @@ impl Project {
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
         let plugin_dir =
-            g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
         Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins, plugin_dir }
     }
 
@@ -240,7 +240,7 @@ fn spawn_plugin(project: &Project) -> PluginProcess {
 fn script_greet(project: &Project, file_path: &str) {
     let answers = greet_answers(file_path);
     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-    g_mesh::test_plugin::set_file_changed_answers(&project.plugin_dir, file_path, &answers);
+    g_mesh::testkit::test_plugin::set_file_changed_answers(&project.plugin_dir, file_path, &answers);
 }
 
 /// One reparse, gated the way `PluginSupervisor::file_changed` gates it for a

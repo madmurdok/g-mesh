@@ -47,7 +47,7 @@ struct Folder {
 impl Folder {
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         let dir = tempfile::tempdir().expect("failed to create a temp folder");
         let root = dir.path();
         for (path, contents) in

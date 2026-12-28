@@ -34,7 +34,7 @@ impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
         std::fs::write(dir.path().join("a.fk"), b"fn a\n")
             .expect("failed to seed the project with a source file");
         Self { dir, plugins }
@@ -383,7 +383,7 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
 
     let folder = Folder::new();
     let plugins = common::FakePlugins::new();
-    g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+    g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
     let a = folder.sub("a");
 
     let client =

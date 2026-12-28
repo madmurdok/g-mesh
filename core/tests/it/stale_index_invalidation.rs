@@ -50,7 +50,7 @@ impl Project {
     /// the query made right after the restart.
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project =
             Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);

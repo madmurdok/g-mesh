@@ -60,12 +60,12 @@ impl Harness {
     }
 
     /// The harness over one toy-language fake plugin for `language`, reading
-    /// files ending in `extension` (`g_mesh::test_plugin::install_toy`), with
+    /// files ending in `extension` (`g_mesh::testkit::test_plugin::install_toy`), with
     /// `files_created` declared so a batch's creations are announced to it.
     pub fn with_toy_plugin(language: &str, extension: &str) -> Self {
         let plugins = tempfile::tempdir().expect("failed to create a plugin root");
-        let dir = g_mesh::test_plugin::install_toy(plugins.path(), language, extension);
-        g_mesh::test_plugin::declare_files_created(&dir);
+        let dir = g_mesh::testkit::test_plugin::install_toy(plugins.path(), language, extension);
+        g_mesh::testkit::test_plugin::declare_files_created(&dir);
         Self::over(plugins)
     }
 

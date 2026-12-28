@@ -125,7 +125,7 @@ impl Project {
         std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create the fixture directory");
         let source: String = functions.iter().map(|(name, _, _)| format!("fn {name}\n")).collect();
         std::fs::write(&path, source).expect("failed to write the fixture");
-        g_mesh::test_plugin::set_bulk_stream(project.root(), LANGUAGE, &bulk_rows(functions), 0);
+        g_mesh::testkit::test_plugin::set_bulk_stream(project.root(), LANGUAGE, &bulk_rows(functions), 0);
         project
     }
 

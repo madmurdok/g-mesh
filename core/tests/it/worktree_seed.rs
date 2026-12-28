@@ -113,7 +113,7 @@ impl Harness {
         let aux = tempfile::tempdir().unwrap();
         let plugins = common::FakePlugins::new();
         let plugin_dir =
-            g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
         let manifest = plugin_dir.join("plugin.toml");
         let text = fs::read_to_string(&manifest).unwrap();
         assert!(!text.contains("[plugin.workspace]"), "the toy manifest has no workspace table yet");
@@ -556,7 +556,11 @@ async fn a_file_the_seeded_reconcile_retires_has_its_importer_re_extracted_in_th
     // Before any daemon: a changed file in the plugin directory reads as a
     // rebuilt plugin, whose index the worktree would not seed from. The main
     // checkout's daemon never asks for src/a.fk (its walk answers it).
-    g_mesh::test_plugin::set_file_changed_answers(&harness.plugin_dir, "src/a.fk", &[&fallback_answer()]);
+    g_mesh::testkit::test_plugin::set_file_changed_answers(
+        &harness.plugin_dir,
+        "src/a.fk",
+        &[&fallback_answer()],
+    );
     harness.index_main().await;
     assert_eq!(
         Index::open(&main).unwrap().imports_of("src/a.fk"),

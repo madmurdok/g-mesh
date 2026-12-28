@@ -60,7 +60,8 @@ impl Harness {
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
         // Semantic-pass capable: every start waits for its pass to complete.
-        let fake = g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        let fake =
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
         exclude_dirs(&fake, &["node_modules", "dist"]);
         plugins.toy("other", ".zd");
         Self { project: tempfile::tempdir().unwrap(), aux: tempfile::tempdir().unwrap(), plugins, starts: 0 }

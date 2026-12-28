@@ -81,7 +81,7 @@ impl Project {
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
         // Semantic-pass capable, so `init` records a completed pass.
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
         Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             daemon: None,

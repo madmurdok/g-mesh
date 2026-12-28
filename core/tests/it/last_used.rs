@@ -46,7 +46,7 @@ impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
         std::fs::write(dir.path().join("a.fk"), b"fn hello\n")
             .expect("failed to seed the project with a source file");
         Self { dir, plugins }

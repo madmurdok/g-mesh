@@ -52,7 +52,7 @@ struct Project {
 impl Project {
     fn new() -> Self {
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project =
             Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         let path = project.root().join("src/index.fk");

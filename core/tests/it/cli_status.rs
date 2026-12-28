@@ -79,7 +79,7 @@ impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
         std::fs::write(dir.path().join("good.fk"), b"fn good\n").expect("failed to write good.fk");
         std::fs::write(dir.path().join("broken.fk"), b"fn broken\n").expect("failed to write broken.fk");
         // The file the plugin flags as having syntax errors, which is exactly
@@ -93,7 +93,7 @@ impl Project {
             })
             .to_string()
         };
-        g_mesh::test_plugin::set_bulk_stream(
+        g_mesh::testkit::test_plugin::set_bulk_stream(
             dir.path(),
             FAKE_LANGUAGE,
             &[file_node("good.fk", false), file_node("broken.fk", true)],

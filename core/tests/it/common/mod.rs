@@ -504,10 +504,10 @@ impl FakePlugins {
     }
 
     /// Installs a fake plugin for `language` that extracts the toy language
-    /// from files ending in `extension` (`g_mesh::test_plugin::install_toy`);
+    /// from files ending in `extension` (`g_mesh::testkit::test_plugin::install_toy`);
     /// returns its plugin directory.
     pub fn toy(&self, language: &str, extension: &str) -> PathBuf {
-        g_mesh::test_plugin::install_toy(self.root(), language, extension)
+        g_mesh::testkit::test_plugin::install_toy(self.root(), language, extension)
     }
 
     /// The variable that points a daemon, shim or CLI `Command` at this root
@@ -545,7 +545,7 @@ pub fn real_plugin_root(plugins: &[&str]) -> tempfile::TempDir {
 /// Returns the missing binary's path.
 pub fn add_fake_python_plugin_with_missing_binary(plugins: &FakePlugins) -> PathBuf {
     let dir = plugins.toy("python", ".py");
-    let shared = g_mesh::test_plugin::point_at_a_missing_binary(&dir);
+    let shared = g_mesh::testkit::test_plugin::point_at_a_missing_binary(&dir);
     let unique = format!(
         "g-mesh-fake-plugin-never-built-{}",
         plugins.root().file_name().expect("a temp root has a name").to_string_lossy()

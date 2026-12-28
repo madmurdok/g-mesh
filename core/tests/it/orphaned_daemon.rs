@@ -91,7 +91,7 @@ impl Project {
         let root = dir.path().to_path_buf();
         let state_dir = project_dir(&root).expect("failed to resolve the state directory");
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project = Self { dir: Some(dir), state_dir, root, plugins };
         project.write("src/alpha.fk", "fn alpha\n");
         project
@@ -106,7 +106,7 @@ impl Project {
         std::fs::create_dir_all(&root).expect("failed to create the nested project root");
         let state_dir = project_dir(&root).expect("failed to resolve the state directory");
         let plugins = common::FakePlugins::new();
-        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project = Self { dir: Some(dir), state_dir, root, plugins };
         project.write("src/alpha.fk", "fn alpha\n");
         project
