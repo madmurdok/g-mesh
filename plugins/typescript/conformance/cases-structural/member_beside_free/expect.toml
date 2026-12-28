@@ -1,0 +1,37 @@
+# Class members and free functions of the same name in one module. A
+# module-scoped name (`import { y }`, `a.y()`, a bare `x()`) lands on the free
+# function, never on the member; a member keeps exactly the usages that
+# address it (`this.y()`). Every usage is a call, so each symbol's references
+# equal its callers.
+
+[[callers]]
+symbol = "x"
+qualified_name = "x"
+expect = ["src/a.ts:S#getX", "src/a.ts:local", "src/b.ts:useFree"]
+files = ["src/a.ts:2", "src/b.ts:1"]
+
+[[references]]
+symbol = "x"
+qualified_name = "x"
+expect = ["src/a.ts:S#getX", "src/a.ts:local", "src/b.ts:useFree"]
+files = ["src/a.ts:2", "src/b.ts:1"]
+
+[[callers]]
+symbol = "y"
+qualified_name = "y"
+expect = ["src/a.ts:T#callY", "src/a.ts:local", "src/b.ts:useFree"]
+files = ["src/a.ts:2", "src/b.ts:1"]
+
+[[references]]
+symbol = "y"
+qualified_name = "y"
+expect = ["src/a.ts:T#callY", "src/a.ts:local", "src/b.ts:useFree"]
+files = ["src/a.ts:2", "src/b.ts:1"]
+
+[[callers]]
+symbol = "T#y"
+expect = ["src/a.ts:T#callY"]
+
+[[references]]
+symbol = "T#y"
+expect = ["src/a.ts:T#callY"]

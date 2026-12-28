@@ -1,0 +1,15 @@
+# A caller imports through a workspace package's bare name, whose barrel
+# re-exports with `export *` and, one level down, renames on re-export. The
+# call sits in a callback handed to something else.
+
+[[callers]]
+symbol = "mutateElement"
+expect = ["packages/app/src/actions.ts:actionFrame"]
+
+[[callers]]
+symbol = "newElement"
+expect = ["packages/app/src/actions.ts:actionFrame"]
+
+[[definition]]
+symbol = "mutateElement"
+expect = ["packages/element/src/mutateElement.ts:mutateElement"]

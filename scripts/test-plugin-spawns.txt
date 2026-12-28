@@ -8,7 +8,6 @@
 # plugins/; `none` marks one that only reads plugin.toml).
 # `observe --write` adds what it sees and never drops a listed plugin.
 it:absent_language_field                                 none
-it:ambiguous_reexport_linking                            typescript rust python gdscript go
 it:cli_clean                                             none
 it:cli_clean_sweeping                                    none
 it:cli_deps                                              typescript rust python gdscript go
@@ -21,7 +20,6 @@ it:cli_servers                                           none
 it:cli_status                                            none
 it:cli_stop                                              none
 it:config_reindex_go                                     go
-it:config_reindex_typescript                             typescript
 it:created_file_links_typescript                         typescript
 it:created_file_links_waiting_import                     none
 it:cross_crate_reexport_callers                          rust
@@ -34,23 +32,19 @@ it:daemon_plugin_bin_dir                                 rust
 it:daemon_plugin_discovery_failure                       none
 it:daemon_sigterm                                        none
 it:daemon_start_clears_dead_state                        none
-it:default_export_linking                                typescript rust python gdscript go
-it:dynamic_import_resolution                             typescript rust python gdscript go
 it:edit_timing_lines                                     none
 it:embed_model_selection                                 none
 it:embedding_generation_pipeline                         none
 it:embedding_peak_memory                                 none
 it:files_created_typescript                              none
 it:first_query_after_walk                                none
-it:generic_reference_resolution                          typescript rust python gdscript go
 it:gitignore_reevaluation                                none
 it:global_config_at_daemon_start                         none
 it:go_plugin_fingerprint                                 rust go
 it:handshake_independent_of_indexing                     none
 it:idle_lifecycle                                        none
-it:import_resolution                                     typescript rust python gdscript go
 it:incremental_embed_outside_lock                        none
-it:incremental_matches_full_reindex                      typescript rust go
+it:incremental_matches_full_reindex                      rust go
 it:index_wait_progress                                   none
 it:last_used                                             none
 it:layout                                                none
@@ -62,18 +56,13 @@ it:module_boundaries                                     none
 it:module_tree_refresh_rust                              rust
 it:multi_project_front                                   none
 it:named_glob_shadowing                                  rust
-it:namespace_import_after_init                           typescript rust python gdscript go
-it:namespace_import_resolution                           typescript rust python gdscript go
 it:nextest_wait_budgets                                  none
 it:offline_changes_reconcile                             none
 it:one_plugin_binary_missing                             none
 it:orphaned_daemon                                       none
-it:overload_call_binding                                 typescript rust python gdscript go
-it:overload_call_resolution                              typescript rust python gdscript go
-it:overload_declaration_storage                          typescript
 it:plugin_bridge                                         typescript rust python gdscript go
 it:plugin_build_staleness                                none
-it:plugin_check                                          typescript rust python go
+it:plugin_check                                          rust python go
 it:plugin_crash_recovery                                 none
 it:plugin_install                                        none
 it:plugin_memory_limit                                   typescript rust python gdscript go
@@ -81,7 +70,6 @@ it:plugin_spawn_map                                      none
 it:plugins_die_with_daemon                               typescript rust python gdscript go
 it:protocol_conformance                                  none
 it:python_without_pyright                                python
-it:reexport_linking                                      typescript rust python gdscript go
 it:repeated_edits_through_a_warm_plugin                  none
 it:replay_progress                                       none
 it:semantic_pass_trigger                                 none
@@ -93,9 +81,7 @@ it:state_isolation                                       none
 it:structural_does_not_wait_for_embeddings               none
 it:superseded_collapsed_call                             none
 it:symlink_table_routing                                 none
-it:typescript_grammar_routing                            typescript
 it:typescript_registry                                   none
-it:typescript_workspace_reindex                          typescript
 it:walk_follows_symlinks                                 typescript rust python gdscript go
 it:wedged_daemon                                         none
 it:worktree_daemon_lifecycle                             none
@@ -104,8 +90,7 @@ lib:cli::agent_instructions                              none
 lib:cli::plugins                                         none
 lib:cli::status::tests                                   none
 lib:daemon::failed_language_tests                        none
-lib:daemon::member_name_collision_tests                  typescript
-lib:daemon::plugin_host::process::tests                  typescript
+lib:daemon::plugin_host::process::tests                  none
 lib:daemon::plugin_host::registry::tests                 none
 lib:daemon::unlinked_usages_tests                        rust
 lib:daemon::workspace_reindex                            none

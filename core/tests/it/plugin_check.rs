@@ -104,13 +104,6 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugin_check")
 }
 
-/// The bundled TS plugin's own directory - `plugins/typescript`, a sibling of
-/// `core/`, named after its manifest's `language` as `read_manifest`
-/// requires.
-fn ts_plugin_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript")
-}
-
 /// The bundled Go plugin (GM-279's scaffold, GM-280's real extractor) and its
 /// own conformance pair: the binary `core/build.rs` builds, the fixture, and
 /// the expectations file.
@@ -1414,72 +1407,6 @@ fn an_unknown_files_created_key_is_a_parse_error() {
     assert!(run.stdout.contains("bogus_field") && run.stdout.contains("unknown field"), "{}", run.stdout);
     assert_eq!(run.outcome(FILES_CREATED), "SKIP", "{}", run.stdout);
     assert_no_files_created_session(&run);
-}
-
-/// The TS plugin's manifest as shipped (`resolution_delta = true`) but with
-/// `semantic_pass` off, so no language server is involved, in a directory
-/// named after its language.
-fn ts_plugin_without_semantic_pass() -> tempfile::TempDir {
-    let root = tempfile::tempdir().expect("failed to create a temp dir for the plugin");
-    let dir = root.path().join("typescript");
-    fs::create_dir_all(&dir).unwrap();
-    let shipped = fs::read_to_string(ts_plugin_dir().join("plugin.toml")).unwrap();
-    assert!(shipped.contains("resolution_delta = true"), "the shipped manifest declares resolution_delta");
-    assert!(shipped.contains("semantic_pass = true"), "the shipped manifest's capability line moved");
-    fs::write(dir.join("plugin.toml"), shipped.replace("semantic_pass = true", "semantic_pass = false"))
-        .unwrap();
-    root
-}
-
-/// A pnpm workspace whose one member, `packages/geom`, has a package.json
-/// with an entry point and no `version`. The workspace is declared by
-/// `pnpm-workspace.yaml`, not by a root package.json, so the shallowest
-/// watched file a version bump can edit is the member's package.json: the
-/// check bumps a manifest the plugin projects into its facts. (On the
-/// conformance fixture it bumps the root package.json, which is not a
-/// member, and the answer is `unchanged` whatever the projection.)
-fn ts_workspace_member_fixture() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("failed to create a temp fixture dir");
-    let files = [
-        ("pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n"),
-        ("packages/geom/package.json", "{\n  \"name\": \"@fx/geom\",\n  \"main\": \"./src/index.ts\"\n}\n"),
-        ("packages/geom/src/index.ts", "export const origin = 0;\n"),
-        ("src/main.ts", "import { origin } from \"@fx/geom\";\nexport const here = origin;\n"),
-    ];
-    for (name, contents) in files {
-        let path = dir.path().join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    }
-    dir
-}
-
-/// The TS plugin answers `unchanged` to a version-only edit of a workspace
-/// member's `package.json`, and the report names the bumped file and the
-/// answer. The fixture itself is never modified.
-///
-/// Control: project the whole manifest in the TS plugin's
-/// `facts::package_facts` (the bump answers `affected`: FAIL).
-#[test]
-fn the_typescript_plugin_answers_unchanged_to_a_version_bump() {
-    let fixture = ts_workspace_member_fixture();
-    let package_json = fixture.path().join("packages/geom/package.json");
-    let before = fs::read(&package_json).unwrap();
-
-    let plugins = ts_plugin_without_semantic_pass();
-    let run = run_check(&plugins.path().join("typescript"), fixture.path(), &[]);
-    assert_eq!(run.outcome(RESOLUTION_DELTA), "PASS", "{}", run.stdout);
-    assert!(
-        run.stdout.contains("resolution-delta: version bump of packages/geom/package.json"),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains(r#"resolution-delta: resolutionChanged -> {"kind":"unchanged"}"#),
-        "{}",
-        run.stdout
-    );
-    assert_eq!(fs::read(&package_json).unwrap(), before, "the kit must never modify the fixture");
 }
 
 /// A plugin declaring `resolution_delta` whose bulk walk writes no

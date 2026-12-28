@@ -1,0 +1,8 @@
+# `import_resolution`'s entry file, over leaves that import nothing, so its
+# first hop is a whole walk: a `.js` specifier resolves to its `.ts` source,
+# a directory to its `index.ts`, and a package with no local file stays a
+# module placeholder.
+
+[[imports]]
+file = "src/index.ts"
+expect = ["container:zod", "src/db/connection.ts", "src/util/index.ts"]

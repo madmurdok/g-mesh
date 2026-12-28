@@ -160,6 +160,36 @@ fn init_on_a_fresh_project_creates_state_and_a_subsequent_status_shows_it_indexe
     assert_contains(&status, "dirty files:     0 awaiting reindex");
 }
 
+/// `init` runs the semantic pass over what its walk could not resolve, so a
+/// project prepared with it serves the same index a daemon's cold start
+/// builds: every later daemon start reads `init`'s walk as done and owes no
+/// cold start, so a pass `init` skipped would never run. The toy plugin's
+/// pass upgrades the `use` placeholder to a resolved semantic reference.
+#[test]
+fn init_runs_the_semantic_pass_so_its_index_holds_the_semantic_edges() {
+    let project = Project::new();
+    let output = project.init();
+    assert!(
+        output.status.success(),
+        "`g-mesh init` failed with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("init output is not valid UTF-8");
+    assert_contains(&stdout, "semantic:   pass complete");
+
+    let conn = rusqlite::Connection::open(project.index_path()).expect("failed to open the index");
+    let semantic: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.toId \
+             WHERE e.kind = 'REFERENCES' AND e.source = 'semantic' AND e.resolved = 1 AND t.name = 'connect'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("failed to count the semantic edges");
+    assert_eq!(semantic, 1, "the reference only the semantic pass resolves must be in init's index");
+}
+
 /// Running `init` again on a project it already fully set up must not
 /// clobber a hand-edited config or repeat the walk.
 #[test]

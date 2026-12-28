@@ -1,0 +1,15 @@
+# Two call signatures and an implementation of `parse`, called once per
+# signature from another file. The overloaded function is one symbol, not an
+# ambiguous set of same-named declarations, and both call sites are confirmed
+# callers of it. Which overload each call binds is
+# tests/overload_binding.rs's subject; the node's signature,
+# tests/declarations.rs's.
+
+[[definition]]
+symbol = "parse"
+expect = ["lib.ts:parse"]
+
+[[callers]]
+symbol = "parse"
+expect = ["use.ts:useNumber", "use.ts:useString"]
+files = ["use.ts:2"]
