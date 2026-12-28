@@ -38,26 +38,23 @@ const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
 /// One file importing another - enough to prove import edges survive the
 /// rebuild relinked, not just present.
-const FILES: [(&str, &str); 2] = [
-    (
-        "src/index.ts",
-        r#"import { connect } from "./db/connection.js";
+const FILES: [(&str, &str); 2] =
+    [("src/index.fk", "import src/db/connection.fk\nfn start\n"), ("src/db/connection.fk", "fn connect\n")];
 
-export function start(): number {
-  return connect();
-}
-"#,
-    ),
-    ("src/db/connection.ts", "export function connect(): number {\n  return 1;\n}\n"),
-];
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project =
+            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
@@ -80,7 +77,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -92,6 +89,7 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -120,6 +118,7 @@ impl Project {
         Command::new(BIN)
             .arg("reindex")
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .output()
             .expect("failed to run `g-mesh reindex`")
     }
@@ -175,7 +174,7 @@ fn corrupt_the_index(index: &Path) {
     conn.execute(
         "INSERT INTO nodes (id, kind, name, qualifiedName, filePath, startLine, startCol,
                             endLine, endCol, language)
-         VALUES (?1, 'Function', 'ghost', 'ghost', 'src/deleted-file-that-never-existed.ts', 1, 0, 1, 0, 'typescript')",
+         VALUES (?1, 'Function', 'ghost', 'ghost', 'src/deleted-file-that-never-existed.fk', 1, 0, 1, 0, 'fake')",
         [PHANTOM_NODE_ID],
     )
     .expect("failed to plant a phantom node");
@@ -204,6 +203,7 @@ async fn importers_of(project: &Project, file_path: &str) -> Vec<String> {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
@@ -249,11 +249,8 @@ async fn reindex_against_a_deliberately_stale_index_rebuilds_it_to_match_disk() 
     // Disk gains a file the existing index has never seen, and the index
     // itself is doctored to disagree with disk on top of that - both halves
     // of "the index is suspected wrong".
-    std::fs::write(
-        project.root().join("src/util.ts"),
-        "export function double(n: number): number {\n  return n * 2;\n}\n",
-    )
-    .expect("failed to add a file the existing index has never seen");
+    std::fs::write(project.root().join("src/util.fk"), "fn double\n")
+        .expect("failed to add a file the existing index has never seen");
     corrupt_the_index(&project.index_path());
     assert!(project.node_id_exists(PHANTOM_NODE_ID), "the fixture must have planted its phantom node");
 
@@ -277,15 +274,15 @@ async fn reindex_against_a_deliberately_stale_index_rebuilds_it_to_match_disk() 
     // Every file actually on disk is covered, and nothing else is.
     assert_eq!(
         project.indexed_file_paths(),
-        vec!["src/db/connection.ts".to_string(), "src/index.ts".to_string(), "src/util.ts".to_string()],
+        vec!["src/db/connection.fk".to_string(), "src/index.fk".to_string(), "src/util.fk".to_string()],
         "the rebuilt index must cover exactly what is on disk now"
     );
 
     // And the graph itself is right, not just the file coverage: the import
     // edge `corrupt_the_index` stripped is back, freshly relinked.
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "the rebuilt index must relink the import a stale index had lost"
     );
 }
@@ -308,7 +305,7 @@ fn reindex_against_an_idle_project_still_rebuilds_from_scratch() {
     assert!(!stdout.contains("stopped for the rebuild"), "{stdout}");
     assert_eq!(
         project.indexed_file_paths(),
-        vec!["src/db/connection.ts".to_string(), "src/index.ts".to_string()],
+        vec!["src/db/connection.fk".to_string(), "src/index.fk".to_string()],
     );
 }
 
@@ -357,6 +354,7 @@ async fn shim_session(project: &Project, env: &[(&str, &str)]) -> RunningService
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
         for (key, value) in env {
             cmd.env(key, value);
@@ -369,7 +367,7 @@ async fn shim_session(project: &Project, env: &[(&str, &str)]) -> RunningService
 async fn outline_of_index(client: &RunningService<RoleClient, ()>) -> CallToolResult {
     client
         .call_tool(CallToolRequestParams::new("get_file_outline").with_arguments(
-            json!({ "file_path": "src/index.ts" }).as_object().cloned().expect("an object literal"),
+            json!({ "file_path": "src/index.fk" }).as_object().cloned().expect("an object literal"),
         ))
         .await
         .expect("tools/call must return a result, not a protocol failure")
@@ -491,6 +489,7 @@ fn a_shim_started_while_the_project_is_held_for_a_rebuild_exits_naming_it() {
         .lifeline()
         .arg("mcp-shim")
         .current_dir(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(BOOTSTRAP_TIMEOUT_ENV, "2000")
         .stdin(Stdio::null())
@@ -526,6 +525,7 @@ fn a_crashed_rebuilds_marker_naming_a_live_pid_does_not_turn_shims_away_once_a_d
         .arg("daemon")
         .arg("--project-root")
         .arg(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -543,6 +543,7 @@ fn a_crashed_rebuilds_marker_naming_a_live_pid_does_not_turn_shims_away_once_a_d
         .lifeline()
         .arg("mcp-shim")
         .current_dir(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(BOOTSTRAP_TIMEOUT_ENV, "2000")
         .stdin(Stdio::null())

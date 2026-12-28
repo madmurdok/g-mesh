@@ -32,7 +32,7 @@
 //!     explicit `none` row says it only reads `plugin.toml`);
 //! (d) an `it` module whose source (comment lines removed) runs
 //!     `arg("init")` or `arg("reindex")` and does not mention
-//!     `PLUGIN_ROOTS_OVERRIDE` walks every bundled plugin, so its row lists
+//!     `PLUGIN_ROOTS_OVERRIDE` or `FakePlugins` walks every bundled plugin, so its row lists
 //!     every plugin that has a `plugins/<p>/plugin.toml`. Only that spelling
 //!     is matched: a walk started through a helper or `args([...])` is seen
 //!     by `scripts/test-plugin-spawns.sh check` only;
@@ -482,7 +482,7 @@ fn violations(root: &Path) -> Vec<String> {
         let Some(listed) = rows.get(&format!("it:{module}")) else { continue };
         let source = without_comments(&module_source(&it_dir, module));
         let walks = source.contains("arg(\"init\")") || source.contains("arg(\"reindex\")");
-        if !walks || source.contains("PLUGIN_ROOTS_OVERRIDE") {
+        if !walks || OWN_ROOT_SPELLINGS.iter().any(|spelling| source.contains(spelling)) {
             continue;
         }
         let missing: Vec<&str> = bundled.iter().copied().filter(|p| !listed.contains(*p)).collect();
@@ -744,6 +744,11 @@ fn a_cli_walk_without_a_plugin_root_override_needs_every_plugin() {
     tree.put(
         "core/tests/it/probe.rs",
         "fn f() { Command::new(BIN).arg(\"init\"); let _ = \"G_MESH_PLUGIN_ROOTS_OVERRIDE\"; }\n",
+    );
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    tree.put(
+        "core/tests/it/probe.rs",
+        "fn f() { Command::new(BIN).arg(\"init\"); let _ = FakePlugins::new(); }\n",
     );
     assert_eq!(tree.problems(), Vec::<String>::new());
     tree.put("core/tests/it/probe.rs", "fn f() { Command::new(BIN).arg(\"init\"); }\n");
