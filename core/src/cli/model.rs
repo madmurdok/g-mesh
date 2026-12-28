@@ -1768,6 +1768,32 @@ mod tests {
         assert!(!rolled_back.contains("run `g-mesh model fetch`"), "{rolled_back}");
     }
 
+    /// `model fetch` with no variant set downloads the default's files: the
+    /// published QAT repository at its pinned revision, with its pinned
+    /// sizes and sha256s.
+    ///
+    /// *Control (lib):* `RerankVariant::DEFAULT = Self::L6` in
+    /// `core-embed/src/rerank.rs` -> the files are `l6`'s.
+    #[test]
+    fn the_default_rerank_variant_fetches_the_published_qat_files() {
+        let [onnx, tokenizer] = rerank_files(RerankVariant::DEFAULT);
+        for file in [onnx, tokenizer] {
+            assert_eq!(file.repo, "madmurdok/g-mesh-reranker-l6-qat");
+            assert_eq!(file.revision, "571bcbacd27c2999bb7b06bb765c6cd8a17bd8bc");
+            assert_eq!(file.flat_prefix, "g-mesh-reranker-l6-qat/");
+        }
+        assert_eq!(onnx.remote_path, "onnx/model_quint8.onnx");
+        assert_eq!(
+            (onnx.size, onnx.sha256),
+            (23_172_943, "9eb66866978b8b7bf02e7f46cd6f005019151a1ebf03b65e0de4883ab44ea633")
+        );
+        assert_eq!(
+            (tokenizer.size, tokenizer.sha256),
+            (711_396, "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66")
+        );
+        assert!(RerankVariant::DEFAULT.published());
+    }
+
     /// An fp32 `model.onnx` in the model directory is not "already present":
     /// `fetch` replaces it, or `g-mesh model fetch` could never deliver the
     /// pinned int8 weights over it. Judged on `on_disk`, the decision `fetch`

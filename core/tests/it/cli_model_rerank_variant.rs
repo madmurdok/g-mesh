@@ -43,6 +43,21 @@ fn spec_size(spec: &str, field: &str) -> u64 {
         .unwrap_or_else(|| panic!("no `{prefix}` in rerank.rs's {spec}"))
 }
 
+/// `field`'s quoted string value in the `spec` `VariantSpec` of the rerank
+/// module.
+fn spec_str(spec: &str, field: &str) -> String {
+    let prefix = format!("{field}: \"");
+    let header = format!("pub const {spec}: VariantSpec");
+    RERANK_SOURCE
+        .lines()
+        .skip_while(|line| !line.starts_with(&header))
+        .take_while(|line| *line != "};")
+        .find_map(|line| {
+            line.trim().strip_prefix(&prefix).map(|rest| rest.trim_end_matches("\",").to_string())
+        })
+        .unwrap_or_else(|| panic!("no `{prefix}` in rerank.rs's {spec}"))
+}
+
 fn l6_size(field: &str) -> u64 {
     spec_size("L6", field)
 }
@@ -221,4 +236,51 @@ fn fetch_never_replaces_another_variants_model() {
         assert!(!stdout.contains("replacing") && !stdout.contains("downloading model.onnx"), "{stdout}");
         assert_eq!(onnx_len(dir), size);
     }
+}
+
+/// With no variant set, `model status` reports `qat` at its pinned
+/// repository and revision, in `qat`'s own default directory.
+///
+/// *Control (it):* `RerankVariant::DEFAULT = Self::L6` in
+/// `core-embed/src/rerank.rs` -> the status names `l6`.
+#[test]
+#[cfg(unix)]
+fn with_no_variant_set_model_status_reports_qat_at_its_pin() {
+    let home = Home::new();
+    let stdout = stdout_of(&home.model(&["status"], &[]));
+    let repo = spec_str("QAT", "repo");
+    assert!(stdout.contains(&format!("rerank model: qat ({repo})")), "{stdout}");
+    assert!(stdout.contains(&format!("revision:  {}", spec_str("QAT", "revision"))), "{stdout}");
+    let dir = home.rerank_dir(&spec_str("QAT", "dir_name"));
+    assert!(stdout.contains(&format!("directory: {}", dir.display())), "{stdout}");
+}
+
+/// The rollback: `G_MESH_RERANK_MODEL=l6` selects `l6` in its own directory
+/// even with `qat`'s files in place, and `[rerank] model = "l6"` does the
+/// same.
+///
+/// *Control (it):* make `select_variant` in `core-embed/src/settings.rs`
+/// ignore a value naming `l6` (return `(RerankVariant::DEFAULT, false)`) ->
+/// the status names `qat`.
+#[test]
+#[cfg(unix)]
+fn the_l6_rollback_selects_l6_over_the_default_qat() {
+    let home = Home::new();
+    let qat_dir = home.rerank_dir(&spec_str("QAT", "dir_name"));
+    place(
+        &qat_dir,
+        [
+            ("model.onnx", spec_size("QAT", "onnx_size")),
+            ("tokenizer.json", spec_size("QAT", "tokenizer_size")),
+        ],
+    );
+    let l6_dir = home.rerank_dir(L6_DIR_NAME);
+    let check = |stdout: &str| {
+        assert!(stdout.contains(&format!("rerank model: l6 ({})", spec_str("L6", "repo"))), "{stdout}");
+        assert!(stdout.contains(&format!("directory: {}", l6_dir.display())), "{stdout}");
+        assert!(!stdout.contains("rerank model: qat"), "{stdout}");
+    };
+    check(&stdout_of(&home.model(&["status"], &[(RERANK_MODEL_ENV, Path::new("l6"))])));
+    home.write_global_config("[rerank]\nmodel = \"l6\"\n");
+    check(&stdout_of(&home.model(&["status"], &[])));
 }

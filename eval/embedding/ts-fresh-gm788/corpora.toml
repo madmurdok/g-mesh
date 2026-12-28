@@ -1,0 +1,28 @@
+# Corpora of the fresh TypeScript NL set (GM-788). Same format and pins as
+# ../v2/corpora.toml for excalidraw and task-tracker-mcp; nest is new in this
+# set. `checkout` is relative to this directory.
+
+[[corpus]]
+id = "task-tracker-mcp"
+language = "typescript"
+source = "/Users/Valentin_Taiurskii/Projects/ClaudeProjects/task-tracker-mcp"
+revision = "35237c8bab17c6b9bf1939d0a06e9e5d1c36bf4f"
+checkout = "work/corpora/task-tracker-mcp"
+
+[[corpus]]
+id = "excalidraw"
+language = "typescript"
+source = "/Users/Valentin_Taiurskii/Projects/excalidraw"
+revision = "1acf66edabc2ac5bbd4aed0714aed7dca7cc2aab"
+checkout = "work/corpora/excalidraw"
+
+# NestJS framework, MIT licence (LICENSE at the repo root), commit of
+# 2026-12-24. Snapshot sha256 3665d68c198030e47e907343cb19c09b10e0f52d6999c073257193d2f9124041
+# (22452 nodes, 6229 embeddable), indexed with no TypeScript language server
+# on PATH: see README.md.
+[[corpus]]
+id = "nest"
+language = "typescript"
+source = "https://github.com/nestjs/nest.git"
+revision = "ae947f4d266fce1cc198a70fb145b73a69748d55"
+checkout = "work/corpora/nest"
