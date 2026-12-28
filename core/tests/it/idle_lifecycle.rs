@@ -59,13 +59,19 @@ const CORE_IDLE: Duration = Duration::from_millis(2_000);
 /// the wrong reason.
 const CORE_IDLE_EFFECTIVELY_NEVER: Duration = Duration::from_secs(600);
 
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().expect("failed to create a temp project root") }
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins }
     }
 
     fn root(&self) -> &Path {
@@ -140,12 +146,13 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn spawn(root: &Path, plugin_idle: Duration, core_idle: Duration) -> Self {
+    fn spawn(project: &Project, plugin_idle: Duration, core_idle: Duration) -> Self {
         let mut child = Command::new(BIN)
             .lifeline()
             .arg("daemon")
             .arg("--project-root")
-            .arg(root)
+            .arg(project.root())
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env(PLUGIN_IDLE_ENV, plugin_idle.as_millis().to_string())
             .env(CORE_IDLE_ENV, core_idle.as_millis().to_string())
             .stdin(Stdio::null())
@@ -326,14 +333,12 @@ fn outline_request(id: u32, file_path: &str) -> Value {
 #[test]
 fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
     let project = Project::new();
-    project.write("src/alpha.ts", "export function alpha(): number {\n  return 1;\n}\n");
-    project.write("src/beta.ts", "export function beta(): number {\n  return 2;\n}\n");
+    project.write("src/alpha.fk", "fn alpha\n");
+    project.write("src/beta.fk", "fn beta\n");
 
-    let mut daemon_process = Daemon::spawn(project.root(), PLUGIN_IDLE, CORE_IDLE_EFFECTIVELY_NEVER);
+    let mut daemon_process = Daemon::spawn(&project, PLUGIN_IDLE, CORE_IDLE_EFFECTIVELY_NEVER);
 
-    let plugin_pid_file = StateDir::of(project.root())
-        .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
-        .unwrap();
+    let plugin_pid_file = StateDir::of(project.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)).unwrap();
     let core_pid_file = StateDir::of(project.root()).map(|sd| sd.pid_file()).unwrap();
     let endpoint =
         StateDir::of(project.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd)).unwrap();
@@ -368,11 +373,7 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
 
     // --- a change made while it sleeps is queued, not processed ----------
     let bulk_indexed_at = project.bulk_indexed_at();
-    project.write(
-        "src/alpha.ts",
-        "export function alpha(): number {\n  return 1;\n}\n\n\
-         export function alphaAgain(): number {\n  return alpha() + 1;\n}\n",
-    );
+    project.write("src/alpha.fk", "fn alpha\n\nfn alphaAgain\ncall alpha\n");
     // Long enough for the watcher event to have been delivered and handled;
     // what it was handled *into* is what the assertion below is about. Since
     // task 129 "handled" is no longer near-instant: the watcher thread now
@@ -383,7 +384,7 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
     // otherwise `prepare`'s `replay_queued_changes` (`mcp::mod`) can run
     // ahead of the debounce settling, find nothing queued yet, and let a
     // same-request `ensure_file_fresh` for the other file wake the plugin
-    // first; the alpha.ts change would then reach the plugin directly once
+    // first; the alpha.fk change would then reach the plugin directly once
     // its own debounce fires, rather than through the queued-replay path
     // this test's `replayed_paths()` asserts on.
     thread::sleep(Duration::from_millis(900));
@@ -402,7 +403,7 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
     // queue, not to what this particular call happened to ask about.
     let deadline = Instant::now() + common::startup_timeout();
     loop {
-        let responses = mcp_session(&endpoint, vec![outline_request(1, "src/beta.ts")]);
+        let responses = mcp_session(&endpoint, vec![outline_request(1, "src/beta.fk")]);
         assert_eq!(
             responses[0]["result"]["isError"], false,
             "the daemon must keep answering across a plugin sleep: {}",
@@ -431,17 +432,17 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
     // --- and it replayed the queue, not the project ----------------------
     let replayed = daemon_process.replayed_paths();
     assert!(
-        replayed.contains(&"src/alpha.ts".to_string()),
+        replayed.contains(&"src/alpha.fk".to_string()),
         "the wake must replay the file that changed while the plugin slept: {replayed:?}"
     );
     assert!(
         // Asserted as "no other source file" rather than as an exact list
         // because a filesystem is entitled to report a directory alongside the
         // file written in it, and a queued directory is noise rather than a
-        // rescan. What a rescan would look like is unambiguous: beta.ts, which
+        // rescan. What a rescan would look like is unambiguous: beta.fk, which
         // nothing touched, would be in there too.
-        !replayed.iter().any(|path| path.ends_with(".ts") && path != "src/alpha.ts"),
-        "a wake must replay only the queue, and a rescan would have brought src/beta.ts with \
+        !replayed.iter().any(|path| path.ends_with(".fk") && path != "src/alpha.fk"),
+        "a wake must replay only the queue, and a rescan would have brought src/beta.fk with \
          it: {replayed:?}"
     );
     assert_eq!(project.bulk_indexed_at(), bulk_indexed_at, "a wake must not re-run the cold-start walk");
@@ -457,11 +458,11 @@ fn the_plugin_sleeps_alone_and_a_request_replays_only_what_it_missed() {
 #[test]
 fn the_core_exits_on_its_own_longer_timeout_with_nothing_attached() {
     let project = Project::new();
-    project.write("src/alpha.ts", "export function alpha(): number {\n  return 1;\n}\n");
+    project.write("src/alpha.fk", "fn alpha\n");
 
     // The plugin's timeout is out of reach here on purpose: whatever ends this
     // daemon, it is not the timer the other test is about.
-    let mut daemon_process = Daemon::spawn(project.root(), Duration::from_secs(600), CORE_IDLE);
+    let mut daemon_process = Daemon::spawn(&project, Duration::from_secs(600), CORE_IDLE);
     wait_until_indexed(project.root());
     // Captured right after indexing, before anything else in this test can
     // spend wall-clock time - what makes `started_waiting.elapsed()` below a
@@ -469,16 +470,14 @@ fn the_core_exits_on_its_own_longer_timeout_with_nothing_attached() {
     // assert against.
     let started_waiting = Instant::now();
 
-    // Since task 155, the bundled plugin's post-walk semantic pass - the
+    // Since task 155, the plugin's post-walk semantic pass - the
     // thing that spawns it for a project nothing has otherwise touched -
     // runs on a background thread rather than inline with the walk (so a
     // structural query never waits on it), so its pid file is no longer
     // guaranteed to exist the instant `wait_until_indexed` returns. Waited on
     // here, after `started_waiting`, precisely so this wait's own duration
     // doesn't get excluded from what `started_waiting.elapsed()` measures.
-    let plugin_pid_file = StateDir::of(project.root())
-        .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
-        .unwrap();
+    let plugin_pid_file = StateDir::of(project.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)).unwrap();
     wait_for("the plugin to start", || plugin_pid_file.exists());
     let plugin_pid = recorded_pid(&plugin_pid_file);
 
@@ -510,9 +509,7 @@ fn the_core_exits_on_its_own_longer_timeout_with_nothing_attached() {
     #[allow(unused_mut)]
     let mut leftovers = vec![
         StateDir::of(project.root()).map(|sd| sd.pid_file()).unwrap(),
-        StateDir::of(project.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
-            .unwrap(),
+        StateDir::of(project.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)).unwrap(),
         StateDir::of(project.root()).map(|sd| sd.build_stamp_file()).unwrap(),
     ];
     #[cfg(unix)]

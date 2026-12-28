@@ -65,6 +65,9 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
 /// How long the daemon gets to honour a `SIGTERM` before this test calls it a
 /// failure.
 ///
@@ -79,14 +82,17 @@ const TERMINATION_BUDGET: Duration = Duration::from_secs(5);
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
-        std::fs::write(dir.path().join("a.ts"), b"export const a = 1;\n")
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        std::fs::write(dir.path().join("a.fk"), b"fn a\n")
             .expect("failed to seed the project with a source file");
-        Self { dir }
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -103,7 +109,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -116,6 +122,7 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -186,9 +193,9 @@ fn a_real_daemon_stops_when_it_is_asked_to_without_having_to_be_killed() {
 
     // The plugin is the daemon's child with the daemon holding the write end
     // of its stdin, so a core that really went away closes that pipe and the
-    // plugin exits on it (index.ts's `end` handler). A plugin still running
-    // here would be half a gigabyte of tsserver left behind by a stop that
-    // reported success - which is the shape GM-320 set out to end.
+    // plugin exits on it. A plugin still running here would be a language
+    // server left behind by a stop that reported success - which is the shape
+    // GM-320 set out to end.
     common::wait_for("the plugin to go with its core", common::startup_timeout(), || {
         !daemon::is_process_alive(plugin)
     });

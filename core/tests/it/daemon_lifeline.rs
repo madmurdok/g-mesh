@@ -40,6 +40,9 @@ use crate::common::wait_until_indexed;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin every project here discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
 /// Sets the supervisor's tick to 500ms (a quarter of the shorter timeout).
 const PLUGIN_IDLE: Duration = Duration::from_millis(2_000);
 
@@ -104,6 +107,7 @@ struct Project {
     _dir: tempfile::TempDir,
     state_dir: PathBuf,
     root: PathBuf,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
@@ -111,11 +115,12 @@ impl Project {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
         let root = dir.path().to_path_buf();
         let state_dir = project_dir(&root).expect("failed to resolve the state directory");
-        let source = root.join("src/alpha.ts");
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let source = root.join("src/alpha.fk");
         std::fs::create_dir_all(source.parent().unwrap()).expect("failed to create a fixture directory");
-        std::fs::write(&source, "export function alpha(): number {\n  return 1;\n}\n")
-            .expect("failed to write a fixture file");
-        Self { _dir: dir, state_dir, root }
+        std::fs::write(&source, "fn alpha\n").expect("failed to write a fixture file");
+        Self { _dir: dir, state_dir, root, plugins }
     }
 
     fn core_pid_file(&self) -> PathBuf {
@@ -123,7 +128,7 @@ impl Project {
     }
 
     fn plugin_pid_file(&self) -> PathBuf {
-        StateDir::at(&self.state_dir).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)
+        StateDir::at(&self.state_dir).plugin_pid_file(FAKE_LANGUAGE)
     }
 
     /// Everything that describes a running daemon; all of it must be gone
@@ -159,12 +164,13 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn spawn(root: &Path, lifeline: &str, log: &Path) -> Self {
+    fn spawn(project: &Project, lifeline: &str, log: &Path) -> Self {
         let stderr = File::create(log).expect("failed to create the daemon's log file");
         let child = Command::new(BIN)
             .arg("daemon")
             .arg("--project-root")
-            .arg(root)
+            .arg(&project.root)
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env(LIFELINE_PID_ENV, lifeline)
             .env(PLUGIN_IDLE_ENV, PLUGIN_IDLE.as_millis().to_string())
             .env(CORE_IDLE_ENV, CORE_IDLE_EFFECTIVELY_NEVER.as_millis().to_string())
@@ -210,7 +216,7 @@ fn a_daemon_whose_lifeline_exits_stops_itself() {
     let mut helper = Helper::spawn();
     let lifeline = helper.pid();
 
-    let mut daemon_process = Daemon::spawn(&project.root, &lifeline.to_string(), &log);
+    let mut daemon_process = Daemon::spawn(&project, &lifeline.to_string(), &log);
     let plugin_pid = wait_until_fully_up(&project);
     assert!(daemon_process.is_running(), "the daemon must be up before its lifeline is taken away");
 
@@ -249,9 +255,9 @@ fn a_daemon_whose_lifeline_is_running_or_unreadable_is_left_alone() {
     let helper = Helper::spawn();
 
     let live = Project::new();
-    let mut live_daemon = Daemon::spawn(&live.root, &helper.pid().to_string(), &logs.path().join("live.log"));
+    let mut live_daemon = Daemon::spawn(&live, &helper.pid().to_string(), &logs.path().join("live.log"));
     let garbage = Project::new();
-    let mut garbage_daemon = Daemon::spawn(&garbage.root, "not-a-pid", &logs.path().join("garbage.log"));
+    let mut garbage_daemon = Daemon::spawn(&garbage, "not-a-pid", &logs.path().join("garbage.log"));
     wait_until_fully_up(&live);
     wait_until_fully_up(&garbage);
 
@@ -292,6 +298,7 @@ fn a_daemon_detached_by_a_shim_stops_once_the_shims_lifeline_exits() {
     let mut shim = Command::new(BIN)
         .arg("mcp-shim")
         .current_dir(&project.root)
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(LIFELINE_PID_ENV, helper.pid().to_string())
         .env(PLUGIN_IDLE_ENV, PLUGIN_IDLE.as_millis().to_string())

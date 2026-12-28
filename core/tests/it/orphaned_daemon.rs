@@ -35,7 +35,6 @@ use std::time::Duration;
 use g_mesh::testkit::daemon;
 use g_mesh::testkit::daemon::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
 use g_mesh::testkit::paths::state_dir::StateDir;
-use g_mesh::testkit::plugin_manifest as manifest;
 use g_mesh::testkit::shim::DAEMON_LOG_FILE;
 use g_mesh::testkit::storage::connection::project_dir;
 
@@ -45,6 +44,9 @@ use crate::common::wait_until_indexed;
 use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
+
+/// The language of the fake plugin every project here discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 /// Short enough that `IdleTimeouts::tick` - a quarter of the shorter timeout -
 /// is 500ms, so an orphan is noticed within a second rather than within the
@@ -79,6 +81,7 @@ struct Project {
     /// later needs a root that still exists.
     state_dir: PathBuf,
     root: PathBuf,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
@@ -86,8 +89,10 @@ impl Project {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
         let root = dir.path().to_path_buf();
         let state_dir = project_dir(&root).expect("failed to resolve the state directory");
-        let project = Self { dir: Some(dir), state_dir, root };
-        project.write("src/alpha.ts", "export function alpha(): number {\n  return 1;\n}\n");
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project = Self { dir: Some(dir), state_dir, root, plugins };
+        project.write("src/alpha.fk", "fn alpha\n");
         project
     }
 
@@ -99,8 +104,10 @@ impl Project {
         let root = dir.path().join("parent").join("root");
         std::fs::create_dir_all(&root).expect("failed to create the nested project root");
         let state_dir = project_dir(&root).expect("failed to resolve the state directory");
-        let project = Self { dir: Some(dir), state_dir, root };
-        project.write("src/alpha.ts", "export function alpha(): number {\n  return 1;\n}\n");
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project = Self { dir: Some(dir), state_dir, root, plugins };
+        project.write("src/alpha.fk", "fn alpha\n");
         project
     }
 
@@ -130,7 +137,7 @@ impl Project {
     }
 
     fn plugin_pid_file(&self) -> PathBuf {
-        StateDir::at(&self.state_dir).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)
+        StateDir::at(&self.state_dir).plugin_pid_file(FAKE_LANGUAGE)
     }
 }
 
@@ -153,17 +160,18 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn spawn(bin: &Path, root: &Path) -> Self {
+    fn spawn(bin: &Path, project: &Project) -> Self {
         let child = Command::new(bin)
             .lifeline()
             .arg("daemon")
             .arg("--project-root")
-            .arg(root)
+            .arg(project.root())
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env(PLUGIN_IDLE_ENV, PLUGIN_IDLE.as_millis().to_string())
             .env(CORE_IDLE_ENV, CORE_IDLE_EFFECTIVELY_NEVER.as_millis().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(daemon_log_stdio(root))
+            .stderr(daemon_log_stdio(project.root()))
             .spawn()
             .expect("failed to spawn the daemon");
         Self { child }
@@ -322,6 +330,7 @@ fn sweep_with_a_shim(state_dir: &Path) {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(shim_project.root())
+            .env(shim_project.plugins.env().0, shim_project.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -350,7 +359,7 @@ fn sweep_with_a_shim(state_dir: &Path) {
 #[test]
 fn a_daemon_whose_project_root_is_deleted_stops_itself() {
     let mut project = Project::new();
-    let mut daemon_process = Daemon::spawn(Path::new(BIN), project.root());
+    let mut daemon_process = Daemon::spawn(Path::new(BIN), &project);
     let plugin_pid = wait_until_fully_up(&project);
     assert!(daemon_process.is_running(), "the daemon must be up before its root is taken away");
 
@@ -395,7 +404,7 @@ fn a_purge_that_finds_the_bootstrap_lock_held_waits_for_it() {
     let lock_path = StateDir::of(project.root())
         .map(|sd| sd.bootstrap_lock_file())
         .expect("failed to resolve the bootstrap lock");
-    let mut daemon_process = Daemon::spawn(Path::new(BIN), project.root());
+    let mut daemon_process = Daemon::spawn(Path::new(BIN), &project);
     let _plugin_pid = wait_until_fully_up(&project);
     let lock = std::fs::File::options()
         .create(true)
@@ -441,7 +450,7 @@ fn a_purge_that_finds_the_bootstrap_lock_held_waits_for_it() {
 #[test]
 fn a_daemon_whose_root_and_its_parent_are_gone_keeps_its_state() {
     let mut project = Project::with_parent_to_delete();
-    let mut daemon_process = Daemon::spawn(Path::new(BIN), project.root());
+    let mut daemon_process = Daemon::spawn(Path::new(BIN), &project);
     let plugin_pid = wait_until_fully_up(&project);
 
     project.delete();
@@ -462,46 +471,16 @@ fn a_daemon_whose_root_and_its_parent_are_gone_keeps_its_state() {
 /// `TempDir` is returned rather than dropped because dropping it deletes the
 /// directory - the caller has to hold it for as long as the daemon runs.
 ///
-/// The copy still finds the repository's plugin manifests:
-/// `manifest::bundled_roots` resolves them through `env!("CARGO_MANIFEST_DIR")`,
-/// which is compiled into the binary rather than derived from where it happens
-/// to sit. The cargo-workspace plugins' binaries are another matter: their
-/// manifests name `${G_MESH_BIN_DIR}/g-mesh-plugin-*`, the running
-/// executable's own directory (GM-404), so they are copied beside it too.
-///
-/// Which binaries those are is read from the same manifests the daemon will
-/// discover, not listed here: a hard-coded list silently went stale when the
-/// TypeScript plugin moved under `${G_MESH_BIN_DIR}` (GM-351), and the
-/// fixtures' `src/alpha.ts` then waited 60s for a plugin that was never
-/// beside the copy. This process resolves `${G_MESH_BIN_DIR}` to the directory
-/// `BIN` sits in (asserted below), so a manifest
-/// whose resolved `command` lives there is one the copy needs - with the
-/// platform's `.exe` already applied by the resolver.
+/// The fake plugin's binary is copied beside it too: the manifest names it
+/// under `${G_MESH_BIN_DIR}`, the running executable's own directory.
 fn daemon_from_a_copy_of_the_binary() -> (tempfile::TempDir, PathBuf) {
     let bin_dir = tempfile::tempdir().expect("failed to create a directory for the daemon's binary");
     let copied_bin = bin_dir.path().join(Path::new(BIN).file_name().expect("the test binary has a name"));
     std::fs::copy(BIN, &copied_bin).expect("failed to copy the g-mesh binary");
-    let built_dir = Path::new(BIN).parent().expect("the g-mesh binary has a directory").to_path_buf();
-    assert_eq!(
-        manifest::current_bin_dir().as_deref(),
-        Some(built_dir.as_path()),
-        "`${{G_MESH_BIN_DIR}}` must resolve to the directory of the g-mesh binary"
-    );
-    let discovered =
-        manifest::discover(&manifest::bundled_roots()).expect("the bundled plugin manifests parse");
-    let beside_the_binary: Vec<&Path> = discovered
-        .manifests
-        .values()
-        .map(|plugin| plugin.command.as_path())
-        .filter(|command| command.parent() == Some(built_dir.as_path()))
-        .collect();
-    assert!(!beside_the_binary.is_empty(), "no bundled manifest names a binary in {}", built_dir.display());
-    for command in beside_the_binary {
-        let name = command.file_name().expect("a resolved plugin command names a file");
-        std::fs::copy(command, bin_dir.path().join(name)).unwrap_or_else(|err| {
-            panic!("failed to copy {} (run `cargo build --workspace`): {err}", command.display())
-        });
-    }
+    let built_dir = Path::new(BIN).parent().expect("the g-mesh binary has a directory");
+    let fake = Path::new("g-mesh-fake-plugin").with_extension(std::env::consts::EXE_EXTENSION);
+    std::fs::copy(built_dir.join(&fake), bin_dir.path().join(&fake))
+        .expect("failed to copy the fake plugin binary (run `cargo build --workspace`)");
     (bin_dir, copied_bin)
 }
 
@@ -523,7 +502,7 @@ fn a_daemon_whose_own_executable_is_deleted_stops_itself() {
     let project = Project::new();
     let (_bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary();
 
-    let mut daemon_process = Daemon::spawn(&copied_bin, project.root());
+    let mut daemon_process = Daemon::spawn(&copied_bin, &project);
     let plugin_pid = wait_until_fully_up(&project);
     assert!(daemon_process.is_running(), "the daemon must be up before its binary is taken away");
 
@@ -577,7 +556,7 @@ fn a_daemon_whose_own_executable_is_renamed_away_stops_itself() {
     let project = Project::new();
     let (bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary();
 
-    let mut daemon_process = Daemon::spawn(&copied_bin, project.root());
+    let mut daemon_process = Daemon::spawn(&copied_bin, &project);
     let plugin_pid = wait_until_fully_up(&project);
     assert!(daemon_process.is_running(), "the daemon must be up before its binary is moved aside");
 
@@ -612,7 +591,7 @@ fn a_daemon_whose_own_executable_is_renamed_away_is_left_alone_because_linux_fol
     let project = Project::new();
     let (bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary();
 
-    let mut daemon_process = Daemon::spawn(&copied_bin, project.root());
+    let mut daemon_process = Daemon::spawn(&copied_bin, &project);
     let _plugin_pid = wait_until_fully_up(&project);
 
     let moved_aside = bin_dir.path().join("g-mesh.superseded");
@@ -643,7 +622,7 @@ fn a_daemon_whose_own_executable_is_renamed_away_is_left_alone_because_linux_fol
 #[test]
 fn a_daemon_whose_project_root_still_exists_is_left_alone() {
     let project = Project::new();
-    let mut daemon_process = Daemon::spawn(Path::new(BIN), project.root());
+    let mut daemon_process = Daemon::spawn(Path::new(BIN), &project);
     let _plugin_pid = wait_until_fully_up(&project);
 
     std::thread::sleep(CONTROL_WATCH);

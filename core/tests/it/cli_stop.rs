@@ -22,16 +22,22 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin the projects discover.
+const FAKE_LANGUAGE: &str = "fake";
+
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
-        std::fs::write(dir.path().join("a.ts"), b"export const a = 1;\n")
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        std::fs::write(dir.path().join("a.fk"), b"fn a\n")
             .expect("failed to seed the project with a source file");
-        Self { dir }
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -70,7 +76,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -87,6 +93,7 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -107,7 +114,7 @@ impl Project {
     }
 
     /// Like [`bootstrap_core`](Self::bootstrap_core), but also waits for the
-    /// bundled plugin to come up and returns its pid too - only valid
+    /// plugin to come up and returns its pid too - only valid
     /// against a project that still owes a bulk index (i.e. a fresh one),
     /// since that is the only startup path that spawns a plugin without a
     /// file change first landing on an already-running daemon (see
@@ -188,7 +195,7 @@ fn stop_shuts_down_both_the_core_and_the_plugin() {
         output.contains(&format!("daemon core: pid {core} (terminated)")),
         "the core must stop when it is asked, not have to be killed:\n{output}"
     );
-    assert!(output.contains(&format!("plugin (typescript): pid {plugin}")), "{output}");
+    assert!(output.contains(&format!("plugin (fake): pid {plugin}")), "{output}");
     assert!(!daemon::is_process_alive(core), "the daemon core (pid {core}) is still running after stop");
     assert!(!daemon::is_process_alive(plugin), "the plugin (pid {plugin}) was orphaned by stop");
     assert!(!project.is_listening(), "the daemon endpoint must be released");
@@ -255,7 +262,7 @@ fn stop_clears_the_state_a_crashed_daemon_left_behind() {
     assert!(!project.socket().exists(), "the stale socket file must be cleared");
 }
 
-/// A folder of two Rust projects, `a` and `b`, served by one folder-mode
+/// A folder of two projects, `a` and `b`, served by one folder-mode
 /// shim.
 struct Folder {
     dir: tempfile::TempDir,
@@ -268,12 +275,7 @@ impl Folder {
             let sub = folder.sub(name);
             std::fs::create_dir_all(sub.join("src")).expect("failed to create a project directory");
             std::fs::create_dir_all(sub.join(".git")).expect("failed to mark a project root");
-            std::fs::write(
-                sub.join("Cargo.toml"),
-                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            )
-            .expect("failed to write a Cargo.toml");
-            std::fs::write(sub.join("src/lib.rs"), format!("pub fn {name}() {{}}\n"))
+            std::fs::write(sub.join(format!("src/{name}.fk")), format!("fn {name}\n"))
                 .expect("failed to write a source file");
         }
         folder
@@ -294,7 +296,7 @@ impl Drop for Folder {
             let Ok(state) = project_dir(&dir) else { continue };
             for path in [
                 StateDir::of(&dir).map(|sd| sd.pid_file()),
-                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
             ]
             .into_iter()
             .flatten()
@@ -327,7 +329,7 @@ fn folder_shim(dir: &Path, plugins: &Path) -> rmcp::transport::TokioChildProcess
             .current_dir(&dir)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by every daemon the shim bootstraps.
-            .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", &plugins)
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
             .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .expect("failed to spawn the shim")
@@ -380,12 +382,12 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
     use rmcp::ServiceExt;
 
     let folder = Folder::new();
-    let plugins = tempfile::tempdir().expect("failed to create a plugin root");
-    common::add_real_rust_plugin(plugins.path());
+    let plugins = common::FakePlugins::new();
+    g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
     let a = folder.sub("a");
 
     let client =
-        ().serve(folder_shim(folder.root(), plugins.path())).await.expect("the shim must reach the front");
+        ().serve(folder_shim(folder.root(), plugins.root())).await.expect("the shim must reach the front");
 
     select(&client, "a").await;
     let first = daemon_pid(&a);
