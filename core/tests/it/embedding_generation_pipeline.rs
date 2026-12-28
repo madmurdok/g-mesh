@@ -1,12 +1,13 @@
-//! The embedding pipeline, end to end: a fixture file walked by the real
+//! The embedding pipeline, end to end: a fixture file walked by a fake
 //! plugin through the real cold-start bulk index (`daemon::bulk_index::run`),
 //! then embedded by the real backfill pass (`embedding::backfill::run`) with
 //! a real `EmbeddingModel` - and the `vectors` rows that come out the far
 //! side.
 //!
-//! Mirrors `overload_declaration_storage.rs`'s `Project`/`walk` shape:
-//! everything below the plugin process is genuine, and the question here is
-//! what a walk embeds, not who asked for it.
+//! Everything below the plugin process is genuine, and the question here is
+//! what a walk embeds, not who asked for it. The plugin's walk is a scripted
+//! stream ([`bulk_rows`]): `Function` nodes with the doc comment and
+//! signature a plugin extracts, beside a `File` node with neither.
 //!
 //! # Real model weights
 //!
@@ -27,7 +28,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use g_mesh::testkit::bulk_index;
-use g_mesh::testkit::daemon::BUNDLED_LANGUAGE;
 use g_mesh::testkit::embedding::{CacheSettings, EmbeddingModel, EmbeddingPipeline};
 use g_mesh::testkit::plugin_manifest::DiscoveredPlugins;
 use g_mesh::testkit::storage::connection::{open, project_dir};
@@ -35,52 +35,97 @@ use g_mesh::testkit::storage::index_store::IndexStore;
 use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
+/// The fake plugin's language.
+const LANGUAGE: &str = "fake";
+
 /// The single-language discovery every test in this file walks with - just
-/// the bundled TypeScript plugin, built by hand from its manifest rather than
-/// through `daemon::manifest::discover`, so whatever else lives under
+/// the fake plugin in `plugin_dir`, built by hand from its manifest rather
+/// than through `daemon::manifest::discover`, so whatever else lives under
 /// `~/.g-mesh/plugins/` on the machine running this suite is not walked.
-fn only_the_bundled_plugin() -> DiscoveredPlugins {
+fn only_the_fake_plugin(plugin_dir: &Path) -> DiscoveredPlugins {
+    let manifest = g_mesh::testkit::plugin_manifest::read_manifest(plugin_dir)
+        .unwrap_or_else(|err| panic!("the fake plugin's manifest: {err:#}"));
     DiscoveredPlugins {
-        manifests: HashMap::from([(BUNDLED_LANGUAGE.to_string(), common::typescript_manifest())]),
+        manifests: HashMap::from([(LANGUAGE.to_string(), manifest)]),
         routing: HashMap::new(),
     }
 }
 
-/// Two functions - one with a doc comment, one without - plus whatever
-/// structural nodes the plugin always emits alongside them (a `File` node
-/// for `src/lib.ts`, notably). The JS/TS plugin fills a `Function` node's
-/// `signature` unconditionally, doc comment or not (see
-/// `plugins/typescript/src/extractor/emit.rs`), so *every* function here has embeddable
-/// text - `bare`'s off its signature alone. The real "nothing to embed" case
-/// in this fixture is the `File` node itself, which carries neither field;
-/// see [`the_file_node_has_no_doc_comment_or_signature_and_is_not_embedded`].
-const FIXTURE: &str = r#"/**
- * Reads a file from disk and returns its contents as a string.
- */
-export function readFileAsString(path: string): string {
-  return "";
-}
+/// One function of a fixture: its name, doc comment and signature.
+type Function = (&'static str, Option<&'static str>, &'static str);
 
-export function bare(a: number, b: number) {
-  return a + b;
+/// Two functions - one with a doc comment, one without - plus the `File`
+/// node a walk always emits for `src/lib.fk`. Every function carries a
+/// signature, doc comment or not, as a plugin that signs each declaration
+/// sends it, so *every* function here has embeddable text - `bare`'s off its
+/// signature alone. The real "nothing to embed" case in this fixture is the
+/// `File` node itself, which carries neither field; see
+/// [`the_file_node_has_no_doc_comment_or_signature_and_is_not_embedded`].
+const FIXTURE: [Function; 2] = [
+    (
+        "readFileAsString",
+        Some("Reads a file from disk and returns its contents as a string."),
+        "function readFileAsString(path: string): string",
+    ),
+    ("bare", None, "function bare(a: number, b: number)"),
+];
+
+/// The plugin's walk of `src/lib.fk` declaring `functions`: its `File` node
+/// (no doc comment, no signature), one `Function` node per function, and
+/// their `DEFINES` edges.
+fn bulk_rows(functions: &[Function]) -> Vec<String> {
+    let file = "src/lib.fk#file";
+    let node = |id: &str, kind: &str, name: &str, line: usize| {
+        serde_json::json!({
+            "id": id, "kind": kind, "name": name, "qualifiedName": name, "filePath": "src/lib.fk",
+            "visibility": "public", "language": LANGUAGE,
+            "range": { "start": { "line": line, "col": 0 }, "end": { "line": line, "col": 1 } },
+        })
+    };
+    let mut rows = vec![node(file, "File", "lib.fk", 0)];
+    let mut edges = Vec::new();
+    for (line, (name, doc_comment, signature)) in functions.iter().enumerate() {
+        let id = format!("src/lib.fk#fn:{name}");
+        let mut function = node(&id, "Function", name, line);
+        function["signature"] = serde_json::json!(signature);
+        if let Some(doc_comment) = doc_comment {
+            function["docComment"] = serde_json::json!(doc_comment);
+        }
+        rows.push(function);
+        edges.push(serde_json::json!({
+            "id": format!("{file} -DEFINES-> {id}"), "fromId": file, "toId": id, "kind": "DEFINES",
+            "source": "syntactic", "engine": "fake-parser", "resolved": true,
+        }));
+    }
+    rows.into_iter().chain(edges).map(|row| row.to_string()).collect()
 }
-"#;
 
 struct Project {
     dir: tempfile::TempDir,
+    _plugins: common::FakePlugins,
+    plugin_dir: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
-        Self::with_source(FIXTURE)
+        Self::with_source(&FIXTURE)
     }
 
-    /// A project whose `src/lib.ts` is `source`.
-    fn with_source(source: &str) -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
-        let path = project.root().join("src/lib.ts");
+    /// A project whose `src/lib.fk` declares `functions`, as the plugin's
+    /// walk reports it.
+    fn with_source(functions: &[Function]) -> Self {
+        let plugins = common::FakePlugins::new();
+        let plugin_dir = plugins.toy(LANGUAGE, ".fk");
+        let project = Self {
+            dir: tempfile::tempdir().expect("failed to create a temp project root"),
+            _plugins: plugins,
+            plugin_dir,
+        };
+        let path = project.root().join("src/lib.fk");
         std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create the fixture directory");
+        let source: String = functions.iter().map(|(name, _, _)| format!("fn {name}\n")).collect();
         std::fs::write(&path, source).expect("failed to write the fixture");
+        g_mesh::test_plugin::set_bulk_stream(project.root(), LANGUAGE, &bulk_rows(functions), 0);
         project
     }
 
@@ -100,7 +145,7 @@ impl Project {
         schema::ensure_current(&conn, "embedding-generation-pipeline-test")
             .expect("failed to prepare the index");
         let conn = IndexStore::new(conn);
-        let discovered = only_the_bundled_plugin();
+        let discovered = only_the_fake_plugin(&self.plugin_dir);
         let summary = bulk_index::run(self.root(), &conn, &discovered).expect("the structural walk failed");
         assert!(summary.nodes > 0, "the walk produced no nodes at all");
         assert_eq!(summary.skipped_lines, 0, "the plugin emitted a line core could not read");
@@ -126,7 +171,7 @@ fn node_id(conn: &Connection, name: &str) -> String {
 
 fn file_node_id(conn: &Connection) -> String {
     conn.query_row("SELECT id FROM nodes WHERE kind = 'File'", [], |row| row.get(0))
-        .expect("the walk must produce a File node for src/lib.ts")
+        .expect("the walk must produce a File node for src/lib.fk")
 }
 
 fn vector_row_exists(conn: &Connection, node_id: &str) -> bool {
@@ -175,7 +220,7 @@ fn load_real_pipeline() -> EmbeddingPipeline {
 }
 
 /// The acceptance criterion, at the fixture-file level: indexing a real
-/// project through the real plugin, then the backfill pass with the real
+/// project through a plugin walk, then the backfill pass with the real
 /// model, produces a `vectors` row for every symbol that has embeddable
 /// text - a doc comment, a signature, or both.
 #[test]
@@ -252,7 +297,7 @@ fn a_walk_that_embeds_anything_records_the_active_model_in_meta() {
 
 /// The acceptance criterion's other half: a node with neither a doc comment
 /// nor a signature is skipped rather than embedding an empty string. The
-/// `File` node the walk produces for `src/lib.ts` is exactly that node - see
+/// `File` node the walk produces for `src/lib.fk` is exactly that node - see
 /// the fixture's own doc comment for why neither function qualifies.
 #[test]
 #[ignore = "needs the real model weights; see this file's module doc comment"]
@@ -335,32 +380,60 @@ fn the_stored_vector_matches_embedding_the_doc_comment_and_signature_directly() 
 }
 
 /// Twelve documented functions, for comparing whole indexes' vectors.
-const MANY_DOCUMENTED_FUNCTIONS: &str = r#"
-/** Reads a file from disk and returns its contents as a string. */
-export function readFile(path: string): string { return ""; }
-/** Writes a string to a file, replacing whatever was there. */
-export function writeFile(path: string, text: string): void {}
-/** Parses a JSON document into a plain object. */
-export function parseJson(text: string): unknown { return null; }
-/** Sums every number in a list. */
-export function sum(items: number[]): number { return 0; }
-/** Sorts users by their last login time, newest first. */
-export function sortUsersByLogin(users: string[]): string[] { return users; }
-/** Opens a TCP connection to the given host and port. */
-export function connect(host: string, port: number): void {}
-/** Retries an operation with exponential backoff. */
-export function retry(attempts: number): void {}
-/** Hashes a password with a random salt. */
-export function hashPassword(password: string): string { return ""; }
-/** Renders a date as an ISO-8601 string. */
-export function formatDate(date: Date): string { return ""; }
-/** Splits a path into its directory and file name. */
-export function splitPath(path: string): string[] { return []; }
-/** Counts the words in a paragraph of text. */
-export function countWords(text: string): number { return 0; }
-/** Removes duplicate entries from a list, keeping the first of each. */
-export function unique(items: string[]): string[] { return items; }
-"#;
+const MANY_DOCUMENTED_FUNCTIONS: [Function; 12] = [
+    (
+        "readFile",
+        Some("Reads a file from disk and returns its contents as a string."),
+        "function readFile(path: string): string",
+    ),
+    (
+        "writeFile",
+        Some("Writes a string to a file, replacing whatever was there."),
+        "function writeFile(path: string, text: string): void",
+    ),
+    (
+        "parseJson",
+        Some("Parses a JSON document into a plain object."),
+        "function parseJson(text: string): unknown",
+    ),
+    ("sum", Some("Sums every number in a list."), "function sum(items: number[]): number"),
+    (
+        "sortUsersByLogin",
+        Some("Sorts users by their last login time, newest first."),
+        "function sortUsersByLogin(users: string[]): string[]",
+    ),
+    (
+        "connect",
+        Some("Opens a TCP connection to the given host and port."),
+        "function connect(host: string, port: number): void",
+    ),
+    (
+        "retry",
+        Some("Retries an operation with exponential backoff."),
+        "function retry(attempts: number): void",
+    ),
+    (
+        "hashPassword",
+        Some("Hashes a password with a random salt."),
+        "function hashPassword(password: string): string",
+    ),
+    ("formatDate", Some("Renders a date as an ISO-8601 string."), "function formatDate(date: Date): string"),
+    (
+        "splitPath",
+        Some("Splits a path into its directory and file name."),
+        "function splitPath(path: string): string[]",
+    ),
+    (
+        "countWords",
+        Some("Counts the words in a paragraph of text."),
+        "function countWords(text: string): number",
+    ),
+    (
+        "unique",
+        Some("Removes duplicate entries from a list, keeping the first of each."),
+        "function unique(items: string[]): string[]",
+    ),
+];
 
 fn vectors_by_name(conn: &Connection) -> HashMap<String, Vec<u8>> {
     let mut stmt = conn
@@ -403,16 +476,16 @@ fn cached_vectors_are_bit_identical_to_fresh_ones_and_rank_the_same() {
     let cache = || Some(CacheSettings::new(cache_dir.path().join("cache.sqlite"), 512));
 
     let (cold_conn, cold) =
-        Project::with_source(MANY_DOCUMENTED_FUNCTIONS).walk_then_backfill(&pipeline_with_cache(cache()));
+        Project::with_source(&MANY_DOCUMENTED_FUNCTIONS).walk_then_backfill(&pipeline_with_cache(cache()));
     assert_eq!(cold.cache_hits, 0, "a new cache has nothing to serve");
     assert!(cold.embedded >= 12, "every documented function is embedded: {cold:?}");
 
     let (warm_conn, warm) =
-        Project::with_source(MANY_DOCUMENTED_FUNCTIONS).walk_then_backfill(&pipeline_with_cache(cache()));
+        Project::with_source(&MANY_DOCUMENTED_FUNCTIONS).walk_then_backfill(&pipeline_with_cache(cache()));
     assert_eq!((warm.embedded, warm.cache_hits), (0, cold.embedded), "every vector is a hit");
 
     let uncached = pipeline_with_cache(None);
-    let (off_conn, off) = Project::with_source(MANY_DOCUMENTED_FUNCTIONS).walk_then_backfill(&uncached);
+    let (off_conn, off) = Project::with_source(&MANY_DOCUMENTED_FUNCTIONS).walk_then_backfill(&uncached);
     assert_eq!((off.embedded, off.cache_hits), (cold.embedded, 0));
 
     let fresh = vectors_by_name(&off_conn);

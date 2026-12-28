@@ -8,15 +8,19 @@
 //! the per-file pass is sent) and asks MCP for the callers and callees while
 //! both edges are stored.
 //!
+//! The plugin is a toy-language fake whose walk, `fileChanged` and
+//! `semanticPass` answers are scripted ([`Script`]) as an overload-binding
+//! plugin answers them: the walk stores one collapsed `CALLS` edge per call,
+//! every semantic pass binds each call to its overload and retracts the
+//! collapsed edge, and `use.fk`'s first `fileChanged` is a complete diff that
+//! re-sends the collapsed edges.
+//!
 //! `g-mesh init` builds the settled index in its own process, so the daemon
-//! spawned afterwards has never reported `use.ts`: the edit below is its first
+//! spawned afterwards has never reported `use.fk`: the edit below is its first
 //! `fileChanged` for the file, and therefore a complete one. The fixtures are
 //! backdated so `init` records their baselines and the daemon's startup
 //! reconcile sends no round trip the hold could catch instead (see
 //! `incremental_embed_outside_lock.rs`, which this follows).
-//!
-//! Requires the TypeScript plugin binary, which `cargo build --workspace`
-//! builds.
 
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -38,55 +42,143 @@ use crate::common::Lifeline;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Covers a `tsserver` start and project load for the per-file pass.
+/// A hang guard for the per-file pass after the hold is released.
 const SEMANTIC_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Below the hold's own 30 s cap, so the window cannot close on its own while
 /// the test is still reading it.
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(20);
 
-const TSCONFIG: &str = "{ \"compilerOptions\": { \"strict\": true } }\n";
+/// The fake plugin's language.
+const LANGUAGE: &str = "fake";
 
-/// Ordinal 0 takes a `string`, ordinal 1 a `number`, ordinal 2 is the
-/// implementation no call binds.
-const LIB: &str = r#"export function parse(input: string): string[];
-export function parse(input: number, radix?: number): number;
-export function parse(input: string | number, radix?: number): unknown {
-  return typeof input === "string" ? [input] : Number(input);
-}
-"#;
+/// `parse`: ordinal 0 takes a `string`, ordinal 1 a `number`, ordinal 2 is
+/// the implementation no call binds (as the scripted answers say).
+const LIB: &str = "fn parse\n";
 
 /// One caller per overload. `edit` changes only a trailing comment, so every
 /// rewrite keeps both calls.
 fn use_source(edit: usize) -> String {
-    format!(
-        r#"import {{ parse }} from "./lib";
+    format!("fn useString\n\nfn useNumber\n// edit {edit}\n")
+}
 
-export function useString(): string[] {{
-  return parse("x") as string[];
-}}
+/// The scripted rows: `lib.fk` declaring `parse` with three declarations,
+/// `use.fk` declaring `useString` and `useNumber`, each calling `parse`.
+struct Script;
 
-export function useNumber(): number {{
-  return parse(10, 16);
-}}
-// edit {edit}
-"#
-    )
+impl Script {
+    fn node(id: &str, kind: &str, name: &str, file_path: &str, lines: [u32; 2]) -> Value {
+        json!({
+            "id": id, "kind": kind, "name": name, "qualifiedName": name, "filePath": file_path,
+            "visibility": if kind == "File" { "file" } else { "public" }, "language": LANGUAGE,
+            "range": { "start": { "line": lines[0], "col": 0 }, "end": { "line": lines[1], "col": 1 } },
+        })
+    }
+
+    fn edge(from: &str, to: &str, kind: &str, to_declaration: Option<u32>) -> Value {
+        let mut edge = json!({
+            "id": format!("{from} -{kind}-> {to}"), "fromId": from, "toId": to, "kind": kind,
+            "source": "syntactic", "engine": "fake-parser", "resolved": true,
+        });
+        if let Some(ordinal) = to_declaration {
+            edge["id"] = json!(format!("{from} -{kind}#{ordinal}-> {to}"));
+            edge["source"] = json!("semantic");
+            edge["engine"] = json!("fake-types");
+            edge["toDeclaration"] = json!(ordinal);
+        }
+        edge
+    }
+
+    const PARSE: &'static str = "lib.fk#fn:parse";
+    const CALLERS: [&'static str; 2] = ["use.fk#fn:useString", "use.fk#fn:useNumber"];
+
+    fn lib_rows() -> Vec<Value> {
+        let mut parse = Self::node(Self::PARSE, "Function", "parse", "lib.fk", [0, 4]);
+        let declaration = |ordinal: u32, start: u32, end: u32, has_body: bool| {
+            json!({
+                "ordinal": ordinal, "startLine": start, "startCol": 0, "endLine": end, "endCol": 1,
+                "signature": format!("parse#{ordinal}"), "hasBody": has_body,
+            })
+        };
+        parse["declarations"] =
+            json!([declaration(0, 0, 0, false), declaration(1, 1, 1, false), declaration(2, 2, 4, true)]);
+        vec![
+            Self::node("lib.fk#file", "File", "lib.fk", "lib.fk", [0, 4]),
+            parse,
+            Self::edge("lib.fk#file", Self::PARSE, "DEFINES", None),
+        ]
+    }
+
+    /// `use.fk`'s nodes, `DEFINES` edges and collapsed `CALLS` edges.
+    fn use_rows() -> (Vec<Value>, Vec<Value>) {
+        let nodes = vec![
+            Self::node("use.fk#file", "File", "use.fk", "use.fk", [0, 9]),
+            Self::node(Self::CALLERS[0], "Function", "useString", "use.fk", [2, 4]),
+            Self::node(Self::CALLERS[1], "Function", "useNumber", "use.fk", [6, 8]),
+        ];
+        let mut edges: Vec<Value> =
+            Self::CALLERS.iter().map(|caller| Self::edge("use.fk#file", caller, "DEFINES", None)).collect();
+        edges.extend(Self::collapsed());
+        (nodes, edges)
+    }
+
+    fn collapsed() -> Vec<Value> {
+        Self::CALLERS.iter().map(|caller| Self::edge(caller, Self::PARSE, "CALLS", None)).collect()
+    }
+
+    /// The walk's stream: both files, each call collapsed.
+    fn bulk() -> Vec<String> {
+        let (nodes, edges) = Self::use_rows();
+        Self::lib_rows().into_iter().chain(nodes).chain(edges).map(|row| row.to_string()).collect()
+    }
+
+    /// Every semantic pass: each call bound to its overload, the collapsed
+    /// edge retracted.
+    fn semantic_pass() -> String {
+        let bound: Vec<Value> = Self::CALLERS
+            .iter()
+            .zip([0, 1])
+            .map(|(caller, ordinal)| Self::edge(caller, Self::PARSE, "CALLS", Some(ordinal)))
+            .collect();
+        let retracted: Vec<Value> = Self::collapsed().iter().map(|edge| edge["id"].clone()).collect();
+        json!({ "upsertNodes": [], "deleteNodeIds": [], "upsertEdges": bound, "deleteEdgeIds": retracted })
+            .to_string()
+    }
+
+    /// `use.fk`'s `fileChanged`: complete, collapsed edges re-sent.
+    fn use_file_changed() -> String {
+        let (nodes, edges) = Self::use_rows();
+        json!({
+            "upsertNodes": nodes, "deleteNodeIds": [], "upsertEdges": edges, "deleteEdgeIds": [],
+            "complete": true,
+        })
+        .to_string()
+    }
 }
 
 struct Project {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
     hold_file: Option<PathBuf>,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
+    /// The project with its plugin installed and every answer scripted.
     fn new() -> Self {
-        Self {
+        let plugins = common::FakePlugins::new();
+        let plugin_dir =
+            g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
+        g_mesh::test_plugin::set_semantic_pass_answer(&plugin_dir, Some(&Script::semantic_pass()));
+        g_mesh::test_plugin::set_file_changed_answers(&plugin_dir, "use.fk", &[&Script::use_file_changed()]);
+        let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             daemon: None,
             hold_file: None,
-        }
+            plugins,
+        };
+        g_mesh::test_plugin::set_bulk_stream(project.root(), LANGUAGE, &Script::bulk(), 0);
+        project
     }
 
     fn root(&self) -> &Path {
@@ -119,10 +211,11 @@ impl Drop for Project {
     }
 }
 
-fn init_project(root: &Path) {
+fn init_project(project: &Project) {
     let status = Command::new(BIN)
         .arg("init")
-        .current_dir(root)
+        .current_dir(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -140,6 +233,7 @@ fn spawn_daemon(project: &mut Project, hold_file: &Path) {
         .arg("daemon")
         .arg("--project-root")
         .arg(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env(HOLD_COMPUTE_FILE_ENV, hold_file)
         .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
@@ -268,7 +362,7 @@ fn file_refs(payload: &Value) -> Vec<(String, i64)> {
 }
 
 /// Every answer `find_callers(parse)` and `find_callees(useString)` give
-/// about one stored call graph: two callers in `use.ts`, one callee.
+/// about one stored call graph: two callers in `use.fk`, one callee.
 fn assert_each_call_answered_once(endpoint: &ipc::Endpoint, when: &str) {
     let callers = call_tool(endpoint, "find_callers", json!({ "symbol_name": "parse" }));
     let names = row_names(&callers);
@@ -280,7 +374,7 @@ fn assert_each_call_answered_once(endpoint: &ipc::Endpoint, when: &str) {
     );
     assert_eq!(
         file_refs(&callers),
-        vec![("use.ts".to_string(), 2)],
+        vec![("use.fk".to_string(), 2)],
         "{when}: the rows answer's files tally must count each call once: {callers}"
     );
 
@@ -295,7 +389,7 @@ fn assert_each_call_answered_once(endpoint: &ipc::Endpoint, when: &str) {
     assert_eq!(files["total"], 2, "{when}: answer: files total must count each call once: {files}");
     assert_eq!(
         file_refs(&files),
-        vec![("use.ts".to_string(), 2)],
+        vec![("use.fk".to_string(), 2)],
         "{when}: answer: files must tally each call once: {files}"
     );
 
@@ -312,13 +406,12 @@ fn assert_each_call_answered_once(endpoint: &ipc::Endpoint, when: &str) {
 #[test]
 fn a_caller_is_listed_once_while_the_first_edit_of_a_file_holds_both_its_call_edges() {
     let mut project = Project::new();
-    project.write("tsconfig.json", TSCONFIG);
-    project.write("lib.ts", LIB);
-    project.write("use.ts", &use_source(0));
-    for file in ["tsconfig.json", "lib.ts", "use.ts"] {
+    project.write("lib.fk", LIB);
+    project.write("use.fk", &use_source(0));
+    for file in ["lib.fk", "use.fk"] {
         common::backdate_an_hour(&project.root().join(file));
     }
-    init_project(project.root());
+    init_project(&project);
     let db = project.db();
     assert_eq!(edges_onto_parse(&db), (2, 0), "init must settle both overload calls to their bound edges");
 
@@ -344,7 +437,7 @@ fn a_caller_is_listed_once_while_the_first_edit_of_a_file_holds_both_its_call_ed
     let mut edits = 0;
     loop {
         edits += 1;
-        project.write("use.ts", &use_source(edits));
+        project.write("use.fk", &use_source(edits));
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(500) {
             if edges_onto_parse(&db) == (2, 2) {
@@ -357,7 +450,7 @@ fn a_caller_is_listed_once_while_the_first_edit_of_a_file_holds_both_its_call_ed
         }
         assert!(
             Instant::now() < deadline,
-            "the first edit of use.ts did not re-add the collapsed edges beside the bound ones after \
+            "the first edit of use.fk did not re-add the collapsed edges beside the bound ones after \
              {edits} edit(s); the store holds (bound, collapsed) {:?}",
             edges_onto_parse(&db)
         );
