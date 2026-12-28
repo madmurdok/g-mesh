@@ -538,14 +538,56 @@ pub fn real_plugin_root(plugins: &[&str]) -> tempfile::TempDir {
     root
 }
 
-/// Two discovered plugins, one of them unusable: the real Rust plugin, and
-/// [`missing_workspace_binary_plugin_root`]'s Python plugin whose binary was
-/// never built - "one plugin binary removed" (ADR 0021). Returns the root and
+/// Installs a fake `python` plugin (`.py`, toy language) whose binary was
+/// never built - a plugin directory is discovered, its spawn fails. The
+/// missing name is this root's own, so a test may build the binary there
+/// ([`install_fake_plugin_binary`]) without touching any other test's.
+/// Returns the missing binary's path.
+pub fn add_fake_python_plugin_with_missing_binary(plugins: &FakePlugins) -> PathBuf {
+    let dir = plugins.toy("python", ".py");
+    let shared = g_mesh::test_plugin::point_at_a_missing_binary(&dir);
+    let unique = format!(
+        "g-mesh-fake-plugin-never-built-{}",
+        plugins.root().file_name().expect("a temp root has a name").to_string_lossy()
+    );
+    let binary = shared.with_file_name(unique.as_str());
+    let manifest_path = dir.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).expect("failed to read the fake manifest");
+    std::fs::write(&manifest_path, manifest.replace("g-mesh-fake-plugin-never-built", &unique))
+        .expect("failed to rewrite the fake manifest");
+    binary
+}
+
+/// Two discovered plugins, one of them unusable: a working fake `rust`
+/// plugin (`.rs`, toy language), and [`add_fake_python_plugin_with_missing_binary`]'s
+/// `python` - "one plugin binary removed" (ADR 0021). Returns the root and
 /// the missing binary's path.
-pub fn rust_and_missing_python_plugin_root() -> (tempfile::TempDir, PathBuf) {
-    let (root, binary) = missing_workspace_binary_plugin_root();
-    add_real_rust_plugin(root.path());
-    (root, binary)
+pub fn fake_plugins_with_python_binary_missing() -> (FakePlugins, PathBuf) {
+    let plugins = FakePlugins::new();
+    plugins.toy("rust", ".rs");
+    let binary = add_fake_python_plugin_with_missing_binary(&plugins);
+    (plugins, binary)
+}
+
+/// Builds the fake plugin binary where a [`add_fake_python_plugin_with_missing_binary`]
+/// manifest expects its binary, so that language works from then on. The copy
+/// is removed when the returned guard drops.
+pub struct InstalledFakeBinary(PathBuf);
+
+impl Drop for InstalledFakeBinary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn install_fake_plugin_binary(binary: &Path) -> InstalledFakeBinary {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let built = binary.with_file_name(format!("g-mesh-fake-plugin{suffix}"));
+    let target = PathBuf::from(format!("{}{suffix}", binary.display()));
+    std::fs::copy(&built, &target).unwrap_or_else(|err| {
+        panic!("failed to copy {} (run `cargo build --workspace`): {err}", built.display())
+    });
+    InstalledFakeBinary(target)
 }
 
 /// `plugins/typescript/plugin.toml` as discovery reads it, with its

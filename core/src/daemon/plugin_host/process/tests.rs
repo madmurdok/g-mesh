@@ -392,27 +392,27 @@ fn the_discovered_plugins_are_fingerprintable_from_the_test_binary() {
     assert!(digest.chars().all(|c| c.is_ascii_hexdigit()), "{digest} must be hex");
 }
 
-/// `plugins/typescript/plugin.toml` as discovery reads it, with its
-/// capabilities reset to the defaults so a test does not depend on which
-/// tiers the plugin turns on. `${G_MESH_BIN_DIR}` resolves to the test
-/// binary's `target/<profile>/`.
-fn typescript_manifest() -> PluginManifest {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript");
+/// A fake plugin extracting the toy language (language `fake`, extension
+/// `.fk`), as discovery reads it. The plugin directory is removed when the
+/// returned root drops, so the caller keeps it for the plugin's lifetime.
+fn fake_manifest() -> (tempfile::TempDir, PluginManifest, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = crate::test_plugin::install_toy(root.path(), "fake", ".fk");
     let manifest = crate::plugin_manifest::read_manifest(&dir)
-        .unwrap_or_else(|err| panic!("plugins/typescript/plugin.toml: {err:#}"));
-    PluginManifest { capabilities: Capabilities::default(), ..manifest }
+        .unwrap_or_else(|err| panic!("the fake plugin's plugin.toml: {err:#}"));
+    (root, manifest, dir)
 }
 
 /// The check `docs/architecture/plugin-modularity.md`'s Interfaces
 /// section adds right after `handshake::perform` succeeds: a manifest
 /// whose declared `language` disagrees with what the live plugin's
 /// handshake actually reports is a hard-fail, naming both values - the
-/// TypeScript plugin's handshake reports `"typescript"` (see
-/// `protocol::types`'s handshake test), so declaring anything else in
+/// fake plugin's handshake reports `"fake"`, so declaring anything else in
 /// the manifest must be refused.
 #[test]
 fn spawning_a_manifest_whose_language_disagrees_with_the_live_handshake_hard_fails_naming_both() {
-    let manifest = PluginManifest { language: "python".to_string(), ..typescript_manifest() };
+    let (_plugins, fake, _dir) = fake_manifest();
+    let manifest = PluginManifest { language: "python".to_string(), ..fake };
     let project = tempfile::tempdir().unwrap();
 
     let err = match PluginProcess::spawn(project.path(), &manifest, project.path().join("plugin.pid")) {
@@ -422,14 +422,13 @@ fn spawning_a_manifest_whose_language_disagrees_with_the_live_handshake_hard_fai
 
     let message = format!("{err:#}");
     assert!(message.contains("python"), "{message}");
-    assert!(message.contains("typescript"), "{message}");
+    assert!(message.contains("fake"), "{message}");
 }
 
-const GREET: &str = "export function greet(): string {\n  return \"hi\";\n}\n";
-/// [`GREET`] with one more line in its body: `greet`'s range changes, so
-/// a warm TS plugin reports it as a delete plus an upsert of the same id,
-/// without re-sending the file's unchanged `DEFINES` edge into it.
-const GREET_GROWN: &str = "export function greet(): string {\n  const a = 1;\n  return \"hi\";\n}\n";
+const GREET: &str = "fn greet\n";
+/// [`GREET`] edited: the fake plugin's answers are scripted
+/// ([`scripted_greet_answers`]), so this only changes the file's bytes.
+const GREET_GROWN: &str = "\nfn greet\n";
 
 /// An in-memory index that *enforces* foreign keys - the state the
 /// daemon's connection was silently in before GM-293/GM-294, and the
@@ -445,10 +444,58 @@ fn index_enforcing_foreign_keys() -> IndexStore {
 fn greet_end_line(conn: &IndexStore) -> i64 {
     conn.lock()
         .unwrap()
-        .query_row("SELECT endLine FROM nodes WHERE filePath = 'lib.ts' AND name = 'greet'", [], |row| {
+        .query_row("SELECT endLine FROM nodes WHERE filePath = 'lib.fk' AND name = 'greet'", [], |row| {
             row.get(0)
         })
         .unwrap()
+}
+
+/// The fake plugin's `fileChanged` answers for `lib.fk`, as a plugin that
+/// sends a changed symbol as a delete plus an upsert of the same id answers
+/// them: the cold answer (`greet` on lines 0-2 and the file's `DEFINES` edge
+/// into it), then the edit's answer (`greet` on lines 0-3, deleted and
+/// upserted, without re-sending that unchanged edge), then the cold answer
+/// again for a relaunched plugin, with `greet` on lines 0-3.
+fn scripted_greet_answers(plugin_dir: &Path) {
+    let file = "lib.fk#file";
+    let greet = "lib.fk#fn:greet";
+    let function = |end: u32| {
+        serde_json::json!({
+            "id": greet, "kind": "Function", "name": "greet", "qualifiedName": "greet",
+            "filePath": "lib.fk", "visibility": "public", "language": "fake",
+            "range": { "start": { "line": 0, "col": 0 }, "end": { "line": end, "col": 1 } },
+        })
+    };
+    let file_node = serde_json::json!({
+        "id": file, "kind": "File", "name": "lib.fk", "qualifiedName": "lib.fk",
+        "filePath": "lib.fk", "visibility": "file", "language": "fake",
+        "range": { "start": { "line": 0, "col": 0 }, "end": { "line": 4, "col": 0 } },
+    });
+    let defines = serde_json::json!({
+        "id": format!("{file} -DEFINES-> {greet}"), "fromId": file, "toId": greet, "kind": "DEFINES",
+        "source": "syntactic", "engine": "fake-parser", "resolved": true,
+    });
+    let diff = |nodes: serde_json::Value, deletes: serde_json::Value, edges: serde_json::Value| {
+        serde_json::json!({
+            "upsertNodes": nodes, "deleteNodeIds": deletes, "upsertEdges": edges, "deleteEdgeIds": [],
+        })
+        .to_string()
+    };
+    let answers = [
+        diff(
+            serde_json::json!([file_node, function(2)]),
+            serde_json::json!([]),
+            serde_json::json!([defines]),
+        ),
+        diff(serde_json::json!([function(3)]), serde_json::json!([greet]), serde_json::json!([])),
+        diff(
+            serde_json::json!([file_node, function(3)]),
+            serde_json::json!([]),
+            serde_json::json!([defines]),
+        ),
+    ];
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    crate::test_plugin::set_file_changed_answers(plugin_dir, "lib.fk", &answers);
 }
 
 /// GM-293, ported by GM-294. A diff the *storage* refuses, from a plugin
@@ -467,26 +514,26 @@ fn greet_end_line(conn: &IndexStore) -> i64 {
 /// empty diff a plugin still caching the refused text would answer with.
 ///
 /// `semantic_suspended = true` throughout: the refusal is in the
-/// structural diff, and starting tsserver for a semantic pass would only
-/// make this slower.
+/// structural diff.
 #[test]
 fn a_storage_failure_behind_a_live_plugin_is_returned_and_the_relaunch_lets_the_next_apply_land() {
     let project = tempfile::tempdir().unwrap();
-    let file = project.path().join("lib.ts");
+    let file = project.path().join("lib.fk");
     fs::write(&file, GREET).unwrap();
     let conn = index_enforcing_foreign_keys();
 
-    let plugin =
-        PluginProcess::spawn(project.path(), &typescript_manifest(), project.path().join("plugin.pid"))
-            .expect("failed to spawn the JS/TS plugin");
+    let (_plugins, manifest, plugin_dir) = fake_manifest();
+    scripted_greet_answers(&plugin_dir);
+    let plugin = PluginProcess::spawn(project.path(), &manifest, project.path().join("plugin.pid"))
+        .expect("failed to spawn the fake plugin");
     let embedding = EmbeddingPipeline::disabled();
     plugin
-        .apply_file_change(&conn, "lib.ts", &embedding, true)
+        .apply_file_change(&conn, "lib.fk", &embedding, true)
         .expect("a cold cache sends only upserts, which nothing can refuse");
     let pid = plugin.pid();
 
     fs::write(&file, GREET_GROWN).unwrap();
-    let err = match plugin.apply_file_change(&conn, "lib.ts", &embedding, true) {
+    let err = match plugin.apply_file_change(&conn, "lib.fk", &embedding, true) {
         Ok(_) => panic!("a diff the index refused must not be reported as applied"),
         Err(err) => err,
     };
@@ -499,7 +546,7 @@ fn a_storage_failure_behind_a_live_plugin_is_returned_and_the_relaunch_lets_the_
     // Whatever refused the write stops refusing it.
     conn.lock().unwrap().pragma_update(None, "foreign_keys", "OFF").unwrap();
     plugin
-        .apply_file_change(&conn, "lib.ts", &embedding, true)
+        .apply_file_change(&conn, "lib.fk", &embedding, true)
         .expect("the same file's next reparse must apply once the index accepts writes");
 
     assert_eq!(
@@ -523,14 +570,14 @@ fn a_storage_failure_behind_a_live_plugin_is_returned_and_the_relaunch_lets_the_
 #[test]
 fn a_refused_query_time_reindex_relaunches_the_plugin_so_the_retry_applies_the_edit() {
     let project = tempfile::tempdir().unwrap();
-    let file = project.path().join("lib.ts");
+    let file = project.path().join("lib.fk");
     fs::write(&file, GREET).unwrap();
     let conn = index_enforcing_foreign_keys();
     let baseline = |conn: &IndexStore| -> (i64, String) {
         conn.lock()
             .unwrap()
             .query_row(
-                "SELECT mtimeMillis, contentHash FROM indexed_files WHERE filePath = 'lib.ts'",
+                "SELECT mtimeMillis, contentHash FROM indexed_files WHERE filePath = 'lib.fk'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -542,12 +589,13 @@ fn a_refused_query_time_reindex_relaunches_the_plugin_so_the_retry_applies_the_e
         (mtime, hash)
     };
 
-    let plugin =
-        PluginProcess::spawn(project.path(), &typescript_manifest(), project.path().join("plugin.pid"))
-            .expect("failed to spawn the JS/TS plugin");
+    let (_plugins, manifest, plugin_dir) = fake_manifest();
+    scripted_greet_answers(&plugin_dir);
+    let plugin = PluginProcess::spawn(project.path(), &manifest, project.path().join("plugin.pid"))
+        .expect("failed to spawn the fake plugin");
     let embedding = EmbeddingPipeline::disabled();
     assert_eq!(
-        plugin.ensure_fresh(&conn, "lib.ts", &embedding, true).unwrap().0,
+        plugin.ensure_fresh(&conn, "lib.fk", &embedding, true).unwrap().0,
         StalenessOutcome::ReindexedNoPriorRecord,
         "a never-indexed file is a cold-cache reparse, which nothing can refuse"
     );
@@ -556,7 +604,7 @@ fn a_refused_query_time_reindex_relaunches_the_plugin_so_the_retry_applies_the_e
 
     std::thread::sleep(Duration::from_millis(10));
     fs::write(&file, GREET_GROWN).unwrap();
-    let err = match plugin.ensure_fresh(&conn, "lib.ts", &embedding, true) {
+    let err = match plugin.ensure_fresh(&conn, "lib.fk", &embedding, true) {
         Ok((outcome, _)) => panic!("a reindex the index refused must not be reported as {outcome:?}"),
         Err(err) => format!("{err:#}"),
     };
@@ -566,7 +614,7 @@ fn a_refused_query_time_reindex_relaunches_the_plugin_so_the_retry_applies_the_e
     // Whatever refused the write stops refusing it.
     conn.lock().unwrap().pragma_update(None, "foreign_keys", "OFF").unwrap();
     assert_eq!(
-        plugin.ensure_fresh(&conn, "lib.ts", &embedding, true).unwrap().0,
+        plugin.ensure_fresh(&conn, "lib.fk", &embedding, true).unwrap().0,
         StalenessOutcome::ReindexedViaHashMismatch,
         "the file is still stale, so the next query must reindex it"
     );

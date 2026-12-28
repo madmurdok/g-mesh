@@ -7,7 +7,7 @@
 # lib (lib test modules of g-mesh, g-mesh-index, g-mesh-embed and g-mesh-mcp that spawn a plugin or read
 # plugins/; `none` marks one that only reads plugin.toml).
 # `observe --write` adds what it sees and never drops a listed plugin.
-it:absent_language_field                                 rust python
+it:absent_language_field                                 none
 it:ambiguous_reexport_linking                            typescript rust python gdscript go
 it:cli_clean                                             none
 it:cli_clean_sweeping                                    none
@@ -68,15 +68,15 @@ it:namespace_import_after_init                           typescript rust python 
 it:namespace_import_resolution                           typescript rust python gdscript go
 it:nextest_wait_budgets                                  none
 it:offline_changes_reconcile                             typescript rust
-it:one_plugin_binary_missing                             rust python go
+it:one_plugin_binary_missing                             none
 it:orphaned_daemon                                       none
 it:overload_call_binding                                 typescript rust python gdscript go
 it:overload_call_resolution                              typescript rust python gdscript go
 it:overload_declaration_storage                          typescript
 it:plugin_bridge                                         typescript rust python gdscript go
-it:plugin_build_staleness                                typescript
-it:plugin_check                                          typescript rust python gdscript go
-it:plugin_crash_recovery                                 typescript
+it:plugin_build_staleness                                none
+it:plugin_check                                          typescript rust python go
+it:plugin_crash_recovery                                 none
 it:plugin_install                                        none
 it:plugin_memory_limit                                   typescript rust python gdscript go
 it:plugin_spawn_map                                      none
