@@ -1,0 +1,7 @@
+{"n": 40, "qualifiedName": "res://src/UI/ColorPickers/ColorPicker.gd.color_slider_types_hbox", "reason": "bare onready/field declaration of a container node with no behaviour"}
+{"n": 47, "qualifiedName": "FloodFillObject.Segment._init", "reason": "trivial constructor that only stores two fields of a scanline segment record"}
+{"n": 50, "qualifiedName": "res://src/UI/Canvas/Gizmos3D.gd.GIZMO_WIDTH", "reason": "bare numeric constant whose meaning is only its value"}
+{"n": 57, "qualifiedName": "GroupLayer.get_layer_type", "reason": "getter that only returns a constant layer type"}
+{"n": 70, "qualifiedName": "res://src/UI/Canvas/Measurements.gd.font", "reason": "bare Font field with no behaviour of its own"}
+{"n": 90, "qualifiedName": "res://src/Palette/EditPaletteDialog.gd.export_file_dialog", "reason": "bare onready reference to a FileDialog child node"}
+{"n": 100, "qualifiedName": "res://src/Preferences/PreferencesDialog.gd.visible_tools_menu_popup", "reason": "bare onready getter of a popup from a menu button"}

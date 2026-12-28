@@ -23,6 +23,7 @@ body and then the end of `base`, never the header.
 tokens (`token_counter` makes one from a tokenizers.Tokenizer). The rules are
 specified in docs/design/GM-462-richer-reranker-input.md, section 2.
 """
+import contextlib
 import re
 
 from gm423_token_lengths import form_text, text_to_embed
@@ -39,6 +40,15 @@ _PUNCT_ONLY = re.compile(r"^[\s{}()\[\];,]*$")
 _DOCSTRING_OPEN = re.compile(r"^[rRbBuUfF]{0,2}(\"\"\"|''')")
 _SCRIPT_HEADER = re.compile(
     "\ufeff?(?:@[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])(?:\\([^)]*\\))?[ \t]*)*(class_name|extends)(?![A-Za-z0-9_])")
+
+# GDScript header rules (`header_rule`): `python` is the product's rule, the
+# Python header rule plus the script-class rule in `header_end`, and the
+# default outside any block, so the text equals Rust `ce_text` (ADR 0042);
+# `shipped` is the rule as shipped before 4.45 (brace branch of
+# `signature_end`, no script-class rule). The docstring skip stays
+# Python-only under both.
+HEADER_RULES = ("shipped", "python")
+_pre_fix = False
 
 # Copied from core-embed/src/text.rs `SIGNATURE_KEYWORDS`; compared lowercased.
 SIGNATURE_KEYWORDS = frozenset([
@@ -122,8 +132,9 @@ def header_end(lines, start, end, kind, language):
     """Index of the header's last line: for a GDScript Type whose span holds a
     script header line (`_is_script_header`) the last such line (a script
     class spans its whole file, and its body is its members); otherwise
-    `signature_end`."""
-    if kind == "Type" and language == "gdscript":
+    `signature_end`. Under `header_rule("shipped")` the script-class rule
+    is off."""
+    if kind == "Type" and language == "gdscript" and not _pre_fix:
         found = None
         for i in range(start, min(end, len(lines) - 1) + 1):
             if _is_script_header(lines[i]):
@@ -142,8 +153,9 @@ def signature_end(lines, start, end, language):
     `start` when no such line exists up to `end`. String contents and line
     comments (`#` in Python and GDScript, `//` elsewhere) are ignored; outside
     Python and GDScript only double quotes and backticks open a string, since
-    a single quote is a Rust lifetime."""
-    py = language in ("python", "gdscript")
+    a single quote is a Rust lifetime. Under `header_rule("shipped")` GDScript
+    takes the brace branch."""
+    py = language == "python" or (language == "gdscript" and not _pre_fix)
     quotes = "\"'" if py else "\"`"
     depth, q = 0, None
     for i in range(start, min(end, len(lines) - 1) + 1):
@@ -174,6 +186,22 @@ def signature_end(lines, start, end, language):
         if py and depth == 0 and tail == ":":
             return i
     return start
+
+
+@contextlib.contextmanager
+def header_rule(rule):
+    """Within the block, GDScript headers are read with `rule`: `python`, the
+    product's rule and the default outside any block, or `shipped`, the rule
+    as shipped before 4.45 (see HEADER_RULES)."""
+    global _pre_fix
+    if rule not in HEADER_RULES:
+        raise ValueError(f"unknown header rule {rule!r}; known: {HEADER_RULES}")
+    saved = _pre_fix
+    _pre_fix = rule == "shipped"
+    try:
+        yield
+    finally:
+        _pre_fix = saved
 
 
 def body_lines(lines, start, end, language, kind=None):
