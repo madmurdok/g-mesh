@@ -1,0 +1,14 @@
+# Corpora of the GM-795 GDScript rerank read (docs/design/GM-795-gdscript-rerank-read.md,
+# section 1.2). Only the public corpus is listed here: the lovecraft-td corpus,
+# targets and queries are private (owner decision, section 9.1) and live with
+# Pixelorama's copies in the run's eval dir,
+# ~/Projects/ClaudeProjects/.data/g-mesh/GM-795/gd/. `checkout` is relative to
+# this directory; `debug-embed-eval snapshot` refuses a checkout whose HEAD is
+# not `revision`.
+
+[[corpus]]
+id = "pixelorama"
+language = "gdscript"
+source = "https://github.com/Orama-Interactive/Pixelorama.git"
+revision = "f335ce33ea7c1cf322b796b5f6282408cff25399"
+checkout = "work/corpora/pixelorama"

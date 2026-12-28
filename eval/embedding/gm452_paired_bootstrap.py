@@ -110,11 +110,12 @@ def stack_indicators(path, arm, pop):
     return res
 
 
-def paired(base, cand):
-    """language -> (ids sorted, base matrix n x 6, cand matrix n x 6) over ids in both arms."""
+def paired(base, cand, langs=LANGS):
+    """language -> (ids sorted, base matrix n x 6, cand matrix n x 6) over ids in both arms;
+    rows of a language outside `langs` are dropped."""
     ids = sorted(set(base) & set(cand))
     out = {}
-    for l in LANGS:
+    for l in langs:
         sel = [i for i in ids if base[i][0] == l]
         if sel:
             out[l] = (np.array([base[i][1] for i in sel]), np.array([cand[i][1] for i in sel]))
@@ -162,7 +163,10 @@ def main():
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--resamples", type=int, default=RESAMPLES)
     ap.add_argument("--out")
+    ap.add_argument("--langs", default=",".join(LANGS),
+                    help="comma list of languages kept and tabulated (default: the four of the v2 eval)")
     a = ap.parse_args()
+    langs = [l for l in a.langs.split(",") if l]
     stack = bool(a.base_stack or a.stack)
     if stack:
         if not (a.base_stack and a.stack):
@@ -188,11 +192,11 @@ def main():
     print("|---|---|---|---|---|---|")
     nan_total = [0, 0, 0]
     for pop in ("NL", "NAME"):
-        pr, nb, nc, npair = paired(*get(pop))
+        pr, nb, nc, npair = paired(*get(pop), langs)
         if npair != nb or npair != nc:
             print(f"note: {pop}: ids differ between arms (base {nb}, candidate {nc}, paired {npair}); unpaired ids dropped")
-        for lang in list(LANGS) + ["pooled"]:
-            groups = [pr[l] for l in LANGS if l in pr] if lang == "pooled" else ([pr[lang]] if lang in pr else [])
+        for lang in list(langs) + ["pooled"]:
+            groups = [pr[l] for l in langs if l in pr] if lang == "pooled" else ([pr[lang]] if lang in pr else [])
             if not groups:
                 continue
             rng = np.random.default_rng(a.seed)

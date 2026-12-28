@@ -1,13 +1,15 @@
 """GM-735: export the learned no-match verdict for natural-language queries to Rust.
-(design: docs/design/GM-735-nl-verdict-port.md, sections 2 and 3)
+(design: docs/design/GM-735-nl-verdict-port.md, sections 2 and 3; per-CE stacks: docs/design/GM-802-verdict-refit-qat.md)
 
 Refits the GM-461 full NL model (gm461_learned_verdict: features, Model, cv_lambda, matched_threshold) on the
-FIT half of eval v2 at the shipped stack (jina, ce l6, beta = rerank_eval.SHIPPED_CE['l6']['betas']['jina'],
-which must be 20.0, K 30), then writes from that one in-memory fit:
+FIT half of eval v2 at one shipped stack (jina, the --ce cross-encoder, beta =
+rerank_eval.SHIPPED_CE[ce]['betas']['jina'], which must equal BETA_PIN[ce], K 30), reading that CE's Rust-scored
+cache (CACHE_DIR[ce] under --work), then writes from that one in-memory fit:
 
-  core-mcp/src/nl_verdict_model.rs              generated constants (standardisation, weights, thresholds, stack)
-  core-mcp/src/testdata/nl_verdict_parity.json  parity fixture: every v2 NL row with its window, order, features,
-                                                z and verdict; every v2 name row with F4's verdict. No labels.
+  core-mcp/src/nl_verdict_model_<ce>.rs              generated `MODEL` (standardisation, weights, thresholds, stack)
+  core-mcp/src/testdata/nl_verdict_parity_<ce>.json  parity fixture: every v2 NL row with its window, order,
+                                                     features, z and verdict; every v2 name row with F4's verdict.
+                                                     No labels.
 
 Thresholds: one per language of the shown row, each keeping as many FIT right tops of that language as F4 keeps
 (matched_threshold), then moved to the midpoint between that z and the next lower distinct FIT z of the
@@ -17,7 +19,7 @@ Rule: refuse when z < threshold of the shown row's language, z = INTERCEPT + sum
 Held-out rows are used only for their features, z and verdict (fixture, tie margin, controls); no held-out
 outcome is computed.
 
-  python3 gm735_nl_verdict_export.py --work <v2 work> [--cache-dir <dir>] [--check]
+  python3 gm735_nl_verdict_export.py --work <v2 work> --ce l6|qat [--cache-dir <dir>] [--check]
   (needs numpy and tokenizers<0.22, e.g. uv run --no-project --python 3.12 --with numpy --with "tokenizers==0.21.*" python ...)
 """
 import argparse
@@ -35,11 +37,10 @@ import shipped_floor_rates as SFR  # noqa: E402
 
 S, R = L.S, L.R
 ROOT = HERE.parents[1]
-RS_PATH = ROOT / "core-mcp/src/nl_verdict_model.rs"
-FIXTURE_PATH = ROOT / "core-mcp/src/testdata/nl_verdict_parity.json"
-CE = "l6"
 EMBEDDING = "jina"
-BETA_PIN = 20.0
+# The beta each stack was fitted at; a different shipped beta stops the export (refit, not re-export).
+BETA_PIN = {"l6": 20.0, "qat": 5.0}
+CACHE_DIR = {"l6": "rerank_cache_gm700_rust", "qat": "rerank_cache_gm741_qat"}
 COLS = L.FULL
 LANGS = L.LANGS
 TIE_MARGIN = 1e-6
@@ -51,10 +52,18 @@ def stop(msg):
     sys.exit(2)
 
 
-def shipped_beta():
-    beta = R.SHIPPED_CE[CE]["betas"][EMBEDDING]
-    if beta != BETA_PIN:
-        stop(f"shipped {EMBEDDING}/{CE} beta {beta!r} != {BETA_PIN!r}: the model must be refitted, not exported")
+def rs_path(ce):
+    return ROOT / f"core-mcp/src/nl_verdict_model_{ce}.rs"
+
+
+def fixture_path(ce):
+    return ROOT / f"core-mcp/src/testdata/nl_verdict_parity_{ce}.json"
+
+
+def shipped_beta(ce):
+    beta = R.SHIPPED_CE[ce]["betas"][EMBEDDING]
+    if beta != BETA_PIN[ce]:
+        stop(f"shipped {EMBEDDING}/{ce} beta {beta!r} != {BETA_PIN[ce]!r}: the model must be refitted, not exported")
     return beta
 
 
@@ -118,10 +127,10 @@ def feature_controls(model, X, rows, th, refuse):
     return out
 
 
-def build(work, cache_dir):
-    beta = shipped_beta()
-    cs, sc, flags, sha = G.setup(work, cache_dir, None, CE)
-    if sha != R.SHIPPED_CE[CE]["sha"]:
+def build(work, cache_dir, ce):
+    beta = shipped_beta(ce)
+    cs, sc, flags, sha = G.setup(work, cache_dir or work / CACHE_DIR[ce], None, ce)
+    if sha != R.SHIPPED_CE[ce]["sha"]:
         stop(f"CE sha256 {sha} != pin")
     floors = SFR.structured_floors()
     if set(floors) != set(LANGS):
@@ -185,7 +194,7 @@ def build(work, cache_dir):
     consts = dict(columns=list(COLS), mean=[float(v) for v in model.mu], sd=[float(v) for v in model.sd],
                   weights=[float(v) for v in model.w[1:]], intercept=float(model.w[0]),
                   thresholdByLanguage=[[l, th[l]] for l in LANGS],
-                  stack=dict(embedding=EMBEDDING, rerank=CE, beta=float(beta), window=S.K, ceSha256=sha))
+                  stack=dict(embedding=EMBEDDING, rerank=ce, beta=float(beta), window=S.K, ceSha256=sha))
 
     nl_rows = []
     for r, x, z_, ref in zip(nl, X, z, refuse):
@@ -212,9 +221,9 @@ def build(work, cache_dir):
 
 
 # ---- rendering ----------------------------------------------------------------------------------
-def rs_array(name, ty, items):
-    body = "".join(f"    {v},\n" for v in items)
-    return f"pub const {name}: [{ty}; {len(items)}] = [\n{body}];\n"
+def rs_list(field, items, open_="[", close="]"):
+    body = "".join(f"        {v},\n" for v in items)
+    return f"    {field}: {open_}\n{body}    {close},\n"
 
 
 def render_rs(k):
@@ -222,23 +231,28 @@ def render_rs(k):
     return (
         HEADER
         + "\n"
-        + "//! Learned no-match verdict for natural-language queries: refuse when\n"
-        + "//! `z < THRESHOLD_BY_LANGUAGE[shown row's language]`, where\n"
-        + "//! `z = INTERCEPT + sum((x - MEAN) / SD * WEIGHTS)` over `COLUMNS`.\n"
-        + "//! Valid only for the `STACK_*` configuration.\n"
+        + "//! Learned no-match verdict for natural-language queries, valid only on\n"
+        + "//! `MODEL.stack`: refuse when `z < threshold_by_language[shown row's language]`,\n"
+        + "//! where `z = intercept + sum((x - mean) / sd * weights)` over `columns`.\n"
         + "\n"
-        + rs_array("COLUMNS", "&str", [json.dumps(c) for c in k["columns"]])
-        + rs_array("MEAN", "f64", [repr(v) for v in k["mean"]])
-        + rs_array("SD", "f64", [repr(v) for v in k["sd"]])
-        + rs_array("WEIGHTS", "f64", [repr(v) for v in k["weights"]])
-        + f"pub const INTERCEPT: f64 = {k['intercept']!r};\n"
-        + rs_array("THRESHOLD_BY_LANGUAGE", "(&str, f64)",
-                   [f"({json.dumps(l)}, {t!r})" for l, t in k["thresholdByLanguage"]])
-        + f"pub const STACK_EMBEDDING: &str = {json.dumps(st['embedding'])};\n"
-        + f"pub const STACK_RERANK: &str = {json.dumps(st['rerank'])};\n"
-        + f"pub const STACK_BETA: f64 = {st['beta']!r};\n"
-        + f"pub const STACK_WINDOW: usize = {st['window']};\n"
-        + f"pub const STACK_CE_SHA256: &str = {json.dumps(st['ceSha256'])};\n"
+        + "use super::nl_verdict::{Model, Stack};\n"
+        + "\n"
+        + "pub const MODEL: Model = Model {\n"
+        + rs_list("columns", [json.dumps(c) for c in k["columns"]])
+        + rs_list("mean", [repr(v) for v in k["mean"]])
+        + rs_list("sd", [repr(v) for v in k["sd"]])
+        + rs_list("weights", [repr(v) for v in k["weights"]])
+        + f"    intercept: {k['intercept']!r},\n"
+        + rs_list("threshold_by_language", [f"({json.dumps(l)}, {t!r})" for l, t in k["thresholdByLanguage"]],
+                  open_="&[")
+        + "    stack: Stack {\n"
+        + f"        embedding: {json.dumps(st['embedding'])},\n"
+        + f"        rerank: {json.dumps(st['rerank'])},\n"
+        + f"        beta: {st['beta']!r},\n"
+        + f"        window: {st['window']},\n"
+        + f"        ce_sha256: {json.dumps(st['ceSha256'])},\n"
+        + "    },\n"
+        + "};\n"
     )
 
 
@@ -251,26 +265,29 @@ def render_fixture(consts, nl_rows, name_rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--work", type=Path, required=True, help="v2 work dir (holds rerank_cache_gm700_rust)")
-    ap.add_argument("--cache-dir", type=Path)
+    ap.add_argument("--work", type=Path, required=True, help="v2 work dir (holds the CE's rerank cache)")
+    ap.add_argument("--ce", choices=sorted(BETA_PIN), required=True, help="the shipped cross-encoder to fit on")
+    ap.add_argument("--cache-dir", type=Path, help="default: <work>/CACHE_DIR[ce]")
     ap.add_argument("--check", action="store_true", help="regenerate in memory and diff against the committed files")
     a = ap.parse_args()
 
-    consts, nl_rows, name_rows, info = build(a.work, a.cache_dir)
+    consts, nl_rows, name_rows, info = build(a.work, a.cache_dir, a.ce)
     rs, fx = render_rs(consts), render_fixture(consts, nl_rows, name_rows)
+    rs_out, fx_out = rs_path(a.ce), fixture_path(a.ce)
     print(json.dumps(info, indent=1), file=sys.stderr)
     if a.check:
-        diff = [str(p.relative_to(ROOT)) for p, text in ((RS_PATH, rs), (FIXTURE_PATH, fx))
+        diff = [str(p.relative_to(ROOT)) for p, text in ((rs_out, rs), (fx_out, fx))
                 if not p.exists() or p.read_text() != text]
         if diff:
-            print(f"out of date: {', '.join(diff)} (re-run eval/embedding/gm735_nl_verdict_export.py)", file=sys.stderr)
+            print(f"out of date: {', '.join(diff)} (re-run eval/embedding/gm735_nl_verdict_export.py --ce {a.ce})",
+                  file=sys.stderr)
             sys.exit(1)
         print("up to date", file=sys.stderr)
         return
-    RS_PATH.write_text(rs)
-    FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE_PATH.write_text(fx)
-    print(f"wrote {RS_PATH.relative_to(ROOT)}, {FIXTURE_PATH.relative_to(ROOT)}", file=sys.stderr)
+    rs_out.write_text(rs)
+    fx_out.parent.mkdir(parents=True, exist_ok=True)
+    fx_out.write_text(fx)
+    print(f"wrote {rs_out.relative_to(ROOT)}, {fx_out.relative_to(ROOT)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

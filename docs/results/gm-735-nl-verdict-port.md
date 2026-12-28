@@ -78,3 +78,89 @@ TypeScript fallback or threshold from these numbers would use held-out to set a 
 learned verdict; TypeScript keeps F4 until a fresh TypeScript query set
 decides it. Choosing to keep TypeScript on today's verdict was made after
 reading held-out; the Go/Python/Rust numbers above are unaffected by it.
+
+## Fresh TS set (GM-788)
+
+Question: does TypeScript pass the section 4 rule on a set it was never read on? Set: `eval/embedding/ts-fresh-gm788/`
+(sha256 manifest verified: all files OK), 712 queries, all NL (every text has whitespace): excalidraw 417 positives /
+102 absent, nest 150 / 38, task-tracker-mcp 3 / 2. The shipped constants are read from
+`core-mcp/src/nl_verdict_model.rs` by `gm735_nl_verdict_measure.shipped_constants`; the stack stops unless it is jina /
+l6 / K 30 / beta 20 and the CE sha256 matches. Read once.
+
+Terms: "CW" in this document is confident-wrong, as in the held-out tables above: a positive whose shown top is wrong,
+or an absent query, that the verdict lets through. Lower is better. Misled: a rank-1 positive the verdict refuses.
+
+### Method
+
+- Pipeline: the held-out read's, on the fresh set: `debug-embed-eval run` (int8-structured, fp32-r, int8, gte-small),
+  the K=30 CE pairs (`gm700_rust_pairs.py dump`), Rust CE logits (ignored test `dump_logits_for_the_offline_eval`,
+  debug test profile as in v2), import, then `gm461_learned_verdict` features and `arm_outs` (F4 at beta 20),
+  `as_verdict` for the learned arm. Paired bootstrap, 10,000 resamples, seed 735.
+- Driver (not in git): `.data/g-mesh/GM-788/s19/{pipeline.sh,measure.py,pairs.py}`, raw output `out.full.json`.
+  It differs from `gm735_nl_verdict_measure.py` in: every query counts as unseen (no id-hash FIT/held-out split);
+  no v2 parity fixture (it holds v2 rows only; z is the Python evaluation of the shipped constants, which matched the
+  Rust fixture exactly on v2); per-corpus and per-kind strata.
+- Deviations: the fp32 reference arm is `jina-v2-base-code-fp32-r` linked as `runs/jina-v2-base-code-fp32` (the loader
+  uses that arm only for expected sets and manifest checks, never for the verdict); excalidraw and task-tracker-mcp
+  use the v2 pinned checkouts (same shas); the release binary was rebuilt with `--features embed-eval`.
+- Misled and CW indicators as `rerank_eval.gm434`. dCW (criterion 2) is `cw_indicator` over positives and absent
+  queries; one language, so the equal language weighting is a no-op. Intervals: 95% = 2.5 / 97.5 percentiles; dCW
+  also 90% (its 95th percentile is the one-sided 95% bound).
+- Kind strata come from the target list's `stratum` (fn / type / other) of each positive; absent queries have none, so
+  strata report misled and CW pos only.
+
+### Result
+
+Counts (F4 -> learned), delta in points with 95% interval:
+
+| group | misled | CW pos | CW absent | dCW (pos + absent), 90% |
+|---|---|---|---|---|
+| pooled | 28/136 (20.6%) -> 95/136 (69.9%); **+49.26 [+39.71, +58.09]** | 305/570 (53.5%) -> 37/570 (6.5%); -47.02 [-51.23, -42.81] | 58/142 (40.8%) -> 2/142 (1.4%); -39.44 [-47.89, -31.69] | -45.51 [-48.60, -42.42] |
+| excalidraw | 27/103 (26.2%) -> 78/103 (75.7%); +49.51 [+38.83, +60.19] | 212/417 (50.8%) -> 22/417 (5.3%); -45.56 [-50.36, -40.77] | 41/102 (40.2%) -> 1/102 (1.0%); -39.22 [-49.02, -30.39] | -44.32 [-47.78, -40.66] |
+| nest | 1/30 (3.3%) -> 16/30 (53.3%); **+50.00 [+33.33, +66.67]** | 93/150 (62.0%) -> 15/150 (10.0%); -52.00 [-60.00, -44.00] | 17/38 (44.7%) -> 1/38 (2.6%); -42.11 [-57.89, -26.32] | -50.00 [-55.85, -44.15] |
+
+task-tracker-mcp (3 positives, 2 absent) is in pooled only: misled 0/3 -> 1/3.
+
+Per kind stratum (positives; pooled, then nest alone):
+
+| stratum | n rank-1 positives | misled F4 -> learned, delta [95%] | CW pos F4 -> learned, delta [95%] |
+|---|---|---|---|
+| function, pooled (503) | 116 | 24.1% -> 75.0%; +50.86 [+40.52, +61.21] | 54.1% -> 6.6%; -47.51 [-52.09, -43.14] |
+| type, pooled = nest (45) | 7 | 0/7 -> 3/7; +42.86 [+14.29, +85.71] | 62.2% -> 2.2%; -60.00 [-73.33, -46.67] |
+| other, pooled (22) | 13 | 0/13 -> 5/13; +38.46 [+15.38, +69.23] | 22.7% -> 13.6%; -9.09 [-22.73, 0.00] |
+| nest function (91) | 14 | 1/14 -> 9/14; +57.14 [+28.57, +78.57] | 67.0% -> 13.2%; -53.85 [-63.74, -43.96] |
+| nest other (14) | 9 | 0/9 -> 4/9; +44.44 [+11.11, +77.78] | 28.6% -> 14.3%; -14.29 [-35.71, 0.00] |
+
+Type and other rank-1 counts are small (7 and 13); read their intervals, not the points.
+
+Kept right tops (rank-1 positives the verdict lets through): F4 108/136 (79%), learned 41/136 (30%); excalidraw 76 ->
+25 of 103, nest 29 -> 14 of 30. Only 136 of 570 positives (24%) have a right top at all (v2 TS: about 46%), so the
+misled denominators are small and the set is harder than v2 for retrieval. F4 keeps 79% of right tops, like v2
+held-out (85%) and unlike the v2 FIT rate the threshold was matched to (62%); the learned verdict keeps 30%, far
+below its FIT rate.
+
+### Rule verdict (section 4, applied as written)
+
+| criterion | pooled | excalidraw | nest |
+|---|---|---|---|
+| 2: dCW one-sided 95% upper bound < 0 | -42.42, **pass** | -40.66, pass | -44.15, pass |
+| 3: misled delta point estimate <= +3 pts | +49.26, **fail** | +49.51, fail | +50.00, fail |
+
+TypeScript fails criterion 3 on the fresh set, pooled and in each corpus. Nest, the types-rich corpus, agrees with
+excalidraw: +50.00 points (interval above +33). Each stratum (function, type, other) is also above +3 with a lower
+bound above 0. The earlier v2 result (+24.32 [+13.51, +36.49]) is reproduced in direction and larger here. Per the
+design's Q3 the result goes to the owner; nothing was switched to F4 and no threshold changed.
+
+### Control and machine state
+
+- The arms differ: 403 of 712 NL verdicts differ between F4 and the learned verdict, so a null would have been
+  visible. A never-refuse arm (threshold -inf through the same `as_verdict` path) gives 0 misled, against 28 for F4 and
+  95 for the learned arm, so the misled count responds to the verdict.
+- Machine: the machine was shared (load 134 at the build, 11 at the end). Steps (`time -p`, real / user / sys):
+  build 1.02 / 0.35 / 0.39 (1 s here, rebuilt earlier in the dry run at 168 / 3.00 / 1.68); embeddings int8-structured
+  excalidraw 233.54 / 651.72 / 2.74, nest 420.69 / 1126.59 / 5.18; fp32-r excalidraw 368.15 / 1082.64 / 5.56, nest
+  532.74 / 1714.01 / 8.18; int8 excalidraw 104.06 / 400.25 / 1.80, nest 180.88 / 702.12 / 2.29; gte-small excalidraw
+  39.09 / 149.29 / 0.69, nest 130.45 / 378.43 / 1.84; pair dump 15.16 / 5.03 / 0.97; Rust CE, 21,205 new pairs of 21,355
+  (150 were cached from the dry run), 476.32 / 1567.91 / 5.88; import 2.38 / 2.06 / 0.31; measure 4.52 / 3.27 / 1.20.
+  `uptime` at the end: load averages 10.86 28.85 32.73 (04:25). The task-tracker-mcp dry run ran the same stages at load
+  44-134 (embeddings 9-27 s each, Rust CE 90.76 / 114.94 / 15.49 for 150 pairs).
