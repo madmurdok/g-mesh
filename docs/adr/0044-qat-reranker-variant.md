@@ -82,9 +82,9 @@ is 5.0 (fitted in GM-741). If that artifact must be withdrawn:
 - Two pinned models to maintain until `l6` is retired by a later task.
 - A user upgrading with only `l6` fetched keeps ranking with `l6` (the
   fallback above) until `g-mesh model fetch` adds `qat`.
-- The learned prose verdict ([ADR 0048](0048-learned-prose-verdict.md)) is
-  fitted on the `l6` stack, so on the default `qat` stack its gate keeps the
-  per-language floors until it is re-fitted.
+- The learned prose verdict ([ADR 0048](0048-learned-prose-verdict.md)) was
+  fitted on the `l6` stack; it is re-fitted on the default `qat` stack in
+  GM-802 and keeps its `l6` model for users still ranking with `l6`.
 - The eval scripts take `--ce l6|qat` (`rerank_eval.SHIPPED_CE`); their
   default stays `l6`, unlike the product's, and reproduces their earlier
   outputs.

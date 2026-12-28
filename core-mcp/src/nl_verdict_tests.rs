@@ -2,7 +2,7 @@
 //! script over its fixture, the generated constants, the stack gate, and
 //! where the verdict is used (prose first pages only).
 //!
-//! The fixture (`testdata/nl_verdict_parity.json`) is written by
+//! The fixture (`testdata/nl_verdict_parity_l6.json`) is written by
 //! `eval/embedding/gm735_nl_verdict_export.py`: the `model` block, every v2
 //! prose row's window with Python's order, features, `z` and verdict, and
 //! every v2 name row with F4's verdict.
@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::nl_verdict::{features, refuses, shipped_refuses, stack_fits, z, NlWindow};
-use super::nl_verdict_model as model;
+use super::nl_verdict::{features, fitted_model, refuses, shipped_refuses, z, NlWindow};
+use super::nl_verdict_model_l6::MODEL;
 use super::query_shapes::QueryShapes;
 use super::search_code::SearchResult;
 use super::search_code_rerank_tests::{body, call, store_for, Row};
@@ -22,7 +22,7 @@ use g_mesh_embed::pipeline::test_support::{fake_model_dir, fake_pipeline, Counte
 use g_mesh_embed::rerank::{self, RerankSettings, RerankVariant, Reranker, Scorer};
 use g_mesh_embed::{EmbedVariant, EmbeddingPipeline};
 
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/nl_verdict_parity.json");
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/nl_verdict_parity_l6.json");
 
 /// Python's features agree with Rust's up to summation order.
 const FEATURE_TOLERANCE: f64 = 1e-12;
@@ -75,6 +75,7 @@ fn shipped() -> &'static QueryShapes {
 /// row is row 0.
 fn window(rows: usize, logit: f64, language: &str) -> NlWindow {
     NlWindow {
+        model: &MODEL,
         cosines: (0..rows).map(|i| 0.70 - 0.001 * i as f64).collect(),
         logits: vec![logit; rows],
         order: (0..rows).collect(),
@@ -121,10 +122,11 @@ fn nl_verdict_parity_with_the_export_on_every_prose_row() {
     let mut refused = 0;
     for row in &fixture.nl {
         let logits32: Vec<f32> = row.logit.iter().map(|&l| l as f32).collect();
-        let order = rerank::blended_order(&logits32, &row.cos, model::STACK_BETA).unwrap();
+        let order = rerank::blended_order(&logits32, &row.cos, MODEL.stack.beta).unwrap();
         assert_eq!(order, row.order, "{}: order", row.id);
 
         let nl = NlWindow {
+            model: &MODEL,
             cosines: row.cos.clone(),
             logits: logits32.iter().copied().map(f64::from).collect(),
             order,
@@ -138,10 +140,10 @@ fn nl_verdict_parity_with_the_export_on_every_prose_row() {
                 (rust - python).abs() <= FEATURE_TOLERANCE,
                 "{}: feature {} is {rust}, Python's {python}",
                 row.id,
-                model::COLUMNS[i]
+                MODEL.columns[i]
             );
         }
-        let z = z(&x);
+        let z = z(&MODEL, &x);
         assert!((z - row.z).abs() <= Z_TOLERANCE, "{}: z is {z}, Python's {}", row.id, row.z);
         assert_eq!(refuses(&nl), Some(row.refuse), "{}: verdict", row.id);
         refused += usize::from(row.refuse);
@@ -233,11 +235,11 @@ fn nl_verdict_constants_equal_the_fixture_model_block() {
 
     let columns: Vec<&str> =
         block["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-    assert_eq!(columns, model::COLUMNS);
-    same_bits("mean", &model::MEAN, &model_numbers(&text, "mean"));
-    same_bits("sd", &model::SD, &model_numbers(&text, "sd"));
-    same_bits("weights", &model::WEIGHTS, &model_numbers(&text, "weights"));
-    same_bits("intercept", &[model::INTERCEPT], &model_numbers(&text, "intercept"));
+    assert_eq!(columns, MODEL.columns);
+    same_bits("mean", &MODEL.mean, &model_numbers(&text, "mean"));
+    same_bits("sd", &MODEL.sd, &model_numbers(&text, "sd"));
+    same_bits("weights", &MODEL.weights, &model_numbers(&text, "weights"));
+    same_bits("intercept", &[MODEL.intercept], &model_numbers(&text, "intercept"));
 
     let languages: Vec<&str> = block["thresholdByLanguage"]
         .as_array()
@@ -245,17 +247,17 @@ fn nl_verdict_constants_equal_the_fixture_model_block() {
         .iter()
         .map(|pair| pair[0].as_str().unwrap())
         .collect();
-    let constant_languages: Vec<&str> = model::THRESHOLD_BY_LANGUAGE.iter().map(|&(l, _)| l).collect();
+    let constant_languages: Vec<&str> = MODEL.threshold_by_language.iter().map(|&(l, _)| l).collect();
     assert_eq!(languages, constant_languages);
-    let thresholds: Vec<f64> = model::THRESHOLD_BY_LANGUAGE.iter().map(|&(_, t)| t).collect();
+    let thresholds: Vec<f64> = MODEL.threshold_by_language.iter().map(|&(_, t)| t).collect();
     same_bits("thresholdByLanguage", &thresholds, &model_numbers(&text, "thresholdByLanguage"));
 
     let stack = &block["stack"];
-    assert_eq!(stack["embedding"], model::STACK_EMBEDDING);
-    assert_eq!(stack["rerank"], model::STACK_RERANK);
-    same_bits("beta", &[model::STACK_BETA], &model_numbers(&text, "beta"));
-    assert_eq!(stack["window"].as_u64(), Some(model::STACK_WINDOW as u64));
-    assert_eq!(stack["ceSha256"], model::STACK_CE_SHA256);
+    assert_eq!(stack["embedding"], MODEL.stack.embedding);
+    assert_eq!(stack["rerank"], MODEL.stack.rerank);
+    same_bits("beta", &[MODEL.stack.beta], &model_numbers(&text, "beta"));
+    assert_eq!(stack["window"].as_u64(), Some(MODEL.stack.window as u64));
+    assert_eq!(stack["ceSha256"], MODEL.stack.ce_sha256);
 }
 
 /// The constants name the stack the model was fitted on: `l6`'s weights
@@ -263,19 +265,19 @@ fn nl_verdict_constants_equal_the_fixture_model_block() {
 /// reads, so the model cannot silently never fire.
 #[test]
 fn nl_verdict_constants_name_the_fitted_stack() {
-    assert_eq!(EmbedVariant::parse(model::STACK_EMBEDDING), Some(EmbedVariant::Jina));
-    assert_eq!(RerankVariant::parse(model::STACK_RERANK), Some(RerankVariant::L6));
-    assert_eq!(model::STACK_CE_SHA256, rerank::L6.onnx_sha256);
-    assert_eq!(model::STACK_BETA.to_bits(), rerank::L6.betas.jina.to_bits());
-    assert_eq!(model::STACK_WINDOW, rerank::WINDOW);
-    for column in model::COLUMNS {
+    assert_eq!(EmbedVariant::parse(MODEL.stack.embedding), Some(EmbedVariant::Jina));
+    assert_eq!(RerankVariant::parse(MODEL.stack.rerank), Some(RerankVariant::L6));
+    assert_eq!(MODEL.stack.ce_sha256, rerank::L6.onnx_sha256);
+    assert_eq!(MODEL.stack.beta.to_bits(), rerank::L6.betas.jina.to_bits());
+    assert_eq!(MODEL.stack.window, rerank::WINDOW);
+    for column in MODEL.columns {
         let known = ["cos1", "cos_t", "logit_t", "gap_cos", "gap_logit", "has_doc"].contains(&column)
             || column
                 .strip_prefix("lang:")
-                .is_some_and(|l| model::THRESHOLD_BY_LANGUAGE.iter().any(|&(t, _)| t == l));
+                .is_some_and(|l| MODEL.threshold_by_language.iter().any(|&(t, _)| t == l));
         assert!(known, "a column features does not read: {column}");
     }
-    for (language, _) in model::THRESHOLD_BY_LANGUAGE {
+    for (language, _) in MODEL.threshold_by_language {
         assert!(features(&window(2, 0.0, language)).is_some(), "{language}");
     }
 }
@@ -287,11 +289,15 @@ fn nl_verdict_constants_name_the_fitted_stack() {
 /// not the alias the model records); drop `!beta_overridden`.
 #[test]
 fn nl_verdict_stack_gate_passes_only_the_fitted_stack() {
-    assert!(stack_fits(EmbedVariant::Jina, RerankVariant::L6, 20.0, false), "the fitted stack");
-    assert!(!stack_fits(EmbedVariant::Cre, RerankVariant::L6, 20.0, false), "another embedding");
-    assert!(!stack_fits(EmbedVariant::Jina, RerankVariant::Qat, 20.0, false), "another rerank model");
-    assert!(!stack_fits(EmbedVariant::Jina, RerankVariant::L6, 40.0, false), "another beta");
-    assert!(!stack_fits(EmbedVariant::Jina, RerankVariant::L6, 20.0, true), "an override, even an equal one");
+    let fits = |embed, rerank, beta, overridden| {
+        fitted_model(embed, rerank, beta, overridden)
+            .is_some_and(|model| model.stack.rerank == MODEL.stack.rerank)
+    };
+    assert!(fits(EmbedVariant::Jina, RerankVariant::L6, 20.0, false), "the fitted stack");
+    assert!(!fits(EmbedVariant::Cre, RerankVariant::L6, 20.0, false), "another embedding");
+    assert!(!fits(EmbedVariant::Jina, RerankVariant::Qat, 20.0, false), "another rerank model");
+    assert!(!fits(EmbedVariant::Jina, RerankVariant::L6, 40.0, false), "another beta");
+    assert!(!fits(EmbedVariant::Jina, RerankVariant::L6, 20.0, true), "an override, even an equal one");
 }
 
 /// Each feature, on a window whose shown row is not row 0 and whose values
@@ -299,6 +305,7 @@ fn nl_verdict_stack_gate_passes_only_the_fitted_stack() {
 #[test]
 fn nl_verdict_features_read_the_shown_row() {
     let nl = NlWindow {
+        model: &MODEL,
         cosines: vec![0.9, 0.6, 0.5],
         logits: vec![1.0, 5.0, 2.0],
         order: vec![1, 2, 0],
@@ -306,7 +313,7 @@ fn nl_verdict_features_read_the_shown_row() {
         languages: vec!["typescript".into(), "rust".into(), "python".into()],
     };
     let x = features(&nl).unwrap();
-    let by_column: Vec<(&str, f64)> = model::COLUMNS.iter().copied().zip(x).collect();
+    let by_column: Vec<(&str, f64)> = MODEL.columns.iter().copied().zip(x).collect();
     let expected = [
         ("cos1", 0.9),
         ("cos_t", 0.6),
@@ -322,7 +329,7 @@ fn nl_verdict_features_read_the_shown_row() {
 
     let go = features(&window(2, 0.0, "go")).unwrap();
     assert!(
-        model::COLUMNS.iter().zip(go).all(|(c, v)| !c.starts_with("lang:") || v == 0.0),
+        MODEL.columns.iter().zip(go).all(|(c, v)| !c.starts_with("lang:") || v == 0.0),
         "go is the one-hot's base: {go:?}"
     );
 }
@@ -586,7 +593,7 @@ fn says_no(page: &serde_json::Value) -> bool {
 ///
 /// *Controls:* `handle` passes `None` instead of the page's window to
 /// `prose_low_similarity`; `first_page_reranked` drops the
-/// `stack_fits` filter.
+/// `fitted_model` gate.
 #[test]
 fn nl_verdict_handle_uses_the_model_only_on_the_fitted_stack() {
     let dir = tempfile::tempdir().unwrap();
