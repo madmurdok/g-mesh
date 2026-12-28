@@ -89,7 +89,7 @@ use crate::storage::schema;
 use g_mesh_base::protocol::types::CURRENT_PROTOCOL_VERSION;
 
 /// The file each fake plugin process appends its pid to on startup.
-const SPAWN_LOG: &str = "spawns.log";
+const SPAWN_LOG: &str = "state/spawns.log";
 
 /// The fake plugin's options file - see [`write_options`].
 const OPTIONS_FILE: &str = "fake-plugin.json";
@@ -100,7 +100,7 @@ const HANDSHAKE_GATE: &str = "handshake.allow";
 
 /// The file each fake plugin process appends one line to per answered
 /// request that carried an id - see this module's "Counting round trips" doc.
-const REQUEST_LOG: &str = "requests.log";
+const REQUEST_LOG: &str = "state/requests.log";
 
 /// The file each fake plugin process appends one line to per **notification**
 /// it received - a framed message with no `id`, answered with nothing per
@@ -114,7 +114,7 @@ const REQUEST_LOG: &str = "requests.log";
 /// `ControlMessage::WorkspaceChanged` (GM-263) is sent as a notification, and
 /// its whole test-visible existence is "did the plugin see it happen", which
 /// only [`notifications`] can answer.
-const NOTIFICATION_LOG: &str = "notifications.log";
+const NOTIFICATION_LOG: &str = "state/notifications.log";
 
 /// The file, in the directory *above* each plugin directory, that every fake
 /// plugin under it appends `"<language> <method>"` to for every framed message
@@ -139,7 +139,7 @@ const SEMANTIC_FIELDS: &str = "semantic-pass-fields.json";
 
 /// The file each fake plugin process appends every `semanticPass` request's
 /// `filePaths` to, as a JSON array. See [`semantic_passes`].
-const SEMANTIC_PASS_LOG: &str = "semantic-passes.log";
+const SEMANTIC_PASS_LOG: &str = "state/semantic-passes.log";
 
 /// Makes the plugin in this directory hold every `semanticPass` answer until
 /// [`SEMANTIC_PASS_GATE_OPEN`] exists - see [`gate_semantic_pass`].
@@ -541,7 +541,7 @@ pub fn spawns(plugin_dir: &Path) -> Vec<u32> {
 /// How many `--bulk-index` walks this plugin directory has ever been spawned
 /// for (a subset of [`spawns`]). 0 before the first one.
 pub fn bulk_walks(plugin_dir: &Path) -> usize {
-    let Ok(log) = fs::read_to_string(plugin_dir.join("bulk-walks.log")) else { return 0 };
+    let Ok(log) = fs::read_to_string(plugin_dir.join("state/bulk-walks.log")) else { return 0 };
     log.lines().filter(|line| !line.trim().is_empty()).count()
 }
 
@@ -713,6 +713,9 @@ args = ["--language", "{language}", "--dir", "./"]
 
 [plugin.languages]
 extensions = [{extensions}]
+
+[plugin.fingerprint]
+ignore = ["state"]
 {capabilities}{workspace}"#
     )
 }

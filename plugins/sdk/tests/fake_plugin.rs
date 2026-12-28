@@ -99,7 +99,7 @@ impl Fake {
     /// close before an ungated fake had even started (GM-351 verify, F3).
     fn wait_until_started(&self, dir: &Path) {
         let pid = self.child.id().to_string();
-        let log = dir.join("spawns.log");
+        let log = dir.join("state/spawns.log");
         let deadline = Instant::now() + PATIENCE;
         while !fs::read_to_string(&log).is_ok_and(|text| text.lines().any(|line| line == pid)) {
             assert!(

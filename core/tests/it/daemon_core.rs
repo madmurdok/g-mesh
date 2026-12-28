@@ -41,11 +41,14 @@ const EXPECTED_TOOLS: [&str; 8] = [
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().expect("failed to create a temp project root") }
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins }
     }
 
     fn root(&self) -> &Path {
@@ -80,24 +83,25 @@ impl Drop for Project {
     }
 }
 
-fn spawn_daemon(root: &Path) -> Child {
-    spawn_daemon_with_stderr(root, Stdio::null())
+fn spawn_daemon(project: &Project) -> Child {
+    spawn_daemon_with_stderr(project, Stdio::null())
 }
 
 /// [`spawn_daemon`], with the daemon's log written to `log`.
-fn spawn_daemon_logging_to(root: &Path, log: &Path) -> Child {
+fn spawn_daemon_logging_to(project: &Project, log: &Path) -> Child {
     spawn_daemon_with_stderr(
-        root,
+        project,
         std::fs::File::create(log).expect("failed to create the daemon log").into(),
     )
 }
 
-fn spawn_daemon_with_stderr(root: &Path, stderr: Stdio) -> Child {
+fn spawn_daemon_with_stderr(project: &Project, stderr: Stdio) -> Child {
     Command::new(BIN)
         .lifeline()
+        .env(project.plugins.env().0, project.plugins.env().1)
         .arg("daemon")
         .arg("--project-root")
-        .arg(root)
+        .arg(project.root())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr)
@@ -344,20 +348,10 @@ fn tool_names(response: &Value) -> Vec<String> {
 #[test]
 fn a_pre_existing_project_is_indexed_by_the_cold_start_walk_alone() {
     let project = Project::new();
-    project.seed(
-        "src/greeter.ts",
-        "export function greet(name: string): string {\n  \
-           return `hello ${name}`;\n\
-         }\n\n\
-         export class Greeter {\n  \
-           run(): string {\n    \
-             return greet(\"world\");\n  \
-           }\n\
-         }\n",
-    );
-    project.seed("src/util.ts", "export const VERSION = \"1\";\n");
+    project.seed("src/greeter.fk", "fn greet\ncall greet\n\nfn Greeter\nfn run\ncall greet\n");
+    project.seed("src/util.fk", "fn VERSION\n");
 
-    let mut daemon = spawn_daemon(project.root());
+    let mut daemon = spawn_daemon(&project);
     // Waiting on the walk's completion marker rather than on the pid file:
     // the pid file now appears at the bind, before the walk, so it says the
     // daemon is reachable and nothing about whether it can answer yet. There
@@ -369,7 +363,7 @@ fn a_pre_existing_project_is_indexed_by_the_cold_start_walk_alone() {
 
     let endpoint =
         StateDir::of(project.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd)).unwrap();
-    let responses = mcp_session(&endpoint, vec![outline_request(1, "src/greeter.ts")]);
+    let responses = mcp_session(&endpoint, vec![outline_request(1, "src/greeter.fk")]);
 
     assert_eq!(
         responses[0]["result"]["isError"], false,
@@ -390,18 +384,18 @@ fn a_pre_existing_project_is_indexed_by_the_cold_start_walk_alone() {
 /// offline-change reconcile: it stats every file and reindexes
 /// only the ones created, edited or deleted while no daemon ran.
 ///
-/// `src/first.ts` predates the first walk and is untouched since; `src/second.ts`
-/// and `src/third.ts` are created while no daemon runs. The restart's
+/// `src/first.fk` predates the first walk and is untouched since; `src/second.fk`
+/// and `src/third.fk` are created while no daemon runs. The restart's
 /// reconcile line must count the two creations and reindex exactly those two:
-/// a re-walk would reindex `first.ts` as well, and would not print a reconcile
+/// a re-walk would reindex `first.fk` as well, and would not print a reconcile
 /// line at all (a start that walks is its own reconcile). The index then has
-/// all three, `third.ts` with no query ever naming it - by design, not a walk.
+/// all three, `third.fk` with no query ever naming it - by design, not a walk.
 #[test]
 fn a_restart_against_an_already_indexed_project_does_not_walk_it_again() {
     let project = Project::new();
-    project.seed_before_walk("src/first.ts", "export function first(): number {\n  return 1;\n}\n");
+    project.seed_before_walk("src/first.fk", "fn first\n");
 
-    let mut first_daemon = spawn_daemon(project.root());
+    let mut first_daemon = spawn_daemon(&project);
     let pid_file = StateDir::of(project.root()).map(|sd| sd.pid_file()).unwrap();
     // The first daemon has to be allowed to *finish* its walk: killed part
     // way through it would leave the completion marker unset, and the second
@@ -416,13 +410,13 @@ fn a_restart_against_an_already_indexed_project_does_not_walk_it_again() {
 
     // Both created with nothing watching and nothing serving: only the
     // restart's reconcile can bring them in before a query names them.
-    project.seed("src/second.ts", "export function second(): number {\n  return 2;\n}\n");
-    project.seed("src/third.ts", "export function third(): number {\n  return 3;\n}\n");
+    project.seed("src/second.fk", "fn second\n");
+    project.seed("src/third.fk", "fn third\n");
 
     // Outside the project, so the log is never one of the files walked.
     let logs = tempfile::tempdir().expect("failed to create a log directory");
     let log = logs.path().join("second-daemon.log");
-    let mut second_daemon = spawn_daemon_logging_to(project.root(), &log);
+    let mut second_daemon = spawn_daemon_logging_to(&project, &log);
     wait_for("the second daemon to start listening", || pid_file.exists());
     // A first daemon killed before its semantic pass finished leaves the
     // restart owing that pass, and its reconcile then waits for activation;
@@ -438,7 +432,7 @@ fn a_restart_against_an_already_indexed_project_does_not_walk_it_again() {
     let endpoint =
         StateDir::of(project.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd)).unwrap();
     let responses =
-        mcp_session(&endpoint, vec![outline_request(1, "src/first.ts"), outline_request(2, "src/second.ts")]);
+        mcp_session(&endpoint, vec![outline_request(1, "src/first.fk"), outline_request(2, "src/second.fk")]);
 
     assert_eq!(
         responses[0]["result"]["isError"], false,
@@ -466,7 +460,7 @@ fn a_restart_against_an_already_indexed_project_does_not_walk_it_again() {
 #[test]
 fn unknown_method_gets_a_json_rpc_error_not_a_crash() {
     let project = Project::new();
-    let mut daemon = spawn_daemon(project.root());
+    let mut daemon = spawn_daemon(&project);
     let pid_file = StateDir::of(project.root()).map(|sd| sd.pid_file()).unwrap();
     wait_for("the daemon to start listening", || pid_file.exists());
 
@@ -495,7 +489,7 @@ fn unknown_method_gets_a_json_rpc_error_not_a_crash() {
 #[test]
 fn a_rejected_tool_call_reports_an_error_result_rather_than_failing_the_session() {
     let project = Project::new();
-    let mut daemon = spawn_daemon(project.root());
+    let mut daemon = spawn_daemon(&project);
     // The refusal this pins is the handler's own; a call that arrived while
     // the cold-start walk was still running would be refused by the
     // still-indexing guard ahead of it instead, and prove nothing.

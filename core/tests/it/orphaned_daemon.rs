@@ -35,6 +35,7 @@ use std::time::Duration;
 use g_mesh::testkit::daemon;
 use g_mesh::testkit::daemon::{CORE_IDLE_ENV, PLUGIN_IDLE_ENV};
 use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest as manifest;
 use g_mesh::testkit::shim::DAEMON_LOG_FILE;
 use g_mesh::testkit::storage::connection::project_dir;
 
@@ -471,16 +472,37 @@ fn a_daemon_whose_root_and_its_parent_are_gone_keeps_its_state() {
 /// `TempDir` is returned rather than dropped because dropping it deletes the
 /// directory - the caller has to hold it for as long as the daemon runs.
 ///
-/// The fake plugin's binary is copied beside it too: the manifest names it
-/// under `${G_MESH_BIN_DIR}`, the running executable's own directory.
-fn daemon_from_a_copy_of_the_binary() -> (tempfile::TempDir, PathBuf) {
+/// The plugin binaries the daemon will discover in `plugin_root` are copied
+/// beside it: their manifests name `${G_MESH_BIN_DIR}/...`, the running
+/// executable's own directory (GM-404). Which binaries those are is read from
+/// the same manifests the daemon will discover, not listed here. This process
+/// resolves `${G_MESH_BIN_DIR}` to the directory `BIN` sits in (asserted
+/// below), so a manifest whose resolved `command` lives there is one the copy
+/// needs - with the platform's `.exe` already applied by the resolver.
+fn daemon_from_a_copy_of_the_binary(plugin_root: &Path) -> (tempfile::TempDir, PathBuf) {
     let bin_dir = tempfile::tempdir().expect("failed to create a directory for the daemon's binary");
     let copied_bin = bin_dir.path().join(Path::new(BIN).file_name().expect("the test binary has a name"));
     std::fs::copy(BIN, &copied_bin).expect("failed to copy the g-mesh binary");
-    let built_dir = Path::new(BIN).parent().expect("the g-mesh binary has a directory");
-    let fake = Path::new("g-mesh-fake-plugin").with_extension(std::env::consts::EXE_EXTENSION);
-    std::fs::copy(built_dir.join(&fake), bin_dir.path().join(&fake))
-        .expect("failed to copy the fake plugin binary (run `cargo build --workspace`)");
+    let built_dir = Path::new(BIN).parent().expect("the g-mesh binary has a directory").to_path_buf();
+    assert_eq!(
+        manifest::current_bin_dir().as_deref(),
+        Some(built_dir.as_path()),
+        "`${{G_MESH_BIN_DIR}}` must resolve to the directory of the g-mesh binary"
+    );
+    let discovered = manifest::discover(&[plugin_root.to_path_buf()]).expect("the plugin manifests parse");
+    let beside_the_binary: Vec<&Path> = discovered
+        .manifests
+        .values()
+        .map(|plugin| plugin.command.as_path())
+        .filter(|command| command.parent() == Some(built_dir.as_path()))
+        .collect();
+    assert!(!beside_the_binary.is_empty(), "no manifest names a binary in {}", built_dir.display());
+    for command in beside_the_binary {
+        let name = command.file_name().expect("a resolved plugin command names a file");
+        std::fs::copy(command, bin_dir.path().join(name)).unwrap_or_else(|err| {
+            panic!("failed to copy {} (run `cargo build --workspace`): {err}", command.display())
+        });
+    }
     (bin_dir, copied_bin)
 }
 
@@ -500,7 +522,7 @@ fn daemon_from_a_copy_of_the_binary() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn a_daemon_whose_own_executable_is_deleted_stops_itself() {
     let project = Project::new();
-    let (_bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary();
+    let (_bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary(project.plugins.root());
 
     let mut daemon_process = Daemon::spawn(&copied_bin, &project);
     let plugin_pid = wait_until_fully_up(&project);
@@ -554,7 +576,7 @@ fn a_daemon_whose_own_executable_is_deleted_stops_itself() {
 #[test]
 fn a_daemon_whose_own_executable_is_renamed_away_stops_itself() {
     let project = Project::new();
-    let (bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary();
+    let (bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary(project.plugins.root());
 
     let mut daemon_process = Daemon::spawn(&copied_bin, &project);
     let plugin_pid = wait_until_fully_up(&project);
@@ -589,7 +611,7 @@ fn a_daemon_whose_own_executable_is_renamed_away_stops_itself() {
 #[test]
 fn a_daemon_whose_own_executable_is_renamed_away_is_left_alone_because_linux_follows_the_inode() {
     let project = Project::new();
-    let (bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary();
+    let (bin_dir, copied_bin) = daemon_from_a_copy_of_the_binary(project.plugins.root());
 
     let mut daemon_process = Daemon::spawn(&copied_bin, &project);
     let _plugin_pid = wait_until_fully_up(&project);

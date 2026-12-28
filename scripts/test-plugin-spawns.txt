@@ -19,21 +19,21 @@ it:cli_model_rerank_variant                              rust
 it:cli_reindex                                           typescript rust python gdscript go
 it:cli_servers                                           typescript
 it:cli_status                                            typescript rust python gdscript go
-it:cli_stop                                              typescript rust python gdscript go
+it:cli_stop                                              none
 it:config_reindex_go                                     go
 it:config_reindex_python                                 python
 it:config_reindex_rust                                   rust
 it:config_reindex_typescript                             typescript
 it:created_file_links_waiting_import                     typescript
 it:cross_crate_reexport_callers                          rust
-it:daemon_build_staleness                                typescript rust python gdscript go
-it:daemon_core                                           typescript rust python gdscript go
-it:daemon_lifeline                                       typescript rust python gdscript go
+it:daemon_build_staleness                                none
+it:daemon_core                                           none
+it:daemon_lifeline                                       none
 it:daemon_log_lines                                      typescript
 it:daemon_missing_plugin_binary                          none
 it:daemon_plugin_bin_dir                                 rust
 it:daemon_plugin_discovery_failure                       none
-it:daemon_sigterm                                        typescript rust python gdscript go
+it:daemon_sigterm                                        none
 it:daemon_start_clears_dead_state                        typescript
 it:default_export_linking                                typescript rust python gdscript go
 it:dynamic_import_resolution                             typescript rust python gdscript go
@@ -49,12 +49,12 @@ it:gitignore_reevaluation                                typescript
 it:global_config_at_daemon_start                         none
 it:go_plugin_fingerprint                                 rust go
 it:handshake_independent_of_indexing                     typescript rust python gdscript go
-it:idle_lifecycle                                        typescript rust python gdscript go
+it:idle_lifecycle                                        none
 it:import_resolution                                     typescript rust python gdscript go
 it:incremental_embed_outside_lock                        typescript rust python gdscript go
 it:incremental_matches_full_reindex                      typescript rust go
 it:index_wait_progress                                   typescript rust python gdscript go
-it:last_used                                             typescript rust python gdscript go
+it:last_used                                             none
 it:layout                                                rust
 it:lazy_activation                                       typescript rust python gdscript go
 it:liveness_probe_log                                    none
@@ -69,7 +69,7 @@ it:namespace_import_resolution                           typescript rust python 
 it:nextest_wait_budgets                                  none
 it:offline_changes_reconcile                             typescript rust
 it:one_plugin_binary_missing                             rust python go
-it:orphaned_daemon                                       typescript rust python gdscript go
+it:orphaned_daemon                                       none
 it:overload_call_binding                                 typescript rust python gdscript go
 it:overload_call_resolution                              typescript rust python gdscript go
 it:overload_declaration_storage                          typescript
@@ -96,7 +96,7 @@ it:semantic_pass_trigger                                 typescript
 it:serving_while_indexing                                typescript rust python gdscript go
 it:shim_bootstrap                                        none
 it:shim_handle_inheritance                               typescript
-it:stale_index_invalidation                              typescript rust python gdscript go
+it:stale_index_invalidation                              none
 it:state_isolation                                       none
 it:structural_does_not_wait_for_embeddings               typescript rust python gdscript go
 it:superseded_collapsed_call                             typescript rust python gdscript go

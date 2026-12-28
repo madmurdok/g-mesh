@@ -114,10 +114,12 @@ use g_mesh_plugin_sdk::wire::CURRENT_PROTOCOL_VERSION;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-const SPAWN_LOG: &str = "spawns.log";
-const BULK_WALK_LOG: &str = "bulk-walks.log";
-const REQUEST_LOG: &str = "requests.log";
-const NOTIFICATION_LOG: &str = "notifications.log";
+/// The logs below live in `state/`, which the manifest tells the fingerprint to
+/// skip: a run's logs never change the plugin's build identity.
+const SPAWN_LOG: &str = "state/spawns.log";
+const BULK_WALK_LOG: &str = "state/bulk-walks.log";
+const REQUEST_LOG: &str = "state/requests.log";
+const NOTIFICATION_LOG: &str = "state/notifications.log";
 const FRAME_LOG: &str = "frames.log";
 const OPTIONS_FILE: &str = "fake-plugin.json";
 const HANDSHAKE_GATE: &str = "handshake.allow";
@@ -126,7 +128,7 @@ const INCOMPLETE_MARKER: &str = "incomplete-once.marker";
 const SEMANTIC_ANSWER: &str = "semantic-pass.json";
 const RESOLUTION_ANSWER: &str = "resolution-changed.json";
 const SEMANTIC_FIELDS: &str = "semantic-pass-fields.json";
-const SEMANTIC_PASS_LOG: &str = "semantic-passes.log";
+const SEMANTIC_PASS_LOG: &str = "state/semantic-passes.log";
 const SEMANTIC_PASS_GATED: &str = "semantic-pass.gated";
 const SEMANTIC_PASS_GATE_OPEN: &str = "semantic-pass.allow";
 const BULK_WALK_GATED: &str = "bulk-walk.gated";
@@ -232,6 +234,9 @@ fn fail(message: &str) -> ! {
 }
 
 fn append(path: &Path, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)

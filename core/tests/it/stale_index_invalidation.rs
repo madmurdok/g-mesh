@@ -7,10 +7,7 @@
 //! had changed since. The only way to see it is to do what a real project
 //! does - index once, keep the state directory, come back later with a build
 //! whose output would differ - so that is what this drives, over the real
-//! shim, daemon, plugin and bulk index.
-//!
-//! Requires the TypeScript plugin binary, which `cargo build --workspace`
-//! builds.
+//! shim, daemon, fake plugin and bulk index.
 
 use std::path::{Path, PathBuf};
 
@@ -31,23 +28,17 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
 /// One file importing another - the smallest graph whose `Incoming` walk is
 /// non-empty, and the exact shape that came back empty off the stale index.
-const FILES: [(&str, &str); 2] = [
-    (
-        "src/index.ts",
-        r#"import { connect } from "./db/connection.js";
-
-export function start(): number {
-  return connect();
-}
-"#,
-    ),
-    ("src/db/connection.ts", "export function connect(): number {\n  return 1;\n}\n"),
-];
+const FILES: [(&str, &str); 2] =
+    [("src/index.fk", "import src/db/connection.fk\nfn start\n"), ("src/db/connection.fk", "fn connect\n")];
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
@@ -58,7 +49,10 @@ impl Project {
     /// without one, which would put the stripped import edges back and race
     /// the query made right after the restart.
     fn new() -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project =
+            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
@@ -90,7 +84,7 @@ impl Project {
     fn stop(&self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
@@ -160,6 +154,7 @@ async fn importers_of_after(project: &Project, file_path: &str, wait_for_reconci
             .arg("mcp-shim")
             .current_dir(project.root())
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log);
     }))
     .expect("failed to spawn the shim");
@@ -254,8 +249,8 @@ async fn an_index_an_older_indexer_built_is_rebuilt_instead_of_answered_from() {
     let project = Project::new();
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "the cold-start index must answer this before anything is done to it"
     );
 
@@ -265,8 +260,8 @@ async fn an_index_an_older_indexer_built_is_rebuilt_instead_of_answered_from() {
     set_indexer_version(&project.index_path(), "0");
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "an index from an older indexer must be rebuilt from source, not trusted"
     );
 }
@@ -281,12 +276,12 @@ async fn an_index_an_older_indexer_built_is_rebuilt_instead_of_answered_from() {
 async fn an_index_this_indexer_built_is_taken_at_its_word_across_a_restart() {
     let project = Project::new();
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
 
     strip_import_edges(&project.index_path());
 
     assert!(
-        importers_of_reconciled(&project, "src/db/connection.ts").await.is_empty(),
+        importers_of_reconciled(&project, "src/db/connection.fk").await.is_empty(),
         "an index stamped with the current generation is not re-walked while its files are unchanged"
     );
 }
