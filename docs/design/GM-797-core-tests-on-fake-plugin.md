@@ -377,7 +377,7 @@ on the fake must catch; it must fail with the named test.
 
 | # | Revert (in production code) | Must fail |
 |---|---|---|
-| 1 | `bulk_index::run_with_progress`: skip `purge_language` after a failed language | `one_plugin_binary_missing` (fake root) |
+| 1 | `bulk_index::run_with_progress`: skip `purge_language` after a failed language | `daemon::bulk_index::tests::a_plugin_that_fails_mid_stream_has_its_committed_rows_purged` (lib); `one_plugin_binary_missing` does not catch it: a missing binary writes no rows, so there is nothing to purge |
 | 2 | `reconcile_since_index` (`core/src/daemon/plugin_host/reconcile.rs:487`): return without reconciling | `offline_changes_reconcile` |
 | 3 | `plugin_host::supervisor`: do not relaunch after an unexpected exit | `plugin_crash_recovery` |
 | 4 | `ingest::apply`: drop the `filesCreated` notification before routing a batch | `files_created_typescript` (toy import) |
