@@ -375,6 +375,43 @@ fn the_linked_index_answers_the_acceptance_criteria() {
     }
 }
 
+/// Each case of `conformance/cases/` (its own `project/` and `expect.toml`)
+/// answers every entry of its file under [`structural_3_4_0`]: no semantic
+/// pass runs, so every resolved row is the structural tier's and core's
+/// linker's, which pyright could not repair. A case is a small
+/// project of its own where its shape would clash with the main fixture's
+/// names.
+#[test]
+fn every_case_answers_its_own_expectations_structurally() {
+    structural_3_4_0()
+        .manifest_extra(query_tables())
+        .assert_cases_pass(concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/cases"));
+}
+
+/// `plugin.toml`'s query and linking tables, which [`PluginCheck::from_manifest`]
+/// does not write (`reexports` changes what the linker binds), re-serialized
+/// from the shipped file.
+fn query_tables() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml");
+    let text = std::fs::read_to_string(path).expect("plugin.toml is readable");
+    let shipped =
+        g_mesh_manifest::parse(&text).expect("plugin.toml parses").plugin.expect("plugin.toml has [plugin]");
+    let mut plugin = toml::map::Map::new();
+    for (table, value) in [
+        ("non_symbol_queries", shipped.non_symbol_queries),
+        ("symbol_query_prefixes", shipped.symbol_query_prefixes),
+        ("reexports", shipped.reexports),
+    ] {
+        if let Some(value) = value {
+            plugin.insert(table.to_string(), value);
+        }
+    }
+    assert!(plugin.contains_key("reexports"), "plugin.toml has no [plugin.reexports]");
+    let mut root = toml::map::Map::new();
+    root.insert("plugin".to_string(), toml::Value::Table(plugin));
+    toml::to_string(&toml::Value::Table(root)).expect("the tables re-serialize")
+}
+
 /// Without a semantic tier the structural results are the 3.4.0 results: every
 /// entry `expect.toml` leaves untagged still passes, and the three semantic
 /// ones report `Skip` rather than being quietly dropped.

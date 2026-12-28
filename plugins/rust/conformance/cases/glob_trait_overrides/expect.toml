@@ -1,0 +1,39 @@
+# A trait that reaches an impl's module only through a glob `use` is linked
+# by the structural tier alone: the impl's type to the trait, and each impl
+# method to the trait method it implements (the method-level edge
+# `find_callers`' `overrides` reads). One module per behaviour of
+# `docs/architecture/gm-537-rust-unresolved-trait-overrides.md`, section 5:
+#
+#   - `megaphone`: a glob of a module that only re-exports `shapes::Loud`;
+#   - `direct`: a glob of the declaring module;
+#   - `both`: globs of `one` and `two`, which both declare `Tr`, so neither
+#     is linked;
+#   - `named`: `use crate::one::Tr;` shadows `use crate::two::*;`.
+#
+# Control: make `Bodies::resolve_supertype` call `resolve_path` for every
+# clause (drop the `reaches_only_through_glob` arm): `megaphone` and
+# `direct` lose both edges.
+
+[[implementations]]
+symbol = "shapes::Loud::speak"
+expect = ["src/megaphone.rs:megaphone::<Megaphone as Loud>::speak"]
+
+[[implementations]]
+symbol = "shapes::Loud"
+expect = ["src/megaphone.rs:megaphone::Megaphone"]
+
+[[implementations]]
+symbol = "one::Tr::m"
+expect = ["src/direct.rs:direct::<Direct as Tr>::m", "src/named.rs:named::<Named as Tr>::m"]
+
+[[implementations]]
+symbol = "two::Tr::m"
+expect = []
+
+[[implementations]]
+symbol = "one::Tr"
+expect = ["src/direct.rs:direct::Direct", "src/named.rs:named::Named"]
+
+[[implementations]]
+symbol = "two::Tr"
+expect = []
