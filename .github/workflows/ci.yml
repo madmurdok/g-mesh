@@ -28,6 +28,13 @@ on:
         description: Run every test section whatever changed. A called run is always full.
         type: boolean
         default: true
+      # release.yml passes its RELEASE_SKIP_MACOS switch here. True drops the
+      # two macOS rows of `test` and the macOS row of `installer`, and marks
+      # the run partial (no `full-suite`). Push, PR and dispatch never set it.
+      skip_macos:
+        description: Leave out every macOS job. The run is then partial.
+        type: boolean
+        default: false
   # GM-343. Until this existed there was no way to ask CI anything without
   # pushing a commit, and no way to ask it of one platform - so every Windows
   # question through the 3.6.0 and 3.7.0 batches cost a four-platform matrix,
@@ -80,6 +87,7 @@ jobs:
           # Empty on push, pull_request and workflow_call - none of which take
           # inputs - so those all land on `all`, unchanged.
           TARGET: ${{ inputs.target || 'all' }}
+          SKIP_MACOS: ${{ inputs.skip_macos && 'true' || 'false' }}
         run: |
           set -euo pipefail
           # The same four rows release.yml builds. Kept in step with the
@@ -106,6 +114,19 @@ jobs:
               echo "Only \`$TARGET\` was tested. **This run says nothing about the other three platforms.**"
               echo
               echo "It was started with \`workflow_dispatch\` and a \`target\` input; an ordinary push runs all four."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$SKIP_MACOS" = true ]; then
+            include="$(printf '%s' "$include" | jq -c '[.[] | select(.target | endswith("-apple-darwin") | not)]')"
+            if [ "$(printf '%s' "$include" | jq 'length')" -eq 0 ]; then
+              echo "::error::skip_macos left no platform to test" >&2
+              exit 1
+            fi
+            partial=true
+            {
+              echo "## Partial run: no macOS"
+              echo
+              echo "The caller passed \`skip_macos\`, so neither macOS target was tested. **This run says nothing about macOS.**"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "include=$include" >> "$GITHUB_OUTPUT"
@@ -306,7 +327,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15]
+        os: ${{ fromJSON(inputs.skip_macos && '["ubuntu-22.04"]' || '["ubuntu-22.04","macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Run scripts/test-install.sh

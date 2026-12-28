@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Checks that a directory holds exactly the assets a complete four-target
-# release consists of - per target the main archive and one plugin asset per
+# Checks that a directory holds exactly the assets a complete release of
+# every target (all four unless G_MESH_RELEASE_TARGETS names fewer) consists of - per target the main archive and one plugin asset per
 # bundled language, each with its `.sha256` - then writes the combined `SHA256SUMS` that gets
 # published alongside them.
 #
@@ -12,6 +12,12 @@
 #                   `version` field of core/Cargo.toml). CI sets this from the
 #                   git tag, which is what turns "the tag and the crate version
 #                   disagree" into a failed release instead of a published one.
+#   G_MESH_RELEASE_TARGETS
+#                   the targets this release publishes, space-separated
+#                   (default: every target of `build-targets.sh --list`). Each
+#                   must be one of those; the assets of any other target are
+#                   then refused as unexpected. release.yml sets it from its
+#                   RELEASE_SKIP_MACOS switch.
 #
 # ---------------------------------------------------------------------------
 # WHY THIS IS A SCRIPT AND NOT A FEW LINES OF YAML
@@ -38,7 +44,8 @@
 #   - an unexpected archive: a leftover from another version means the
 #     directory is not one clean release
 #   - an archive count other than targets x (1 + published plugins), with both
-#     factors taken from build-targets.sh (`--list`, `--plugins`)
+#     factors taken from build-targets.sh (`--list` or G_MESH_RELEASE_TARGETS,
+#     `--plugins`)
 #   - a plugin asset that is not exactly `<language>/plugin.toml` plus the one
 #     binary that manifest's `command` names, whose manifest does not say
 #     `language = "<language>"`, or, for a bundled plugin (`--bundled`), whose
@@ -83,6 +90,35 @@ sha256_of() {
 
 version="$(bash "$REPO_ROOT/scripts/build-targets.sh" --version)"
 
+supported=()
+while IFS= read -r line; do
+	if [ -n "$line" ]; then
+		supported+=("$line")
+	fi
+done < <(bash "$REPO_ROOT/scripts/build-targets.sh" --list)
+[ ${#supported[@]} -gt 0 ] || die "build-targets.sh --list produced nothing"
+
+targets=()
+if [ -n "${G_MESH_RELEASE_TARGETS:-}" ]; then
+	for want in $G_MESH_RELEASE_TARGETS; do
+		found=""
+		for have in "${supported[@]}"; do
+			if [ "$want" = "$have" ]; then
+				found=1
+				break
+			fi
+		done
+		[ -n "$found" ] || die "G_MESH_RELEASE_TARGETS names '$want', which is not a target of build-targets.sh --list (${supported[*]})"
+		targets+=("$want")
+	done
+	[ ${#targets[@]} -gt 0 ] || die "G_MESH_RELEASE_TARGETS names no target"
+else
+	targets=("${supported[@]}")
+fi
+if [ ${#targets[@]} -lt ${#supported[@]} ]; then
+	log "releasing ${#targets[@]} of ${#supported[@]} targets: ${targets[*]}"
+fi
+
 # `mapfile` would be shorter but does not exist in bash 3.2, which is what
 # macOS ships and therefore what a local run of this script uses.
 expected=()
@@ -93,7 +129,7 @@ while IFS= read -r line; do
 	if [ -n "$line" ]; then
 		expected+=("$line")
 	fi
-done < <(bash "$REPO_ROOT/scripts/build-targets.sh" --asset-names)
+done < <(bash "$REPO_ROOT/scripts/build-targets.sh" --asset-names "${targets[@]}")
 
 [ ${#expected[@]} -gt 0 ] || die "build-targets.sh --asset-names produced nothing"
 
@@ -143,12 +179,6 @@ for archive in "${archives[@]}"; do
 	log "verified $archive ($actual_sum)"
 done
 
-targets=()
-while IFS= read -r line; do
-	if [ -n "$line" ]; then
-		targets+=("$line")
-	fi
-done < <(bash "$REPO_ROOT/scripts/build-targets.sh" --list)
 plugins=()
 while IFS= read -r line; do
 	if [ -n "$line" ]; then

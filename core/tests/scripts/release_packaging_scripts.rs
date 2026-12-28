@@ -797,12 +797,17 @@ fn write_fake_plugin(dir: &Path, lang: &str, target: &str) {
 /// one's from a stage the main archive does not carry. Needs `zip` for the
 /// Windows archive.
 fn fake_release_dist() -> tempfile::TempDir {
+    fake_release_dist_for(&build_targets_query(&["--list"]))
+}
+
+/// `fake_release_dist` holding only the assets of `targets`.
+fn fake_release_dist_for(targets: &[String]) -> tempfile::TempDir {
     let dist = tempfile::tempdir().expect("failed to create a scratch dist");
     let work = tempfile::tempdir().expect("failed to create a scratch stage root");
     let plugins = build_targets_query(&["--plugins"]);
     let bundled = build_targets_query(&["--bundled"]);
-    for target in build_targets_query(&["--list"]) {
-        let stem = main_stem(&target);
+    for target in targets {
+        let stem = main_stem(target);
         let stage = work.path().join(&stem);
         let optional_stage = work.path().join("optional").join(&stem);
         let core = if target.contains("-windows-") { "g-mesh.exe" } else { "g-mesh" };
@@ -810,12 +815,12 @@ fn fake_release_dist() -> tempfile::TempDir {
         for lang in &plugins {
             let plugins_dir =
                 if bundled.contains(lang) { stage.join("plugins") } else { optional_stage.join("plugins") };
-            write_fake_plugin(&plugins_dir, lang, &target);
-            let asset = plugin_asset_name(lang, &target);
+            write_fake_plugin(&plugins_dir, lang, target);
+            let asset = plugin_asset_name(lang, target);
             tar_gz(&dist.path().join(&asset), &plugins_dir, lang);
             write_sha256(dist.path(), &asset);
         }
-        let archive = main_archive_name(&target);
+        let archive = main_archive_name(target);
         if target.contains("-windows-") {
             bash_ok(
                 r#"cd "$1" && zip -qr "$2" "$3""#,
@@ -842,13 +847,29 @@ fn repack_plugin_asset(dist: &Path, lang: &str, target: &str, edit: impl FnOnce(
 }
 
 fn run_prepare(dist: &Path) -> Output {
-    Command::new("bash")
+    prepare_command(dist).output().expect("failed to run bash")
+}
+
+/// `run_prepare` with `G_MESH_RELEASE_TARGETS` set to `targets`.
+fn run_prepare_for(dist: &Path, targets: &str) -> Output {
+    prepare_command(dist).env("G_MESH_RELEASE_TARGETS", targets).output().expect("failed to run bash")
+}
+
+fn prepare_command(dist: &Path) -> Command {
+    let mut command = Command::new("bash");
+    command
         .arg(repo_root().join("scripts/prepare-release-assets.sh"))
         .arg(dist)
         .env("G_MESH_VERSION", FAKE_VERSION)
         .env("COPYFILE_DISABLE", "1")
-        .output()
-        .expect("failed to run bash")
+        .env_remove("G_MESH_RELEASE_TARGETS");
+    command
+}
+
+/// The targets of `--list` that are not macOS, as release.yml's
+/// `RELEASE_SKIP_MACOS` leaves them.
+fn non_macos_targets() -> Vec<String> {
+    build_targets_query(&["--list"]).into_iter().filter(|t| !t.ends_with("-apple-darwin")).collect()
 }
 
 fn assert_prepare_refuses(dist: &Path, message: &str) {
@@ -1066,6 +1087,76 @@ fn prepare_release_assets_blesses_a_complete_release_with_plugin_assets() {
             );
         }
     }
+}
+
+/// `G_MESH_RELEASE_TARGETS` narrows the release: a dist holding only the
+/// named targets is blessed, counted and summed for those targets alone.
+///
+/// Control: ignore `G_MESH_RELEASE_TARGETS` (always use `--list`) - the macOS
+/// assets are missing and this fails.
+#[test]
+fn prepare_release_assets_blesses_a_release_of_only_the_named_targets() {
+    let targets = non_macos_targets();
+    assert_eq!(targets.len(), 2, "{targets:?}");
+    let plugins = build_targets_query(&["--plugins"]);
+    let dist = fake_release_dist_for(&targets);
+    let output = run_prepare_for(dist.path(), &targets.join(" "));
+    assert!(output.status.success(), "{}", describe(&output));
+    let archives = targets.len() * (1 + plugins.len());
+    assert!(
+        stdout_of(&output).contains(&format!(
+            "{} target(s) x (1 + {} plugin(s)) = {archives} archives",
+            targets.len(),
+            plugins.len()
+        )),
+        "{}",
+        describe(&output)
+    );
+    let sums = fs::read_to_string(dist.path().join("SHA256SUMS")).unwrap();
+    assert_eq!(sums.lines().count(), archives, "{sums}");
+    assert!(!sums.contains("-apple-darwin"), "{sums}");
+}
+
+/// Without `G_MESH_RELEASE_TARGETS` a release is every target: the same
+/// two-target dist is refused.
+///
+/// Control: default `G_MESH_RELEASE_TARGETS` to the non-macOS targets - this
+/// dist is blessed and this fails.
+#[test]
+fn prepare_release_assets_refuses_a_release_missing_a_target_by_default() {
+    let dist = fake_release_dist_for(&non_macos_targets());
+    assert_prepare_refuses(dist.path(), "missing release asset: g-mesh-v");
+}
+
+/// A target left out by `G_MESH_RELEASE_TARGETS` is not part of the release:
+/// its assets in the directory are refused.
+///
+/// Control: replace the unexpected-file `die` with `true` - this release is
+/// blessed and this fails.
+#[test]
+fn prepare_release_assets_refuses_assets_of_a_target_left_out() {
+    let dist = fake_release_dist();
+    let output = run_prepare_for(dist.path(), &non_macos_targets().join(" "));
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert!(stderr_of(&output).contains("unexpected file in"), "{}", describe(&output));
+    assert!(stderr_of(&output).contains("-apple-darwin"), "{}", describe(&output));
+}
+
+/// A name in `G_MESH_RELEASE_TARGETS` that `--list` does not know is refused
+/// before any file is looked at.
+///
+/// Control: drop the membership check - the release fails later on a missing
+/// asset with another message, and this fails.
+#[test]
+fn prepare_release_assets_refuses_an_unknown_release_target() {
+    let dist = fake_release_dist();
+    let output = run_prepare_for(dist.path(), "x86_64-unknown-linux-gnu riscv64-unknown-linux-gnu");
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert!(
+        stderr_of(&output).contains("G_MESH_RELEASE_TARGETS names 'riscv64-unknown-linux-gnu'"),
+        "{}",
+        describe(&output)
+    );
 }
 
 /// Behaviour 13: a missing plugin asset is refused by name.
@@ -1513,14 +1604,14 @@ fn position(haystack: &str, needle: &str) -> usize {
 }
 
 /// `publish` runs only on a version tag, and only when
-/// every `build` leg succeeded.
+/// every `build` leg succeeded (every row `release-targets` gave it).
 ///
 /// Control: drop `&& startsWith(github.ref, 'refs/tags/v')` - this fails.
 #[test]
 fn the_publish_job_runs_only_for_a_version_tag_once_every_build_succeeded() {
     let workflow = release_workflow();
     let job = job_block(&workflow, "publish");
-    assert!(job.contains("\n    needs: build\n"), "publish no longer needs build:\n{job}");
+    assert!(job.contains("\n    needs: [build, release-targets]\n"), "publish no longer needs build:\n{job}");
     assert!(
         job.contains(
             "\n    if: ${{ !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}\n"
