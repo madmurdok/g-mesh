@@ -36,6 +36,7 @@ PREFIX = {
     "excalidraw": "exc",
     "lovecraft-td": "ltd",
     "pixelorama": "pxo",
+    "nest": "nest",
 }
 LANGUAGE = {
     "ripgrep": "rust",
@@ -46,6 +47,7 @@ LANGUAGE = {
     "excalidraw": "typescript",
     "lovecraft-td": "gdscript",
     "pixelorama": "gdscript",
+    "nest": "typescript",
 }
 
 

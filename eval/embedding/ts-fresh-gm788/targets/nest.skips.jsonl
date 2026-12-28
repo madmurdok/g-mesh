@@ -1,0 +1,1 @@
+{"n": 10, "qualifiedName": "REJECTED_BY_PIPES", "reason": "five identical copies (core, node, express, fastify) of the same module-private symbol constant; the expected set would exceed three"}
