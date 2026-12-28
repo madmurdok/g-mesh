@@ -454,8 +454,10 @@ fn alias_to(dir: &str) -> String {
     alias_tsconfig(&format!(r#"{{"@app/*":["src/{dir}/*"]}}"#))
 }
 
+/// A tsconfig whose `extends` is `entry`, JSON-escaped (a Windows path's
+/// backslashes included).
 fn extends(entry: &str) -> String {
-    format!(r#"{{"extends":"{entry}"}}"#)
+    serde_json::json!({ "extends": entry }).to_string()
 }
 
 /// [`CONFIG_IMPORTERS`], both alias targets, a root `package.json`, the
