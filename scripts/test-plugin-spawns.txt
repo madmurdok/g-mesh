@@ -43,26 +43,26 @@ it:embedding_generation_pipeline                         typescript
 it:embedding_peak_memory                                 none
 it:files_created_python                                  python
 it:files_created_typescript                              typescript
-it:first_query_after_walk                                typescript rust python gdscript go
+it:first_query_after_walk                                none
 it:generic_reference_resolution                          typescript rust python gdscript go
 it:gitignore_reevaluation                                typescript
 it:global_config_at_daemon_start                         none
 it:go_plugin_fingerprint                                 rust go
-it:handshake_independent_of_indexing                     typescript rust python gdscript go
+it:handshake_independent_of_indexing                     none
 it:idle_lifecycle                                        none
 it:import_resolution                                     typescript rust python gdscript go
 it:incremental_embed_outside_lock                        typescript rust python gdscript go
 it:incremental_matches_full_reindex                      typescript rust go
-it:index_wait_progress                                   typescript rust python gdscript go
+it:index_wait_progress                                   none
 it:last_used                                             none
 it:layout                                                none
-it:lazy_activation                                       typescript rust python gdscript go
+it:lazy_activation                                       none
 it:liveness_probe_log                                    none
 it:log_line_atomic                                       none
 it:mcp_e2e                                               typescript rust python gdscript go
 it:module_boundaries                                     none
 it:module_tree_refresh_rust                              rust
-it:multi_project_front                                   typescript rust python gdscript go
+it:multi_project_front                                   none
 it:named_glob_shadowing                                  rust
 it:namespace_import_after_init                           typescript rust python gdscript go
 it:namespace_import_resolution                           typescript rust python gdscript go
@@ -87,18 +87,18 @@ it:python_without_pyright                                python
 it:reexport_linking                                      typescript rust python gdscript go
 it:reexport_member_linking                               rust python
 it:repeated_edits_through_a_warm_plugin                  typescript rust python gdscript go
-it:replay_progress                                       typescript rust python gdscript go
+it:replay_progress                                       none
 it:rust_block_use_imports                                rust
 it:rust_enum_variants                                    rust
 it:rust_glob_trait_overrides                             rust
 it:rust_python_qualified_paths                           rust python
 it:semantic_pass_trigger                                 none
-it:serving_while_indexing                                typescript rust python gdscript go
+it:serving_while_indexing                                none
 it:shim_bootstrap                                        none
 it:shim_handle_inheritance                               none
 it:stale_index_invalidation                              none
 it:state_isolation                                       none
-it:structural_does_not_wait_for_embeddings               typescript rust python gdscript go
+it:structural_does_not_wait_for_embeddings               none
 it:superseded_collapsed_call                             typescript rust python gdscript go
 it:symlink_table_routing                                 none
 it:typescript_grammar_routing                            typescript

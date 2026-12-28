@@ -31,14 +31,14 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-/// One TS file with three top-level declarations, so "the full outline" is a
-/// list a partial or empty index cannot fake.
-const FILES: [(&str, &str); 1] = [(
-    "src/index.ts",
-    "export function connect(): number {\n  return 1;\n}\n\nexport class Pool {}\n\nexport const size = 3;\n",
-)];
+/// The language of the fake plugin the projects discover.
+const FAKE_LANGUAGE: &str = "fake";
 
-/// The names `get_file_outline` must return for `src/index.ts`, in source
+/// One toy file with three top-level declarations, so "the full outline" is a
+/// list a partial or empty index cannot fake.
+const FILES: [(&str, &str); 1] = [("src/index.fk", "fn connect\n\nfn Pool\n\nfn size\n")];
+
+/// The names `get_file_outline` must return for `src/index.fk`, in source
 /// order.
 const FULL_OUTLINE: [&str; 3] = ["connect", "Pool", "size"];
 
@@ -46,13 +46,17 @@ struct Project {
     dir: tempfile::TempDir,
     /// Outside the project root, so writing it cannot feed the watcher.
     log_dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn empty() -> Self {
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             log_dir: tempfile::tempdir().expect("failed to create a temp log directory"),
+            plugins,
         }
     }
 
@@ -90,6 +94,7 @@ impl Project {
         let init = std::process::Command::new(BIN)
             .arg("init")
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
             .output()
@@ -121,6 +126,7 @@ impl Project {
     async fn connect(&self, env: &[(&str, &std::ffi::OsStr)]) -> RunningService<RoleClient, ()> {
         let root = self.root().to_path_buf();
         let log = self.log();
+        let plugins_env = (self.plugins.env().0, self.plugins.env().1.as_os_str().to_os_string());
         let env: Vec<(String, std::ffi::OsString)> =
             env.iter().map(|(key, value)| (key.to_string(), value.to_os_string())).collect();
         let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
@@ -130,6 +136,7 @@ impl Project {
                 .current_dir(&root)
                 .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_env.0, &plugins_env.1)
                 // No real model: keeps the embedding backfill pass a no-op, so
                 // nothing here depends on this machine's model cache.
                 .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
@@ -146,7 +153,7 @@ impl Drop for Project {
     fn drop(&mut self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
@@ -255,7 +262,7 @@ async fn first_structural_call_blocks_and_answers_fully() {
     let client = project.connect(&[]).await;
     assert!(!project.bulk_indexed(), "sanity: nothing may have walked the project before the first call");
 
-    let outline = body(&call(&client, "get_file_outline", json!({ "file_path": "src/index.ts" })).await);
+    let outline = body(&call(&client, "get_file_outline", json!({ "file_path": "src/index.fk" })).await);
     let names: Vec<&str> = outline["results"]
         .as_array()
         .unwrap_or_else(|| panic!("an outline has a results array: {outline}"))
@@ -388,26 +395,40 @@ async fn an_incomplete_index_says_so() {
 }
 
 /// D2's failure path: a walk that fails - here, a plugin binary that was
-/// never built (`common::missing_workspace_binary_plugin_root`) - is that
-/// call's tool error carrying the hint, the session survives it, and once
-/// the cause is fixed the next call retries the walk and answers.
+/// never built (`point_at_a_missing_binary`) - is that call's tool error
+/// carrying the hint, the session survives it, and once the cause is fixed
+/// the next call retries the walk and answers.
 ///
 /// The fix is a stand-in plugin written where the missing binary should be:
-/// a shell script that answers `--bulk-index` with a fixed NDJSON stream, so
+/// a shell script that hands its arguments to the fake plugin binary, so
 /// Unix only.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_walk_is_a_tool_error_and_is_retried() {
-    use g_mesh::testkit::protocol::types::{
-        EdgeKind, NodeKind, Position, Range, SourceTier, Visibility, WireEdge, WireNode,
-    };
     use std::os::unix::fs::PermissionsExt;
 
     let project = Project::empty();
-    std::fs::write(project.root().join("greet.py"), "def greet():\n    return 1\n")
-        .expect("failed to write a fixture file");
-    let (plugin_root, binary) = common::missing_workspace_binary_plugin_root();
-    let client = project.connect(&[("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugin_root.path().as_os_str())]).await;
+    std::fs::write(project.root().join("greet.fk"), "fn greet\n").expect("failed to write a fixture file");
+    let plugin_dir = project.plugins.root().join(FAKE_LANGUAGE);
+    let shared = g_mesh::test_plugin::point_at_a_missing_binary(&plugin_dir);
+    // A name of this test's own, so the stand-in written below never lands on
+    // the path other tests' missing binary shares.
+    let binary = shared.with_file_name("g-mesh-fake-plugin-never-built-lazy-activation");
+    let manifest_path = plugin_dir.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).expect("failed to read the manifest");
+    std::fs::write(
+        &manifest_path,
+        manifest.replace("g-mesh-fake-plugin-never-built", "g-mesh-fake-plugin-never-built-lazy-activation"),
+    )
+    .expect("failed to rewrite the manifest");
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _stand_in = RemoveOnDrop(binary.clone());
+    let client = project.connect(&[]).await;
 
     let failed = call(&client, "find_definition", json!({ "symbol_name": "greet" })).await;
     assert_eq!(failed.is_error, Some(true), "a failed walk must be a tool error: {}", text(&failed));
@@ -420,59 +441,10 @@ async fn a_failed_walk_is_a_tool_error_and_is_retried() {
 
     client.list_tools(None).await.expect("the session must survive a failed walk");
 
-    // The fix: a plugin that walks `greet.py` into one file and one function.
-    let range = Range { start: Position { line: 0, col: 0 }, end: Position { line: 1, col: 12 } };
-    let node = |id: &str, kind: NodeKind, name: &str| WireNode {
-        id: id.to_string(),
-        kind,
-        name: name.to_string(),
-        qualified_name: name.to_string(),
-        file_path: "greet.py".to_string(),
-        range,
-        signature: None,
-        visibility: Visibility::Public,
-        doc_comment: None,
-        language: "python".to_string(),
-        native_kind: None,
-        has_syntax_errors: false,
-        generated: false,
-        declarations: None,
-        container: None,
-        container_parent: None,
-        target: None,
-        alias_paths: Vec::new(),
-        untyped_calls: Vec::new(),
-        qualified_path: None,
-    };
-    let defines = WireEdge {
-        id: "greet.py->greet".to_string(),
-        from_id: "greet.py".to_string(),
-        to_id: "greet.py#greet".to_string(),
-        kind: EdgeKind::Defines,
-        source: SourceTier::Syntactic,
-        engine: "fixture".to_string(),
-        resolved: true,
-        to_declaration: None,
-        specifier: None,
-    };
-    let stream = [
-        serde_json::to_string(&node("greet.py", NodeKind::File, "greet.py")).unwrap(),
-        serde_json::to_string(&node("greet.py#greet", NodeKind::Function, "greet")).unwrap(),
-        serde_json::to_string(&defines).unwrap(),
-    ]
-    .join("\n")
-        + "\n";
-    let stream_file = plugin_root.path().join("walk.ndjson");
-    std::fs::write(&stream_file, stream).expect("failed to write the stand-in walk");
-    std::fs::create_dir_all(binary.parent().unwrap()).expect("failed to create the binary's directory");
-    std::fs::write(
-        &binary,
-        format!(
-            "#!/bin/sh\ncase \"$1\" in --bulk-index) cat '{}'; exit 0;; esac\nexit 1\n",
-            stream_file.display()
-        ),
-    )
-    .expect("failed to write the stand-in plugin");
+    // The fix: a plugin that walks `greet.fk` into one file and one function.
+    let fake = binary.parent().unwrap().join("g-mesh-fake-plugin");
+    std::fs::write(&binary, format!("#!/bin/sh\nexec '{}' \"$@\"\n", fake.display()))
+        .expect("failed to write the stand-in plugin");
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
         .expect("failed to make the stand-in plugin executable");
 
@@ -508,7 +480,7 @@ async fn a_panicking_embedding_pass_does_not_fail_structural_tools() {
         .connect(&[(g_mesh::testkit::embedding::backfill::PANIC_ENV, std::ffi::OsStr::new("1"))])
         .await;
 
-    let outline = body(&call(&client, "get_file_outline", json!({ "file_path": "src/index.ts" })).await);
+    let outline = body(&call(&client, "get_file_outline", json!({ "file_path": "src/index.fk" })).await);
     let names: Vec<&str> = outline["results"]
         .as_array()
         .unwrap_or_else(|| panic!("an outline has a results array: {outline}"))
@@ -559,7 +531,7 @@ async fn a_panicking_embedding_pass_does_not_fail_structural_tools() {
     // A second call must also answer, not error: the phase settled to
     // `Ready` above (never `Failed`), so nothing here is still owed and
     // nothing is retried.
-    let again = call(&client, "get_file_outline", json!({ "file_path": "src/index.ts" })).await;
+    let again = call(&client, "get_file_outline", json!({ "file_path": "src/index.fk" })).await;
     assert_ne!(
         again.is_error,
         Some(true),

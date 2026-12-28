@@ -3,8 +3,8 @@
 //! `select_project` switches the session to the chosen project's own daemon
 //! (slice 5, D11 step 3).
 //!
-//! The fixture root holds `a/` (a `.git` directory and `a.ts`), `b/` (`.git`
-//! and `b.ts`) and `c/` (`go.mod`), with no marker of its own.
+//! The fixture root holds `a/` (a `.git` directory and `a.fk`), `b/` (`.git`
+//! and `b.fk`) and `c/` (`go.mod`), with no marker of its own.
 
 use std::path::{Path, PathBuf};
 
@@ -36,26 +36,30 @@ const INDEX_TOOLS: [&str; 8] = [
     "search_code",
 ];
 
+/// The language of the fake plugin the projects discover.
+const FAKE_LANGUAGE: &str = "fake";
+
 struct Folder {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Folder {
     fn new() -> Self {
+        let plugins = common::FakePlugins::new();
+        g_mesh::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         let dir = tempfile::tempdir().expect("failed to create a temp folder");
         let root = dir.path();
-        for (path, contents) in [
-            ("a/a.ts", "export const a = 1;\n"),
-            ("b/b.ts", "export const b = 2;\n"),
-            ("c/go.mod", "module example.com/c\n\ngo 1.22\n"),
-        ] {
+        for (path, contents) in
+            [("a/a.fk", "fn a\n"), ("b/b.fk", "fn b\n"), ("c/go.mod", "module example.com/c\n\ngo 1.22\n")]
+        {
             let full = root.join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(full, contents).unwrap();
         }
         std::fs::create_dir_all(root.join("a/.git")).unwrap();
         std::fs::create_dir_all(root.join("b/.git")).unwrap();
-        Self { dir }
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -93,6 +97,7 @@ impl Folder {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&dir)
+                .env(self.plugins.env().0, self.plugins.env().1)
                 .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 // No real model: keeps the embedding backfill pass a no-op.
                 .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
@@ -122,7 +127,7 @@ impl Drop for Folder {
             }
             for path in [
                 StateDir::of(&dir).map(|sd| sd.pid_file()),
-                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
             ]
             .into_iter()
             .flatten()
@@ -209,7 +214,7 @@ async fn a_folder_of_projects_is_served_by_the_front() {
     assert!(text.contains("none is selected"), "{text}");
     assert!(text.contains("one of: a, b, c"), "{text}");
 
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "b/b.ts" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "b/b.fk" })).await;
     assert_eq!(outline.is_error, Some(true));
     let text = text_of(&outline);
     assert!(text.contains("lies in 'b'"), "the file_path hint must name b:\n{text}");
@@ -310,11 +315,11 @@ async fn selecting_a_project_switches_the_session() {
     let client = folder.connect(None).await;
 
     guidance_of(&select(&client, "b").await, &folder.sub("b"));
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "b.ts" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "b.fk" })).await;
     assert_eq!(
         outline_names(&outline),
         Some(vec!["b".to_string()]),
-        "b.ts's outline must come from b's daemon:\n{}",
+        "b.fk's outline must come from b's daemon:\n{}",
         text_of(&outline)
     );
     assert_eq!(
@@ -408,7 +413,7 @@ async fn reselecting_the_same_project_refreshes_its_guidance() {
 
     let first = guidance_of(&select(&client, "b").await, &b);
     assert!(first.contains("Not indexed yet"), "{first}");
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "b.ts" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "b.fk" })).await;
     assert_eq!(outline_names(&outline), Some(vec!["b".to_string()]), "{}", text_of(&outline));
     common::wait_for("b's index to record a completed walk", common::startup_timeout(), || bulk_indexed(&b));
 
@@ -420,7 +425,7 @@ async fn reselecting_the_same_project_refreshes_its_guidance() {
 }
 
 /// Selecting another project switches to it: the switch serves `a`, and a
-/// call naming `a` reaches `a`'s daemon, which does not know `b.ts`. Two
+/// call naming `a` reaches `a`'s daemon, which does not know `b.fk`. Two
 /// distinct selections contest the connection (D3 of GM-571), so a call
 /// without `project` is refused, naming both in order and suggesting the
 /// latest.
@@ -435,7 +440,7 @@ async fn reselecting_switches_again() {
     guidance_of(&select(&client, "b").await, &folder.sub("b"));
     guidance_of(&select(&client, "a").await, &folder.sub("a"));
 
-    let bare = call(&client, "get_file_outline", json!({ "file_path": "a.ts" })).await;
+    let bare = call(&client, "get_file_outline", json!({ "file_path": "a.fk" })).await;
     assert_eq!(bare.is_error, Some(true), "a contested call without project is refused: {}", text_of(&bare));
     assert!(
         text_of(&bare).contains("(b, then a)") && text_of(&bare).contains("e.g. \"a\""),
@@ -443,13 +448,13 @@ async fn reselecting_switches_again() {
         text_of(&bare)
     );
 
-    let a = call(&client, "get_file_outline", json!({ "file_path": "a.ts", "project": "a" })).await;
+    let a = call(&client, "get_file_outline", json!({ "file_path": "a.fk", "project": "a" })).await;
     assert_eq!(outline_names(&a), Some(vec!["a".to_string()]), "{}", text_of(&a));
-    let b = call(&client, "get_file_outline", json!({ "file_path": "b.ts", "project": "a" })).await;
+    let b = call(&client, "get_file_outline", json!({ "file_path": "b.fk", "project": "a" })).await;
     let names = outline_names(&b);
     assert!(
         names.as_ref().is_none_or(|names| names.is_empty()),
-        "b.ts must be unknown to a's daemon, got {names:?}:\n{}",
+        "b.fk must be unknown to a's daemon, got {names:?}:\n{}",
         text_of(&b)
     );
     assert!(!text_of(&b).contains("none is selected"), "the call must reach a's daemon:\n{}", text_of(&b));
@@ -523,7 +528,7 @@ async fn progress_passes_through_after_a_switch() {
     guidance_of(&select(&client, "b").await, &folder.sub("b"));
     let call = tokio::spawn({
         let peer = client.peer().clone();
-        let arguments = json!({ "file_path": "b.ts" }).as_object().cloned().unwrap();
+        let arguments = json!({ "file_path": "b.fk" }).as_object().cloned().unwrap();
         async move {
             peer.call_tool(CallToolRequestParams::new("get_file_outline").with_arguments(arguments)).await
         }
@@ -567,10 +572,11 @@ async fn the_front_names_the_projects_already_indexed() {
 
 /// `g-mesh init` in `dir`, which builds that project's index without a
 /// daemon.
-fn init_in(dir: &Path) {
+fn init_in(folder: &Folder, dir: &Path) {
     let init = std::process::Command::new(BIN)
         .arg("init")
         .current_dir(dir)
+        .env(folder.plugins.env().0, folder.plugins.env().1)
         .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .output()
@@ -588,8 +594,8 @@ fn init_in(dir: &Path) {
 async fn the_front_does_not_mark_an_index_of_another_generation() {
     let folder = Folder::new();
     let (a, b) = (folder.sub("a"), folder.sub("b"));
-    init_in(&a);
-    init_in(&b);
+    init_in(&folder, &a);
+    init_in(&folder, &b);
     assert!(bulk_indexed(&a) && bulk_indexed(&b), "sanity: `g-mesh init` must have walked a and b");
     rusqlite::Connection::open(project_dir(&b).unwrap().join("index.db"))
         .and_then(|db| db.execute("UPDATE meta SET indexer_version = 'stale' WHERE id = 1", []))
@@ -616,11 +622,13 @@ async fn the_switch_log_line_names_where_the_project_came_from() {
 
     let folder = Folder::new();
     let root = folder.root().to_path_buf();
+    let plugins_env = (folder.plugins.env().0, folder.plugins.env().1.as_os_str().to_os_string());
     let (transport, stderr) = TokioChildProcess::builder(Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&root)
+            .env(plugins_env.0, &plugins_env.1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
@@ -661,11 +669,11 @@ async fn reindexing_one_project_leaves_the_front_and_other_projects_alone() {
     let folder = Folder::new();
     let client = folder.connect(None).await;
     guidance_of(&select(&client, "a").await, &folder.sub("a"));
-    let before = call(&client, "get_file_outline", json!({ "file_path": "a.ts" })).await;
+    let before = call(&client, "get_file_outline", json!({ "file_path": "a.fk" })).await;
     assert_eq!(outline_names(&before), Some(vec!["a".to_string()]), "{}", text_of(&before));
     let other = folder.connect(None).await;
     guidance_of(&select(&other, "b").await, &folder.sub("b"));
-    let b_before = call(&other, "get_file_outline", json!({ "file_path": "b.ts" })).await;
+    let b_before = call(&other, "get_file_outline", json!({ "file_path": "b.fk" })).await;
     assert_eq!(outline_names(&b_before), Some(vec!["b".to_string()]), "{}", text_of(&b_before));
 
     let pid_of = |dir: &Path| {
@@ -678,6 +686,7 @@ async fn reindexing_one_project_leaves_the_front_and_other_projects_alone() {
         std::process::Command::new(BIN)
             .arg("reindex")
             .current_dir(folder.sub("a"))
+            .env(folder.plugins.env().0, folder.plugins.env().1)
             .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
             .output()
             .expect("failed to run `g-mesh reindex`")
@@ -691,7 +700,7 @@ async fn reindexing_one_project_leaves_the_front_and_other_projects_alone() {
         assert_eq!(pid_of(&dir), pid, "{what} must not be replaced");
     }
 
-    let after = call(&client, "get_file_outline", json!({ "file_path": "a.ts" })).await;
+    let after = call(&client, "get_file_outline", json!({ "file_path": "a.fk" })).await;
     let texts = texts_of(&after);
     assert_eq!(texts.first(), Some(&"g-mesh: answered from project a."), "{texts:?}");
     assert!(
@@ -700,7 +709,7 @@ async fn reindexing_one_project_leaves_the_front_and_other_projects_alone() {
     );
     assert_eq!(outline_names(&after), Some(vec!["a".to_string()]), "{texts:?}");
 
-    let b_after = call(&other, "get_file_outline", json!({ "file_path": "b.ts" })).await;
+    let b_after = call(&other, "get_file_outline", json!({ "file_path": "b.fk" })).await;
     assert_eq!(texts_of(&b_after).len(), 2, "b did not restart: {:?}", texts_of(&b_after));
 
     client.cancel().await.expect("failed to shut the client down");
@@ -722,9 +731,9 @@ async fn a_project_created_after_the_session_started_is_selectable_and_routable(
     let client = folder.connect(None).await;
     let d = folder.sub("d");
     std::fs::create_dir_all(d.join(".git")).unwrap();
-    std::fs::write(d.join("d.ts"), "export const d = 4;\n").unwrap();
+    std::fs::write(d.join("d.fk"), "fn d\n").unwrap();
 
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "d.ts", "project": "d" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "d.fk", "project": "d" })).await;
     assert_eq!(outline_names(&outline), Some(vec!["d".to_string()]), "{}", text_of(&outline));
     let texts = texts_of(&outline);
     assert_eq!(texts.first(), Some(&"g-mesh: answered from project d."), "{}", text_of(&outline));
@@ -737,7 +746,7 @@ async fn a_project_created_after_the_session_started_is_selectable_and_routable(
     );
 
     guidance_of(&select(&client, "d").await, &d);
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "d.ts" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "d.fk" })).await;
     assert_eq!(outline_names(&outline), Some(vec!["d".to_string()]), "{}", text_of(&outline));
     assert_eq!(
         texts_of(&outline).len(),
