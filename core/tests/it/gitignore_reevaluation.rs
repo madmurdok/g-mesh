@@ -1,8 +1,8 @@
 //! A `.gitignore` edit re-evaluates what is indexed without a daemon
 //! restart (docs/architecture/gm-508-gitignore-reevaluation.md, section 6).
 //!
-//! The whole stack - shim, daemon, watcher, the real TypeScript plugin - over
-//! a temp project. Each test edits, creates or deletes a `.gitignore` while
+//! The whole stack - shim, daemon, watcher, a toy-language fake plugin
+//! (`.fk`) - over a temp project. Each test edits, creates or deletes a `.gitignore` while
 //! the daemon serves, then polls the index file until the graph reflects the
 //! new rules: the un-ignored files' nodes are there and an import of them
 //! resolves (the plugin's presence set saw them), or the newly ignored files'
@@ -11,8 +11,7 @@
 //! Polls are hang guards, not timing claims. Before any edit, a probe file is
 //! written and awaited in the index, so the watcher is known to be live.
 //!
-//! Requires the TypeScript plugin binary (`cargo build --workspace`) and its
-//! `node_modules` (`npm ci` in plugins/typescript).
+//! Requires the fake plugin binary (`cargo build --workspace`).
 #![cfg(unix)]
 
 use std::fs;
@@ -34,37 +33,29 @@ use crate::common::Lifeline;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
 /// How long a change gets to reach the index: a deadlock guard well above a
-/// debounce window plus a TypeScript reindex of a handful of files.
+/// debounce window plus a reindex of a handful of files.
 const CHANGE_DEADLINE: Duration = Duration::from_secs(120);
 
+/// The fake plugin's language.
+const LANGUAGE: &str = "fake";
+
 /// The project, and outside it (so writes there cannot feed the watcher) the
-/// plugin root linking only the checked-in TypeScript plugin and the daemon
-/// log.
+/// plugin root holding only the fake plugin, and the daemon log.
 struct Harness {
     project: tempfile::TempDir,
     aux: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Harness {
     fn new() -> Self {
-        let harness = Self { project: tempfile::tempdir().unwrap(), aux: tempfile::tempdir().unwrap() };
-        let plugins = harness.plugins_root();
-        fs::create_dir_all(&plugins).unwrap();
-        let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript");
-        std::os::unix::fs::symlink(
-            checkout.canonicalize().expect("the checked-in TypeScript plugin directory"),
-            plugins.join("typescript"),
-        )
-        .unwrap();
-        harness
+        let plugins = common::FakePlugins::new();
+        plugins.toy(LANGUAGE, ".fk");
+        Self { project: tempfile::tempdir().unwrap(), aux: tempfile::tempdir().unwrap(), plugins }
     }
 
     fn root(&self) -> &Path {
         self.project.path()
-    }
-
-    fn plugins_root(&self) -> PathBuf {
-        self.aux.path().join("plugins")
     }
 
     fn log(&self) -> PathBuf {
@@ -89,7 +80,8 @@ impl Harness {
     /// proves the watcher routes saves by awaiting a probe file's node.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
         let root = self.root().to_path_buf();
-        let (log, plugins) = (self.log(), self.plugins_root());
+        let log = self.log();
+        let (plugins_key, plugins) = (self.plugins.env().0, self.plugins.env().1.to_path_buf());
         let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
             cmd.lifeline();
             cmd.kill_on_drop(true)
@@ -97,7 +89,7 @@ impl Harness {
                 .current_dir(&root)
                 .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
-                .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+                .env(plugins_key, &plugins)
                 // No real model: keeps the embedding backfill pass a no-op.
                 .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         }))
@@ -105,14 +97,14 @@ impl Harness {
         let client = ().serve(transport).await.expect("the shim must reach the daemon");
         let root = self.root().to_path_buf();
         tokio::task::spawn_blocking(move || common::wait_until_indexed(&root)).await.unwrap();
-        self.probe("probe-start.ts").await;
+        self.probe("probe-start.fk").await;
         client
     }
 
     /// Writes `relative` and waits until its file node is indexed: the
     /// watcher is live and has routed everything it settled before.
     async fn probe(&self, relative: &str) {
-        self.write(relative, "export const probe = 1;\n");
+        self.write(relative, "fn probe\n");
         self.await_index(&format!("the probe {relative} to be indexed"), |index| {
             index.files_under("").contains(&relative.to_string())
         })
@@ -138,16 +130,13 @@ impl Harness {
     }
 
     fn stop_daemon(&self) {
-        let mut pid_files: Vec<PathBuf> = [
+        let pid_files: Vec<PathBuf> = [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         .collect();
-        if let Ok(state) = project_dir(self.root()) {
-            pid_files.push(state.join("plugin-typescript.pid"));
-        }
         for path in pid_files {
             common::kill_pid_file(&path);
         }
@@ -241,39 +230,40 @@ impl Index {
 }
 
 const TARGET_SYMBOL: &str = "generatedThing";
-const TARGET_SOURCE: &str = "export function generatedThing(): number {\n  return 1;\n}\n";
+const TARGET_SOURCE: &str = "fn generatedThing\n";
 
-fn importer_of(specifier: &str) -> String {
-    format!("import {{ {TARGET_SYMBOL} }} from \"{specifier}\";\n\nexport const value = {TARGET_SYMBOL}();\n")
+/// A file importing `target` (a project-relative path) and declaring `value`.
+fn importer_of(target: &str) -> String {
+    format!("import {target}\n\nfn value\n")
 }
 
 /// Sections 6.2-6.4: un-ignoring `generated/` in the root `.gitignore`
-/// indexes `generated/x.ts` and resolves `src/use.ts`'s import of it;
+/// indexes `generated/x.fk` and resolves `src/use.fk`'s import of it;
 /// ignoring it again removes its nodes and leaves the import unresolved.
 #[tokio::test(flavor = "multi_thread")]
 async fn editing_the_root_gitignore_indexes_and_removes_a_directory() {
     let harness = Harness::new();
     harness.write(".gitignore", "generated/\n");
-    harness.write("generated/x.ts", TARGET_SOURCE);
-    harness.write("src/use.ts", &importer_of("../generated/x"));
+    harness.write("generated/x.fk", TARGET_SOURCE);
+    harness.write("src/use.fk", &importer_of("generated/x.fk"));
     let client = harness.connect().await;
 
     let index = Index::open(harness.root()).expect("the index exists after the walk");
     assert!(index.files_under("generated").is_empty(), "generated/ starts ignored");
-    assert!(index.files_under("").contains(&"src/use.ts".to_string()));
+    assert!(index.files_under("").contains(&"src/use.fk".to_string()));
     drop(index);
 
     harness.write(".gitignore", "");
     harness
-        .await_index("generated/x.ts indexed and src/use.ts's import of it resolved", |index| {
-            index.target_indexed_and_resolved("src/use.ts", "generated/x.ts")
+        .await_index("generated/x.fk indexed and src/use.fk's import of it resolved", |index| {
+            index.target_indexed_and_resolved("src/use.fk", "generated/x.fk")
         })
         .await;
 
     harness.write(".gitignore", "generated/\n");
     harness
-        .await_index("generated/ removed and src/use.ts's import unresolved", |index| {
-            index.dir_gone_and_import_unresolved("src/use.ts", "generated")
+        .await_index("generated/ removed and src/use.fk's import unresolved", |index| {
+            index.dir_gone_and_import_unresolved("src/use.fk", "generated")
         })
         .await;
 
@@ -285,8 +275,8 @@ async fn editing_the_root_gitignore_indexes_and_removes_a_directory() {
 async fn editing_a_nested_gitignore_indexes_and_removes_a_directory() {
     let harness = Harness::new();
     harness.write("src/.gitignore", "gen/\n");
-    harness.write("src/gen/x.ts", TARGET_SOURCE);
-    harness.write("src/use.ts", &importer_of("./gen/x"));
+    harness.write("src/gen/x.fk", TARGET_SOURCE);
+    harness.write("src/use.fk", &importer_of("src/gen/x.fk"));
     let client = harness.connect().await;
 
     let index = Index::open(harness.root()).expect("the index exists after the walk");
@@ -295,15 +285,15 @@ async fn editing_a_nested_gitignore_indexes_and_removes_a_directory() {
 
     harness.write("src/.gitignore", "");
     harness
-        .await_index("src/gen/x.ts indexed and src/use.ts's import of it resolved", |index| {
-            index.target_indexed_and_resolved("src/use.ts", "src/gen/x.ts")
+        .await_index("src/gen/x.fk indexed and src/use.fk's import of it resolved", |index| {
+            index.target_indexed_and_resolved("src/use.fk", "src/gen/x.fk")
         })
         .await;
 
     harness.write("src/.gitignore", "gen/\n");
     harness
-        .await_index("src/gen/ removed and src/use.ts's import unresolved", |index| {
-            index.dir_gone_and_import_unresolved("src/use.ts", "src/gen")
+        .await_index("src/gen/ removed and src/use.fk's import unresolved", |index| {
+            index.dir_gone_and_import_unresolved("src/use.fk", "src/gen")
         })
         .await;
 
@@ -315,32 +305,32 @@ async fn editing_a_nested_gitignore_indexes_and_removes_a_directory() {
 #[tokio::test(flavor = "multi_thread")]
 async fn creating_and_deleting_a_gitignore_removes_and_indexes_a_directory() {
     let harness = Harness::new();
-    harness.write("src/gen/x.ts", TARGET_SOURCE);
-    harness.write("src/use.ts", &importer_of("./gen/x"));
+    harness.write("src/gen/x.fk", TARGET_SOURCE);
+    harness.write("src/use.fk", &importer_of("src/gen/x.fk"));
     let client = harness.connect().await;
 
     let index = Index::open(harness.root()).expect("the index exists after the walk");
-    assert!(index.target_indexed_and_resolved("src/use.ts", "src/gen/x.ts"), "src/gen/ starts indexed");
+    assert!(index.target_indexed_and_resolved("src/use.fk", "src/gen/x.fk"), "src/gen/ starts indexed");
     drop(index);
 
     harness.write("src/.gitignore", "gen/\n");
     harness
         .await_index("src/gen/ removed after src/.gitignore was created", |index| {
-            index.dir_gone_and_import_unresolved("src/use.ts", "src/gen")
+            index.dir_gone_and_import_unresolved("src/use.fk", "src/gen")
         })
         .await;
 
     harness.remove("src/.gitignore");
     harness
-        .await_index("src/gen/x.ts indexed again after src/.gitignore was deleted", |index| {
-            index.target_indexed_and_resolved("src/use.ts", "src/gen/x.ts")
+        .await_index("src/gen/x.fk indexed again after src/.gitignore was deleted", |index| {
+            index.target_indexed_and_resolved("src/use.fk", "src/gen/x.fk")
         })
         .await;
 
     client.cancel().await.expect("failed to shut the client down");
 }
 
-/// Section 6.8 / Q2: un-ignoring more TypeScript files than the guard
+/// Section 6.8 / Q2: un-ignoring more files of one language than the guard
 /// (10,000) reindexes nothing and logs one line pointing at `g-mesh reindex`.
 #[tokio::test(flavor = "multi_thread")]
 async fn un_ignoring_more_files_than_the_guard_logs_once_and_reindexes_nothing() {
@@ -350,9 +340,9 @@ async fn un_ignoring_more_files_than_the_guard_logs_once_and_reindexes_nothing()
     let generated = harness.root().join("generated");
     fs::create_dir_all(&generated).unwrap();
     for index in 0..OVER_THE_GUARD {
-        fs::File::create(generated.join(format!("f{index}.ts"))).unwrap();
+        fs::File::create(generated.join(format!("f{index}.fk"))).unwrap();
     }
-    harness.write("src/a.ts", "export const a = 1;\n");
+    harness.write("src/a.fk", "export const a = 1;\n");
     let client = harness.connect().await;
 
     let guard_lines = |log: &str| {
@@ -366,7 +356,7 @@ async fn un_ignoring_more_files_than_the_guard_logs_once_and_reindexes_nothing()
     }
     // A later save is routed after the gate's batch, so once it is indexed the
     // gate has long finished.
-    harness.probe("probe-after.ts").await;
+    harness.probe("probe-after.fk").await;
 
     let log = harness.log_text();
     assert_eq!(guard_lines(&log), 1, "exactly one guard line: {log}");
@@ -392,9 +382,9 @@ async fn an_unignore_over_the_guard_stays_unindexed_across_a_repeated_gate_and_a
     let generated = harness.root().join("generated");
     fs::create_dir_all(&generated).unwrap();
     for index in 0..OVER_THE_GUARD {
-        fs::File::create(generated.join(format!("f{index}.ts"))).unwrap();
+        fs::File::create(generated.join(format!("f{index}.fk"))).unwrap();
     }
-    harness.write("src/a.ts", "export const a = 1;\n");
+    harness.write("src/a.fk", "export const a = 1;\n");
     let client = harness.connect().await;
 
     let guard_lines = |log: &str| {
@@ -406,11 +396,11 @@ async fn an_unignore_over_the_guard_stays_unindexed_across_a_repeated_gate_and_a
         assert!(Instant::now() < deadline, "no guard line was logged; daemon log:\n{}", harness.log_text());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    harness.probe("probe-first.ts").await;
+    harness.probe("probe-first.fk").await;
 
     // The same rules again: the gate compares and finds the same files.
     harness.write(".gitignore", "# nothing ignored\n");
-    harness.probe("probe-repeat.ts").await;
+    harness.probe("probe-repeat.fk").await;
     let log = harness.log_text();
     assert_eq!(guard_lines(&log), 1, "a repeated gate logs nothing more: {log}");
     assert!(Index::open(harness.root()).unwrap().files_under("generated").is_empty());
@@ -452,12 +442,12 @@ async fn an_unignore_over_the_guard_stays_unindexed_across_a_repeated_gate_and_a
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    harness.probe("probe-restart.ts").await;
+    harness.probe("probe-restart.fk").await;
     let log = harness.log_text();
     assert_eq!(guard_lines(&log), 2, "the restart's recheck logs the line once: {log}");
     let index = Index::open(harness.root()).unwrap();
     assert!(index.files_under("generated").is_empty(), "nothing under generated/ was indexed: {log}");
-    assert!(index.files_under("").contains(&"probe-repeat.ts".to_string()));
+    assert!(index.files_under("").contains(&"probe-repeat.fk".to_string()));
 
     client.cancel().await.expect("failed to shut the client down");
 }
@@ -477,12 +467,12 @@ async fn the_guard_line_names_only_the_files_older_than_the_gitignore_edit() {
     let now = std::time::SystemTime::now();
     let day = Duration::from_secs(86_400);
     for index in 0..OLDER {
-        fs::File::create(generated.join(format!("f{index}.ts"))).unwrap().set_modified(now - day).unwrap();
+        fs::File::create(generated.join(format!("f{index}.fk"))).unwrap().set_modified(now - day).unwrap();
     }
     for index in 0..NEWER {
-        fs::File::create(generated.join(format!("n{index}.ts"))).unwrap().set_modified(now + day).unwrap();
+        fs::File::create(generated.join(format!("n{index}.fk"))).unwrap().set_modified(now + day).unwrap();
     }
-    harness.write("src/a.ts", "export const a = 1;\n");
+    harness.write("src/a.fk", "export const a = 1;\n");
     let client = harness.connect().await;
 
     let is_guard_line = |line: &&str| line.contains("g-mesh reindex") && line.contains(".gitignore");
@@ -492,14 +482,11 @@ async fn the_guard_line_names_only_the_files_older_than_the_gitignore_edit() {
         assert!(Instant::now() < deadline, "no guard line was logged; daemon log:\n{}", harness.log_text());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    harness.probe("probe-after.ts").await;
+    harness.probe("probe-after.fk").await;
 
     let log = harness.log_text();
     let line = log.lines().find(is_guard_line).unwrap();
-    assert!(
-        line.contains(&format!(" add {OLDER} typescript files")),
-        "the line names the older count: {line}"
-    );
+    assert!(line.contains(&format!(" add {OLDER} fake files")), "the line names the older count: {line}");
     let index = Index::open(harness.root()).unwrap();
     let older_indexed: Vec<String> =
         index.files_under("generated").into_iter().filter(|file| file.starts_with("generated/f")).collect();

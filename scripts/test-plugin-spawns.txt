@@ -22,7 +22,8 @@ it:cli_status                                            none
 it:cli_stop                                              none
 it:config_reindex_go                                     go
 it:config_reindex_typescript                             typescript
-it:created_file_links_waiting_import                     typescript
+it:created_file_links_typescript                         typescript
+it:created_file_links_waiting_import                     none
 it:cross_crate_reexport_callers                          rust
 it:daemon_build_staleness                                none
 it:daemon_core                                           none
@@ -42,7 +43,7 @@ it:embedding_peak_memory                                 none
 it:files_created_typescript                              none
 it:first_query_after_walk                                none
 it:generic_reference_resolution                          typescript rust python gdscript go
-it:gitignore_reevaluation                                typescript
+it:gitignore_reevaluation                                none
 it:global_config_at_daemon_start                         none
 it:go_plugin_fingerprint                                 rust go
 it:handshake_independent_of_indexing                     none

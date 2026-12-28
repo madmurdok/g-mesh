@@ -62,40 +62,6 @@ impl Harness {
         // Semantic-pass capable: every start waits for its pass to complete.
         let fake = g_mesh::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
         exclude_dirs(&fake, &["node_modules", "dist"]);
-        // Every test deletes `src/deleted.fk` (declaring `goner`) while no
-        // daemon runs; the plugin's answer for it is scripted as a plugin
-        // answers a gone file, a delete of every row it sent (the toy answers
-        // a missing file as an empty one, keeping its `File` node). Written
-        // before any start: a changed plugin directory reads as a rebuild.
-        let (file, function) = ("src/deleted.fk#file", "src/deleted.fk#fn:goner");
-        let gone = serde_json::json!({
-            "upsertNodes": [], "deleteNodeIds": [file, function], "upsertEdges": [],
-            "deleteEdgeIds": [format!("{file} -DEFINES-> {function}"), format!("{file} -EXPORTS-> {function}")],
-        });
-        g_mesh::test_plugin::set_file_changed_answers(&fake, "src/deleted.fk", &[&gone.to_string()]);
-        // `src/edited.fk` is first asked for by a new process, whose answer is
-        // the whole file (`complete`), as a plugin with no baseline for it
-        // sends it; the toy's first answer upserts without saying so.
-        let (file, function) = ("src/edited.fk#file", "src/edited.fk#fn:newName");
-        let node = |id: &str, kind: &str, name: &str| {
-            serde_json::json!({
-                "id": id, "kind": kind, "name": name, "qualifiedName": name, "filePath": "src/edited.fk",
-                "visibility": "public", "language": "fake",
-                "range": { "start": { "line": 0, "col": 0 }, "end": { "line": 0, "col": 10 } },
-            })
-        };
-        let edge = |kind: &str| {
-            serde_json::json!({
-                "id": format!("{file} -{kind}-> {function}"), "fromId": file, "toId": function, "kind": kind,
-                "source": "syntactic", "engine": "fake-parser", "resolved": true,
-            })
-        };
-        let edited = serde_json::json!({
-            "upsertNodes": [node(file, "File", "edited.fk"), node(function, "Function", "newName")],
-            "deleteNodeIds": [], "upsertEdges": [edge("DEFINES"), edge("EXPORTS")], "deleteEdgeIds": [],
-            "complete": true,
-        });
-        g_mesh::test_plugin::set_file_changed_answers(&fake, "src/edited.fk", &[&edited.to_string()]);
         plugins.toy("other", ".zd");
         Self { project: tempfile::tempdir().unwrap(), aux: tempfile::tempdir().unwrap(), plugins, starts: 0 }
     }

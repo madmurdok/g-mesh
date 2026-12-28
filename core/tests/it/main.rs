@@ -28,6 +28,7 @@ mod cli_stop;
 mod common;
 mod config_reindex_go;
 mod config_reindex_typescript;
+mod created_file_links_typescript;
 mod created_file_links_waiting_import;
 mod cross_crate_reexport_callers;
 mod daemon_build_staleness;
