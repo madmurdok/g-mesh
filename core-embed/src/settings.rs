@@ -539,6 +539,22 @@ mod tests {
         assert_eq!(QAT.beta(EmbedVariant::Jina).unwrap(), 5.0);
     }
 
+    /// The rollback: `l6` named by the environment or the file is explicit,
+    /// loads from its own directory at its own beta, and has no fallback.
+    ///
+    /// *Control:* make `select_variant` return `(RerankVariant::DEFAULT,
+    /// false)` for a value naming `l6` -> the `selected` rows fail.
+    #[test]
+    fn the_l6_rollback_loads_l6_from_its_own_directory_with_no_fallback() {
+        assert_eq!(RerankVariant::DEFAULT, QAT);
+        assert_eq!(selected(&[(RERANK_MODEL_ENV, "l6")], None), ((L6, true), vec![]));
+        assert_eq!(selected(&[], Some("l6")), ((L6, true), vec![]));
+        let settings = settle_rerank(true, L6, true, EmbedVariant::Jina, None, None);
+        assert_eq!(parts(&settings), (true, L6, None, None, None));
+        assert_eq!(settings.model_dir.unwrap(), default_dir("ms-marco-MiniLM-L6-v2"));
+        assert_eq!(L6.beta(EmbedVariant::Jina).unwrap(), 20.0);
+    }
+
     /// `G_MESH_RERANK_MODEL` beats `[rerank] model`, which beats the
     /// default; either names the variant explicitly, in any case.
     ///
