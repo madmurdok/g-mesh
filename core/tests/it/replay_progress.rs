@@ -1,6 +1,6 @@
 //! Acceptance test for GM-403: progress while `prepare` replays a language's
 //! queued dirty-file changes (`mcp::GMeshMcpServer::replay_queued_changes`,
-//! `daemon::registry::PluginRegistry::replay_pending`).
+//! `daemon::plugin_host::registry::PluginRegistry::replay_pending`).
 //!
 //! GM-401 heartbeated a query-time reindex (`ensure_file_fresh`) because a
 //! cold language server can take tens of seconds and, before that fix,

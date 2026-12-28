@@ -19,12 +19,12 @@
 //! The manifest's command names the workspace-built binary by
 //! `${G_MESH_BIN_DIR}`, so the copy runs the real plugin. A "rebuild" is a byte
 //! change to a file in the copied plugin directory, which is what
-//! `daemon::plugin::fingerprint` hashes. The core executable the shim and the
+//! `daemon::plugin_host::process::fingerprint` hashes. The core executable the shim and the
 //! daemon come from is the same file throughout, which is precisely the
 //! condition under which a check on the executable alone sees nothing.
 //!
 //! The override drives both halves of the chain these tests walk end to end:
-//! the index's generation (`daemon::registry::indexer_version`) and the build
+//! the index's generation (`daemon::plugin_host::registry::indexer_version`) and the build
 //! stamp (`daemon::build_stamp`, which is what makes a shim retire the
 //! incumbent daemon at all) are both digests over the *discovered* plugins.
 

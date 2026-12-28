@@ -15,10 +15,11 @@ pub use g_mesh_mcp as mcp;
 
 pub mod daemon {
     pub use crate::daemon::front::FRONT_IDLE_ENV;
-    pub use crate::daemon::lifecycle::{PluginSupervisor, CORE_IDLE_ENV, LIFELINE_PID_ENV, PLUGIN_IDLE_ENV};
-    pub use crate::daemon::memory::process_tree_sample;
-    pub use crate::daemon::plugin::{fingerprint, PluginProcess, BUNDLED_LANGUAGE};
-    pub use crate::daemon::registry::{indexer_version, PluginRegistry};
+    pub use crate::daemon::lifecycle::{CORE_IDLE_ENV, LIFELINE_PID_ENV, PLUGIN_IDLE_ENV};
+    pub use crate::daemon::plugin_host::memory::process_tree_sample;
+    pub use crate::daemon::plugin_host::process::{fingerprint, PluginProcess, BUNDLED_LANGUAGE};
+    pub use crate::daemon::plugin_host::registry::{indexer_version, PluginRegistry};
+    pub use crate::daemon::plugin_host::supervisor::PluginSupervisor;
     pub use crate::daemon::{
         inspect_daemon_lock, is_process_alive, read_pid_file, rebuild_in_progress, write_pid_file, DaemonLock,
     };

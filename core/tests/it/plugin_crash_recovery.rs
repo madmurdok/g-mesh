@@ -4,7 +4,7 @@
 //! daemon itself decides on), this exercises the daemon finding its plugin
 //! gone the hard way - mid request - and recovering from it on its own.
 //!
-//! Exercises `daemon::plugin::PluginProcess` directly (the real TypeScript
+//! Exercises `daemon::plugin_host::process::PluginProcess` directly (the real TypeScript
 //! plugin binary, built by `cargo build --workspace`)
 //! rather than the full daemon binary + filesystem watcher: the acceptance
 //! criterion only cares that "a request that needs [the plugin]" recovers

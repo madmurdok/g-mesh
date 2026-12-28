@@ -155,8 +155,8 @@ pub fn install(root: &Path, language: &str, extensions: &[&str]) -> PathBuf {
 }
 
 /// [`install`], but the manifest also carries a `[plugin.workspace]` table
-/// with `watch_files`/`exclude_dirs` - GM-272's fixture for a language whose
-/// `daemon::registry::PluginRegistry::workspace_language_matches`/
+/// with `watch_files`/`exclude_dirs` - the fixture for a language whose
+/// `daemon::plugin_host::router::LanguageRouter::workspace_language_matches`/
 /// `route_settled_path` must route a settled path to a per-language reindex
 /// (`watch_files`) or refuse to route one at all (`exclude_dirs`), instead of
 /// the ordinary extension routing every other `install*` fixture here
@@ -327,7 +327,7 @@ pub fn install_stalling(root: &Path, language: &str, extensions: &[&str]) -> Pat
 /// allocates and holds onto a large buffer right after its handshake - task
 /// GM-274's fixture for `[plugin] memoryLimitMb`: a real child process
 /// whose resident memory a test can actually put a low configured limit
-/// under, exercised by `daemon::lifecycle::PluginSupervisor::check_memory_limit`'s
+/// under, exercised by `daemon::plugin_host::PluginSupervisor::check_memory_limit`'s
 /// own sampling (`daemon::memory::process_tree_rss_mb`), not by a mock.
 ///
 /// `semantic_pass` capable (unlike plain [`install`]) so a test using this

@@ -71,7 +71,7 @@ pub struct ProjectConfig {
 /// `[plugin]`: how long the language plugin process is allowed to sit idle
 /// before it is put to sleep, and (task GM-274) an optional circuit breaker on
 /// its process tree's resident memory. See `daemon::plugin` / task #38 for the
-/// idle-timeout consumer, and `daemon::lifecycle::PluginSupervisor::
+/// idle-timeout consumer, and `daemon::plugin_host::PluginSupervisor::
 /// check_memory_limit` / `daemon::memory` for the memory-limit one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]

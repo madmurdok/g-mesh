@@ -137,7 +137,7 @@ fn two_plugins_claiming_the_same_extension_fails_daemon_startup_with_a_clear_err
     // Nothing is left accepting connections. Since task 163 discovery runs
     // *before* the bind (the index's generation string is derived from it and
     // has to be checked before anything trusts the index - see
-    // `daemon::registry::indexer_version`), so this failure now happens with
+    // `daemon::plugin_host::registry::indexer_version`), so this failure now happens with
     // no socket bound at all. The assertion is deliberately still the weaker
     // "nothing is serving" rather than "no socket file exists": what a caller
     // can observe is whether it gets answered, and `daemon::run` binds early

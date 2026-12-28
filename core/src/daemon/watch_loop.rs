@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::daemon::registry::{self, PluginRegistry};
+use crate::daemon::plugin_host::{PluginRegistry, ReconcileMode, ReconcileScope};
 use crate::daemon::seed;
 use crate::storage::index_store::IndexStore;
 use crate::storage::schema;
@@ -118,21 +118,13 @@ pub(crate) fn spawn_watch_consumer(
                 // `.gitignore` edits made while no daemon watched, then every
                 // other file changed meanwhile.
                 registry.recheck_gitignores_since_index(&conn);
-                registry.reconcile_since_index(
-                    &conn,
-                    registry::ReconcileMode::Plain,
-                    registry::ReconcileScope::Start,
-                );
+                registry.reconcile_since_index(&conn, ReconcileMode::Plain, ReconcileScope::Start);
             }
             ConsumerStart::Seeded(gate) => {
                 seed::hold_the_seeded_reconcile_for_tests();
                 // The reparsed files are recorded semantic-pending; the
                 // start's scoped pass below reads them back.
-                registry.reconcile_since_index(
-                    &conn,
-                    registry::ReconcileMode::Seeded,
-                    registry::ReconcileScope::Start,
-                );
+                registry.reconcile_since_index(&conn, ReconcileMode::Seeded, ReconcileScope::Start);
                 gate.open();
                 // After the gate, as the watcher's reindex of a live edit
                 // serves the old graph until its swap; before the stamp, so a

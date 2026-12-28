@@ -1,7 +1,7 @@
 //! Resident-memory sampling for one plugin's whole process tree - the
 //! `[plugin] memoryLimitMb` enforcement task GM-274 adds
 //! (`docs/architecture/multi-language-plugins.md`'s "Plugin memory limit"
-//! section). `daemon::lifecycle::PluginSupervisor::check_memory_limit` is the
+//! section). `daemon::plugin_host::PluginSupervisor::check_memory_limit` is the
 //! one caller: on the same idle-check tick that already drives
 //! `sleep_if_idle`, it asks [`process_tree_rss_mb`] for the plugin process's
 //! own resident memory plus every descendant's - tsserver, rust-analyzer, or

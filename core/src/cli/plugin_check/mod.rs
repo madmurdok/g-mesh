@@ -50,7 +50,7 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use clap::Args;
 
-use crate::daemon::plugin::RoundTripTimeouts;
+use crate::daemon::plugin_host::RoundTripTimeouts;
 use crate::embedding::EmbeddingPipeline;
 use crate::mcp::context::QueryCtx;
 use crate::mcp::query_shapes::QueryShapes;

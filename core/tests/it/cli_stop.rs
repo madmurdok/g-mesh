@@ -76,7 +76,7 @@ impl Project {
 
     /// Bootstraps a detached daemon through the shim and returns its core
     /// pid, waiting only for the daemon's own pid file - not for any plugin.
-    /// Under `daemon::registry::PluginRegistry`'s lazy per-language spawn, a
+    /// Under `daemon::plugin_host::registry::PluginRegistry`'s lazy per-language spawn, a
     /// plugin only comes up once something actually needs it (a fresh
     /// project's cold-start semantic pass, or a file changing under a
     /// running daemon); a daemon that starts against a project whose index
@@ -111,7 +111,7 @@ impl Project {
     /// against a project that still owes a bulk index (i.e. a fresh one),
     /// since that is the only startup path that spawns a plugin without a
     /// file change first landing on an already-running daemon (see
-    /// `daemon::registry::PluginRegistry`'s lazy per-language spawn).
+    /// `daemon::plugin_host::registry::PluginRegistry`'s lazy per-language spawn).
     fn bootstrap_daemon(&self) -> (u32, u32) {
         let core = self.bootstrap_core();
 
@@ -202,7 +202,7 @@ fn stop_shuts_down_both_the_core_and_the_plugin() {
 /// claim than the file being gone, and the one that actually matters.
 ///
 /// The second bootstrap is against a project whose index the first daemon
-/// already completed, so under `daemon::registry::PluginRegistry`'s lazy
+/// already completed, so under `daemon::plugin_host::registry::PluginRegistry`'s lazy
 /// per-language spawn no plugin comes up on its own this time - only the
 /// core does. That is the behavior this test exists to confirm still works,
 /// not a gap in what it checks: asserting a plugin here would mean waiting

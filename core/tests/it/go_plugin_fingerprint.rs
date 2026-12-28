@@ -1,7 +1,7 @@
 //! The Go plugin's fingerprint must not move when nothing but the state of
 //! the git checkout around it changes.
 //!
-//! `daemon::plugin::fingerprint` digests the plugin directory's bytes, the
+//! `daemon::plugin_host::process::fingerprint` digests the plugin directory's bytes, the
 //! compiled `g-mesh-plugin-go` included, and the index's generation is built
 //! from it - so anything that changes the binary without changing the
 //! plugin's source wipes every index on the next daemon start. Go stamps the
