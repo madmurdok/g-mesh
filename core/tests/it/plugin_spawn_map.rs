@@ -752,6 +752,76 @@ fn a_cli_walk_without_a_plugin_root_override_needs_every_plugin() {
 }
 
 #[test]
+fn a_module_with_its_own_plugin_root_reads_no_extension_literal_as_a_marker() {
+    let tree = Tree::new();
+    let literal = format!("let _ = \"a{FAKE_TS}\";");
+    for spelling in ["G_MESH_PLUGIN_ROOTS_OVERRIDE", "FakePlugins::toy"] {
+        tree.add_it_module("probe", &format!("fn f() {{ {literal} let _ = \"{spelling}\"; }}\n"));
+        tree.map("it:probe none\nit:quiet none\n");
+        assert_eq!(tree.problems(), Vec::<String>::new(), "{spelling}");
+        // Back to the clean tree for the next spelling.
+        fs::write(tree.dir.path().join("core/tests/it/main.rs"), "mod common;\nmod quiet;\n").unwrap();
+    }
+
+    // The same literal in a module with no own root is a marker.
+    tree.add_it_module("probe", &format!("fn f() {{ {literal} }}\n"));
+    tree.map("it:probe none\nit:quiet none\n");
+    assert!(mentions(&tree.problems(), &["it:probe", "typescript"]), "{:?}", tree.problems());
+}
+
+#[test]
+fn a_module_with_its_own_plugin_root_needs_the_plugins_it_names_or_copies_in() {
+    let tree = Tree::new();
+    tree.add_it_module("probe", "fn f() {}\n");
+    tree.map("it:probe none\nit:quiet none\n");
+    let cases = [
+        ("rust", "real_plugin_root(&[\"rust\"])"),
+        ("typescript", "real_plugin_root(&[\"go\", \"typescript\"])"),
+        ("typescript", "let _ = \"plugins/typescript\";"),
+        ("rust", "let _ = \"g-mesh-plugin-rust\";"),
+        ("rust", "add_real_rust_plugin(&root);"),
+        ("typescript", "typescript_manifest(&root);"),
+    ];
+    for (plugin, call) in cases {
+        let body = format!("fn f() {{ let _ = \"FakePlugins\"; {call} }}\n");
+        tree.put("core/tests/it/probe.rs", &body);
+        tree.map("it:probe none\nit:quiet none\n");
+        let problems = tree.problems();
+        assert!(mentions(&problems, &["it:probe", plugin]), "{call} -> {problems:?}");
+        tree.map(&format!("it:probe {plugin}\nit:quiet none\n"));
+        assert!(!mentions(&tree.problems(), &["it:probe", &format!("does not list {plugin}")]), "{call}");
+    }
+
+    // A fixture dir the module names still counts, own root or not.
+    tree.put(
+        "core/tests/it/probe.rs",
+        "fn f() { let _ = \"FakePlugins\"; let _ = \"fixtures/probe_dir\"; }\n",
+    );
+    tree.put("core/tests/fixtures/probe_dir/file.fakets", "");
+    tree.map("it:probe none\nit:quiet none\n");
+    let problems = tree.problems();
+    assert!(mentions(&problems, &["it:probe", "fixtures/probe_dir", "typescript"]), "{problems:?}");
+}
+
+#[test]
+fn a_module_listed_as_not_spawning_may_hold_markers_under_a_row_of_none() {
+    let tree = Tree::new();
+    let body = format!("fn f() {{ let _ = \"a{FAKE_TS}\"; let _ = \"fixtures/probe_dir\"; }}\n");
+    tree.put("core/tests/fixtures/probe_dir/file.fakets", "");
+    assert!(MARKERS_NOT_SPAWNS.iter().any(|(name, _)| *name == "layout"));
+    tree.add_it_module("layout", &body);
+    tree.map("it:layout none\nit:quiet none\n");
+    assert_eq!(tree.problems(), Vec::<String>::new());
+
+    // The control: the same source under a name that is not listed is named.
+    let main = tree.dir.path().join("core/tests/it/main.rs");
+    fs::write(&main, "mod common;\nmod quiet;\nmod probe;\n").unwrap();
+    tree.put("core/tests/it/probe.rs", &body);
+    tree.map("it:probe none\nit:quiet none\n");
+    assert!(mentions(&tree.problems(), &["it:probe", "typescript"]), "{:?}", tree.problems());
+}
+
+#[test]
 fn rows_out_of_observer_order_are_named() {
     let tree = Tree::new();
     tree.add_it_module("probe", "fn f() {}\n");
