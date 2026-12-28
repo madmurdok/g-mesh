@@ -1,0 +1,30 @@
+# A method and a free function of the same name in one module: `from pkg.a
+# import y` and `y()` land on `def y`, not on method `T.y`, and the method
+# keeps exactly the usages that address it. `[[references]]` lists every
+# usage (the `from ... import` line is a whole-file row, `file:`),
+# `[[callers]]` the `CALLS` ones among them.
+#
+# Control: return all of `candidates` at the top of
+# `Resolver::drop_type_members` (`link::symbol_links`): `y` loses its
+# `pkg/b.py` rows.
+
+[[references]]
+symbol = "y"
+qualified_name = "y"
+expect = ["pkg/a.py:T.call_y", "pkg/a.py:local", "pkg/b.py:use_free", "pkg/b.py:"]
+files = ["pkg/a.py:2", "pkg/b.py:2"]
+
+[[callers]]
+symbol = "y"
+qualified_name = "y"
+expect = ["pkg/a.py:T.call_y", "pkg/a.py:local", "pkg/b.py:use_free"]
+files = ["pkg/a.py:2", "pkg/b.py:1"]
+excluded_references = { count = 1, files = [] }
+
+[[references]]
+symbol = "T.y"
+expect = ["pkg/a.py:T.call_y", "pkg/b.py:use_members"]
+
+[[callers]]
+symbol = "T.y"
+expect = ["pkg/a.py:T.call_y", "pkg/b.py:use_members"]

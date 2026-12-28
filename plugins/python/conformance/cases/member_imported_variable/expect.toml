@@ -1,0 +1,10 @@
+# GM-519 fixture p01: `from pkg.x import handler` of a module variable,
+# beside a method `Router.handler`. The call reaches neither (GM-568).
+#
+# Controls: restore `Resolver::sole_non_member` after the kind rule, or do
+# not call `Resolver::drop_type_members` in `link` (`link::symbol_links`):
+# `run` calls `Router.handler`.
+
+[[callers]]
+symbol = "Router.handler"
+expect = []

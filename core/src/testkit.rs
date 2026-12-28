@@ -10,6 +10,8 @@
 pub use g_mesh_base::log_line;
 pub use g_mesh_base::{config, control, indexing_status, ipc, knobs, log, paths, process, protocol};
 pub use g_mesh_embed as embedding;
+#[cfg(any(test, feature = "testkit"))]
+pub use g_mesh_index::test_plugin;
 pub use g_mesh_index::{gc, graph, languages, model, plugin_manifest, storage};
 pub use g_mesh_mcp as mcp;
 

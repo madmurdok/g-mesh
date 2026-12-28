@@ -1,0 +1,16 @@
+# A free `fn y` called bare from its own file, beside an inherent method and
+# a trait method `y`: the plugin binds the call to the free fn itself, and
+# the methods keep exactly their type-qualified callers.
+#
+# Control: in `Declarer::declare` (`extractor::decls`), record an associated
+# item with `model.declare` like a free item: `m::y` loses `m::local` and
+# `m::T::call_y`.
+
+[[callers]]
+symbol = "m::y"
+expect = ["src/m.rs:m::T::call_y", "src/m.rs:m::local"]
+files = ["src/m.rs:2"]
+
+[[callers]]
+symbol = "m::T::y"
+expect = ["src/m.rs:m::T::call_y"]

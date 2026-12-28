@@ -18,6 +18,7 @@ use g_mesh::testkit::plugin_manifest as manifest;
 use g_mesh::testkit::storage::connection::project_dir;
 use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
+use serde_json::json;
 
 use crate::common;
 
@@ -68,18 +69,37 @@ impl Drop for GlobalConfigGuard {
 /// A project with a known, deliberately mixed index state.
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
+
+/// The language of the fake plugin the projects discover.
+const FAKE_LANGUAGE: &str = "fake";
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
-        std::fs::write(dir.path().join("good.ts"), b"export function good() { return 1; }\n")
-            .expect("failed to write good.ts");
-        // Deliberately unparseable: the plugin still emits a File node for it,
-        // flagged, which is exactly the state `status` has to surface.
-        std::fs::write(dir.path().join("broken.ts"), b"export function broken( {\n")
-            .expect("failed to write broken.ts");
-        Self { dir }
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        std::fs::write(dir.path().join("good.fk"), b"fn good\n").expect("failed to write good.fk");
+        std::fs::write(dir.path().join("broken.fk"), b"fn broken\n").expect("failed to write broken.fk");
+        // The file the plugin flags as having syntax errors, which is exactly
+        // the state `status` has to surface: the toy language has no way to
+        // be unparseable, so the walk's stream is scripted.
+        let file_node = |path: &str, has_syntax_errors: bool| {
+            json!({
+                "id": format!("{path}#file"), "kind": "File", "name": path, "qualifiedName": path,
+                "filePath": path, "range": { "start": { "line": 0, "col": 0 }, "end": { "line": 0, "col": 7 } },
+                "visibility": "file", "language": FAKE_LANGUAGE, "hasSyntaxErrors": has_syntax_errors,
+            })
+            .to_string()
+        };
+        g_mesh::testkit::test_plugin::set_bulk_stream(
+            dir.path(),
+            FAKE_LANGUAGE,
+            &[file_node("good.fk", false), file_node("broken.fk", true)],
+            0,
+        );
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -96,7 +116,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -123,6 +143,7 @@ impl Project {
             .arg("status")
             .args(flags)
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .output()
             .expect("failed to run `g-mesh status`");
         assert!(
@@ -166,12 +187,13 @@ impl Drop for Project {
     }
 }
 
-fn spawn_daemon(root: &Path) -> Child {
+fn spawn_daemon(project: &Project) -> Child {
     Command::new(BIN)
         .lifeline()
         .arg("daemon")
         .arg("--project-root")
-        .arg(root)
+        .arg(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -192,18 +214,18 @@ fn assert_contains(haystack: &str, needle: &str) {
 #[test]
 fn status_reports_the_daemon_plugin_coverage_and_syntax_errors_of_a_live_project() {
     let project = Project::new();
-    let mut daemon_process = spawn_daemon(project.root());
+    let mut daemon_process = spawn_daemon(&project);
     // The daemon's pid file now appears at the socket bind, which is ahead of
     // both the plugin spawn and the cold-start walk (task 105) - and this test
     // asserts on the plugin's pid and on complete coverage, so it has to wait
     // for the walk's own completion marker instead.
     wait_until_indexed(project.root());
-    // The registry spawns the bundled (typescript) plugin lazily - here, as a
+    // The registry spawns the plugin lazily - here, as a
     // side effect of the post-walk semantic pass `daemon::run` runs once the
     // cold-start walk commits - rather than unconditionally at daemon
     // startup, so its pid file can appear a moment *after* the walk's own
     // completion marker does, not atomically with it.
-    wait_for("the typescript plugin to start", || project.plugin_pid_file().exists());
+    wait_for("the fake plugin to start", || project.plugin_pid_file().exists());
 
     let core_pid = project.recorded_pid(&project.pid_file());
     let plugin_pid = project.recorded_pid(&project.plugin_pid_file());
@@ -213,12 +235,12 @@ fn status_reports_the_daemon_plugin_coverage_and_syntax_errors_of_a_live_project
     let status = project.status_full();
 
     assert_contains(&status, &format!("daemon core:     running (pid {core_pid})"));
-    assert_contains(&status, &format!("plugin (typescript):     active (pid {plugin_pid})"));
+    assert_contains(&status, &format!("plugin (fake):     active (pid {plugin_pid})"));
     // Both files were walked, and neither has been edited since.
     assert_contains(&status, "index coverage:  100.0% (2/2 source files)");
     assert_contains(&status, "dirty files:     0 awaiting reindex");
     assert_contains(&status, "syntax errors:   1 file(s)");
-    assert_contains(&status, "broken.ts");
+    assert_contains(&status, "broken.fk");
     assert!(!status.contains("never fully walked"), "the project has been fully walked:\n{status}");
     // The stamp the daemon wrote at startup, read back off disk by the
     // command rather than asked of the daemon.
@@ -230,13 +252,13 @@ fn status_reports_the_daemon_plugin_coverage_and_syntax_errors_of_a_live_project
 #[test]
 fn status_reports_a_dead_daemon_and_the_files_its_index_never_saw() {
     let project = Project::new();
-    let mut daemon_process = spawn_daemon(project.root());
+    let mut daemon_process = spawn_daemon(&project);
     // The index this asserts on has to be the finished one - see the wait in
     // the test above.
     wait_until_indexed(project.root());
-    // See the test above: the bundled plugin's pid file can appear a moment
+    // See the test above: the plugin's pid file can appear a moment
     // after the walk's completion marker does.
-    wait_for("the typescript plugin to start", || project.plugin_pid_file().exists());
+    wait_for("the fake plugin to start", || project.plugin_pid_file().exists());
     let plugin_pid = project.recorded_pid(&project.plugin_pid_file());
 
     // Killed, not stopped, so the pid files are deliberately left behind:
@@ -249,13 +271,12 @@ fn status_reports_a_dead_daemon_and_the_files_its_index_never_saw() {
     wait_for("the plugin to exit with its core", || !daemon::is_process_alive(plugin_pid));
 
     // A file added while nothing was watching: the index has never seen it.
-    std::fs::write(project.root().join("late.ts"), b"export const late = 1;\n")
-        .expect("failed to write late.ts");
+    std::fs::write(project.root().join("late.fk"), b"fn late\n").expect("failed to write late.fk");
 
     let status = project.status_full();
 
     assert_contains(&status, "daemon core:     not running");
-    // The stale plugin-typescript.pid left behind by the kill names a dead
+    // The stale plugin-fake.pid left behind by the kill names a dead
     // process, so `plugin_reports` drops it rather than reporting it -
     // "status has to see through them rather than trust them" applies to
     // this line just as much as to the daemon core's own.
@@ -264,7 +285,7 @@ fn status_reports_a_dead_daemon_and_the_files_its_index_never_saw() {
     assert_contains(&status, "dirty files:     1 awaiting reindex");
     // Still true of the index, and still reported with no daemon to ask.
     assert_contains(&status, "syntax errors:   1 file(s)");
-    assert_contains(&status, "broken.ts");
+    assert_contains(&status, "broken.fk");
 }
 
 /// Running it somewhere g-mesh has never indexed must report an empty state,
@@ -383,7 +404,7 @@ fn status_in_a_front_served_folder_prints_the_front_line_and_no_coverage() {
     for repo in ["a/.git", "b/.git"] {
         std::fs::create_dir_all(project.root().join(repo)).expect("failed to create a candidate repo");
     }
-    let mut daemon_process = spawn_daemon(project.root());
+    let mut daemon_process = spawn_daemon(&project);
     let phase_file = StateDir::at(project.state_dir()).phase_file();
     wait_for("the front to publish its phase", || {
         std::fs::read_to_string(&phase_file).map(|phase| phase.trim() == "front").unwrap_or(false)
@@ -567,7 +588,7 @@ fn status_reports_the_live_daemons_rerank_outcome_and_the_daemon_clears_it() {
     std::fs::write(&outcome_file, r#"{"pid":1,"outcome":"loaded","dir":null}"#)
         .expect("failed to plant a leftover rerank.outcome");
 
-    let mut daemon_process = spawn_daemon(project.root());
+    let mut daemon_process = spawn_daemon(&project);
     wait_for("the daemon's pid file", || project.pid_file().exists());
     wait_for("the daemon to clear the leftover rerank.outcome", || !outcome_file.exists());
     let core_pid = project.recorded_pid(&project.pid_file());

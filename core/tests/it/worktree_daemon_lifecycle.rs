@@ -68,8 +68,18 @@ const THREE_TICKS: Duration = Duration::from_millis(1_500);
 /// loaded machine.
 const MEMBER_EXIT: Duration = Duration::from_secs(60);
 
-fn short_tick_env(cmd: &mut Command) -> &mut Command {
-    cmd.env(PLUGIN_IDLE_ENV, PLUGIN_IDLE_MS)
+/// A plugin root holding one toy-language fake plugin (`.fk`), so no bundled
+/// plugin is discovered.
+fn fake_plugins() -> common::FakePlugins {
+    let plugins = common::FakePlugins::new();
+    plugins.toy("fake", ".fk");
+    plugins
+}
+
+fn short_tick_env<'a>(cmd: &'a mut Command, plugins: &common::FakePlugins) -> &'a mut Command {
+    let (key, root) = plugins.env();
+    cmd.env(key, root)
+        .env(PLUGIN_IDLE_ENV, PLUGIN_IDLE_MS)
         .env(CORE_IDLE_ENV, CORE_IDLE_MS)
         // No real model: keeps the embedding backfill pass a no-op.
         .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
@@ -83,15 +93,16 @@ struct Project {
     state_dir: PathBuf,
     /// Outside the root: the group member's gate and acknowledgement files.
     aux: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
         let root = dir.path().canonicalize().expect("the temp root exists");
-        fs::write(root.join("a.ts"), "export const a = 1;\n").expect("failed to seed the project");
+        fs::write(root.join("a.fk"), "fn a\n").expect("failed to seed the project");
         let state_dir = project_dir(&root).expect("failed to resolve the state directory");
-        Self { dir: Some(dir), root, state_dir, aux: tempfile::tempdir().unwrap() }
+        Self { dir: Some(dir), root, state_dir, aux: tempfile::tempdir().unwrap(), plugins: fake_plugins() }
     }
 
     fn pid_file(&self) -> PathBuf {
@@ -101,7 +112,7 @@ impl Project {
     /// Bootstraps a detached daemon through a shim, then lets the shim go:
     /// the daemon outlives it, reparented to init, as in real use.
     fn bootstrap_detached(&self) -> u32 {
-        let mut shim = short_tick_env(Command::new(BIN).lifeline())
+        let mut shim = short_tick_env(Command::new(BIN).lifeline(), &self.plugins)
             .arg("mcp-shim")
             .current_dir(&self.root)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
@@ -292,8 +303,13 @@ fn stop_ends_every_process_in_the_daemons_group() {
 // A session's daemon dying (behaviours 5 and 6)
 // -------------------------------------------------------------------------
 
-async fn shim_in(dir: &Path, env: &[(&str, &str)]) -> RunningService<RoleClient, ()> {
+async fn shim_in(
+    dir: &Path,
+    plugins: &common::FakePlugins,
+    env: &[(&str, &str)],
+) -> RunningService<RoleClient, ()> {
     let dir = dir.to_path_buf();
+    let (plugins_key, plugins_root) = (plugins.env().0, plugins.env().1.to_path_buf());
     let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
@@ -301,6 +317,7 @@ async fn shim_in(dir: &Path, env: &[(&str, &str)]) -> RunningService<RoleClient,
             .arg("mcp-shim")
             .current_dir(&dir)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(plugins_key, &plugins_root)
             .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         for (key, value) in &env {
             cmd.env(key, value);
@@ -373,19 +390,20 @@ impl Drop for Cleanup {
 async fn a_killed_daemon_is_restarted_and_the_next_answer_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    fs::write(root.join("a.ts"), "export const a = 1;\n").unwrap();
+    fs::write(root.join("a.fk"), "fn a\n").unwrap();
     let state = project_dir(&root).unwrap();
     let _cleanup = Cleanup(vec![state.clone()]);
     let pid_file = StateDir::at(&state).pid_file();
+    let plugins = fake_plugins();
 
-    let client = shim_in(&root, &[]).await;
-    call(&client, "get_file_outline", json!({ "file_path": "a.ts" })).await;
+    let client = shim_in(&root, &plugins, &[]).await;
+    call(&client, "get_file_outline", json!({ "file_path": "a.fk" })).await;
     let first = daemon::read_pid_file(&pid_file).expect("the session's daemon records its pid");
 
     tokio::task::block_in_place(|| common::kill_and_wait(first));
     assert!(!daemon::is_process_alive(first), "the daemon must be gone");
 
-    let after = call_after_loss(&client, "get_file_outline", json!({ "file_path": "a.ts" })).await;
+    let after = call_after_loss(&client, "get_file_outline", json!({ "file_path": "a.fk" })).await;
     let texts = texts_of(&after);
     let restart = texts.iter().find(|line| line.contains("restarted since this session's previous answer"));
     let restart =
@@ -396,7 +414,7 @@ async fn a_killed_daemon_is_restarted_and_the_next_answer_says_so() {
     assert_ne!(second, first, "a new daemon serves the session");
     assert!(daemon::is_process_alive(second), "and it is running");
 
-    let next = call(&client, "get_file_outline", json!({ "file_path": "a.ts" })).await;
+    let next = call(&client, "get_file_outline", json!({ "file_path": "a.fk" })).await;
     assert!(
         texts_of(&next).iter().all(|line| !line.contains("restarted since")),
         "only the first answer after the restart is marked: {:?}",
@@ -418,7 +436,7 @@ async fn a_killed_daemon_is_restarted_and_the_next_answer_says_so() {
 async fn a_call_to_a_deleted_selection_says_it_no_longer_exists() {
     let folder = tempfile::tempdir().unwrap();
     let folder_root = folder.path().canonicalize().unwrap();
-    for (path, contents) in [("a/a.ts", "export const a = 1;\n"), ("b/b.ts", "export const b = 2;\n")] {
+    for (path, contents) in [("a/a.fk", "fn a\n"), ("b/b.fk", "fn b\n")] {
         let full = folder_root.join(path);
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         fs::write(full, contents).unwrap();
@@ -430,10 +448,12 @@ async fn a_call_to_a_deleted_selection_says_it_no_longer_exists() {
     let b_state = states[2].clone();
     let _cleanup = Cleanup(states);
 
+    let plugins = fake_plugins();
     let client =
-        shim_in(&folder_root, &[(PLUGIN_IDLE_ENV, PLUGIN_IDLE_MS), (CORE_IDLE_ENV, CORE_IDLE_MS)]).await;
+        shim_in(&folder_root, &plugins, &[(PLUGIN_IDLE_ENV, PLUGIN_IDLE_MS), (CORE_IDLE_ENV, CORE_IDLE_MS)])
+            .await;
     select(&client, "b").await;
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "b.ts" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "b.fk" })).await;
     assert_ne!(outline.is_error, Some(true), "{:?}", texts_of(&outline));
     let b_daemon =
         daemon::read_pid_file(&StateDir::at(&b_state).pid_file()).expect("b's daemon records its pid");
@@ -445,7 +465,7 @@ async fn a_call_to_a_deleted_selection_says_it_no_longer_exists() {
         })
     });
 
-    let gone = call_after_loss(&client, "get_file_outline", json!({ "file_path": "b.ts" })).await;
+    let gone = call_after_loss(&client, "get_file_outline", json!({ "file_path": "b.fk" })).await;
     let text = texts_of(&gone).concat();
     assert_eq!(gone.is_error, Some(true), "{text}");
     assert!(text.contains(&format!("the project directory {} no longer exists", b.display())), "{text}");
@@ -456,7 +476,7 @@ async fn a_call_to_a_deleted_selection_says_it_no_longer_exists() {
     // names its project, which must resolve although only one project is
     // left in the folder.
     select(&client, "a").await;
-    let outline = call(&client, "get_file_outline", json!({ "file_path": "a.ts", "project": "a" })).await;
+    let outline = call(&client, "get_file_outline", json!({ "file_path": "a.fk", "project": "a" })).await;
     assert_ne!(outline.is_error, Some(true), "the session serves another project: {:?}", texts_of(&outline));
     assert!(
         texts_of(&outline).first().is_some_and(|line| line == "g-mesh: answered from project a."),
@@ -542,10 +562,11 @@ fn a_shim_start_sweeps_the_state_of_deleted_projects() {
     let live = home.add_state(live_root.path());
 
     let project = tempfile::tempdir().unwrap();
-    fs::write(project.path().join("a.ts"), "export const a = 1;\n").unwrap();
+    fs::write(project.path().join("a.fk"), "fn a\n").unwrap();
     let aux = tempfile::tempdir().unwrap();
     let stderr_path = aux.path().join("shim.stderr");
-    let mut shim = short_tick_env(Command::new(BIN).lifeline())
+    let plugins = fake_plugins();
+    let mut shim = short_tick_env(Command::new(BIN).lifeline(), &plugins)
         .arg("mcp-shim")
         .current_dir(project.path())
         .env(g_mesh::testkit::paths::HOME_ENV, &home.0)

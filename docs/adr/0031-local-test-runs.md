@@ -130,6 +130,24 @@ workspace doctests and `cargo test -p g-mesh`, now runs in CI's Linux row on
 full runs. The heavy-list report reads the aarch64-apple-darwin JUnit of that
 run; `test-local.sh --full` remains for a manual run.
 
+### Amendment (GM-797, 2026-12-28)
+
+`core-spawns-<p>` now holds only end-to-end core tests. The tests whose
+subject is core behaviour run on the fake plugin (`g_mesh::testkit::test_plugin`,
+a discovery root that holds nothing else), and the tests whose subject is a
+language's output moved into that plugin's conformance cases or crate tests,
+so they run in `plugin-<p>`. A core test that still needs a real plugin
+discovers only the plugins it names (`real_plugin_root(&[...])` in
+`core/tests/it/common`), never the whole `plugins/` tree. A plugin-only diff
+with `--narrow` therefore selects `plugin-<p>` plus a handful of core modules:
+6 for typescript, 12 for rust, 5 for python, 1 for gdscript and 7 for go
+(17 spawn rows in the map, from 95), all in `core-it` except rust's
+`daemon::unlinked_usages_tests` in `core-daemon`. Without `--narrow` (CI)
+nothing changed: a plugin diff still selects every core section. The map was
+rewritten from an observation (every `it` row reset to `none`, then
+`observe --write`); `daemon_plugin_bin_dir` and `go_plugin_fingerprint` are
+kept by hand because their plugin copies are not the wrapped binaries.
+
 ## Consequences
 - The heavy list is now grown from CI timings, which are shorter than local
   ones under load, so fewer tests will be added. A test that fails only on the

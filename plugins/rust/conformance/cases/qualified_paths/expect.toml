@@ -1,0 +1,20 @@
+# Partial-path lookup over the plugin's `qualifiedPath`s (find_definition's
+# qualifiedName-suffix rung): a trait-impl method by its own `<X as T>`
+# segment and by its `X::m` alias, a field by `T.f` and never the
+# same-named method `T::f`, and the reverse.
+
+[[definition]]
+symbol = "<&'a Holder<T> as Show>::show"
+expect = ["src/store.rs:store::<&'a Holder<T> as Show>::show"]
+
+[[definition]]
+symbol = "Holder::show"
+expect = ["src/store.rs:store::<&'a Holder<T> as Show>::show"]
+
+[[definition]]
+symbol = "Holder.inner"
+expect = ["src/store.rs:store::Holder.inner"]
+
+[[definition]]
+symbol = "Holder::inner"
+expect = ["src/store.rs:store::Holder::inner"]

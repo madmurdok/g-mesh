@@ -7,114 +7,91 @@
 # lib (lib test modules of g-mesh, g-mesh-index, g-mesh-embed and g-mesh-mcp that spawn a plugin or read
 # plugins/; `none` marks one that only reads plugin.toml).
 # `observe --write` adds what it sees and never drops a listed plugin.
-it:absent_language_field                                 rust python
-it:ambiguous_reexport_linking                            typescript rust python gdscript go
-it:cli_clean                                             typescript
-it:cli_clean_sweeping                                    typescript
-it:cli_deps                                              typescript rust python gdscript go
-it:cli_init                                              typescript rust python gdscript go
-it:cli_log_role                                          typescript rust python gdscript go
-it:cli_model_fetch                                       rust
-it:cli_model_rerank_variant                              rust
-it:cli_reindex                                           typescript rust python gdscript go
-it:cli_servers                                           typescript
-it:cli_status                                            typescript rust python gdscript go
-it:cli_stop                                              typescript rust python gdscript go
+it:absent_language_field                                 none
+it:cli_clean                                             none
+it:cli_clean_sweeping                                    none
+it:cli_deps                                              typescript rust python go
+it:cli_init                                              none
+it:cli_log_role                                          none
+it:cli_model_fetch                                       none
+it:cli_model_rerank_variant                              none
+it:cli_reindex                                           none
+it:cli_servers                                           none
+it:cli_status                                            none
+it:cli_stop                                              none
 it:config_reindex_go                                     go
-it:config_reindex_python                                 python
-it:config_reindex_rust                                   rust
-it:config_reindex_typescript                             typescript
-it:created_file_links_waiting_import                     typescript
+it:created_file_links_typescript                         typescript
+it:created_file_links_waiting_import                     none
 it:cross_crate_reexport_callers                          rust
-it:daemon_build_staleness                                typescript rust python gdscript go
-it:daemon_core                                           typescript rust python gdscript go
-it:daemon_lifeline                                       typescript rust python gdscript go
-it:daemon_log_lines                                      typescript
+it:daemon_build_staleness                                none
+it:daemon_core                                           none
+it:daemon_lifeline                                       none
+it:daemon_log_lines                                      none
 it:daemon_missing_plugin_binary                          none
 it:daemon_plugin_bin_dir                                 rust
 it:daemon_plugin_discovery_failure                       none
-it:daemon_sigterm                                        typescript rust python gdscript go
-it:daemon_start_clears_dead_state                        typescript
-it:default_export_linking                                typescript rust python gdscript go
-it:dynamic_import_resolution                             typescript rust python gdscript go
-it:edit_timing_lines                                     typescript
-it:embed_model_selection                                 rust
-it:embedding_generation_pipeline                         typescript
+it:daemon_sigterm                                        none
+it:daemon_start_clears_dead_state                        none
+it:edit_timing_lines                                     none
+it:embed_model_selection                                 none
+it:embedding_generation_pipeline                         none
 it:embedding_peak_memory                                 none
-it:files_created_python                                  python
-it:files_created_typescript                              typescript
-it:first_query_after_walk                                typescript rust python gdscript go
-it:generic_reference_resolution                          typescript rust python gdscript go
-it:gitignore_reevaluation                                typescript
+it:files_created_typescript                              none
+it:first_query_after_walk                                none
+it:gitignore_reevaluation                                none
 it:global_config_at_daemon_start                         none
 it:go_plugin_fingerprint                                 rust go
-it:handshake_independent_of_indexing                     typescript rust python gdscript go
-it:idle_lifecycle                                        typescript rust python gdscript go
-it:import_resolution                                     typescript rust python gdscript go
-it:incremental_embed_outside_lock                        typescript rust python gdscript go
-it:incremental_matches_full_reindex                      typescript rust go
-it:index_wait_progress                                   typescript rust python gdscript go
-it:last_used                                             typescript rust python gdscript go
-it:layout                                                rust
-it:lazy_activation                                       typescript rust python gdscript go
+it:handshake_independent_of_indexing                     none
+it:idle_lifecycle                                        none
+it:incremental_embed_outside_lock                        none
+it:incremental_matches_full_reindex                      rust go
+it:index_wait_progress                                   none
+it:last_used                                             none
+it:layout                                                none
+it:lazy_activation                                       none
 it:liveness_probe_log                                    none
-it:log_line_atomic                                       rust
+it:log_line_atomic                                       none
 it:mcp_e2e                                               typescript rust python gdscript go
-it:module_boundaries                                     rust
+it:module_boundaries                                     none
 it:module_tree_refresh_rust                              rust
-it:multi_project_front                                   typescript rust python gdscript go
+it:multi_project_front                                   none
 it:named_glob_shadowing                                  rust
-it:namespace_import_after_init                           typescript rust python gdscript go
-it:namespace_import_resolution                           typescript rust python gdscript go
 it:nextest_wait_budgets                                  none
-it:offline_changes_reconcile                             typescript rust
-it:one_plugin_binary_missing                             rust python go
-it:orphaned_daemon                                       typescript rust python gdscript go
-it:overload_call_binding                                 typescript rust python gdscript go
-it:overload_call_resolution                              typescript rust python gdscript go
-it:overload_declaration_storage                          typescript
-it:plugin_bridge                                         typescript rust python gdscript go
-it:plugin_build_staleness                                typescript
-it:plugin_check                                          typescript rust python gdscript go
-it:plugin_crash_recovery                                 typescript
-it:plugin_install                                        rust
-it:plugin_memory_limit                                   typescript rust python gdscript go
-it:plugin_spawn_map                                      rust
-it:plugins_die_with_daemon                               typescript rust python gdscript go
-it:protocol_conformance                                  typescript
-it:python_later_binding                                  python
+it:offline_changes_reconcile                             none
+it:one_plugin_binary_missing                             none
+it:orphaned_daemon                                       none
+it:plugin_bridge                                         typescript
+it:plugin_build_staleness                                none
+it:plugin_check                                          rust python go
+it:plugin_crash_recovery                                 none
+it:plugin_install                                        none
+it:plugin_memory_limit                                   rust
+it:plugin_spawn_map                                      none
+it:plugins_die_with_daemon                               typescript rust python go
+it:protocol_conformance                                  none
 it:python_without_pyright                                python
-it:reexport_linking                                      typescript rust python gdscript go
-it:reexport_member_linking                               rust python
-it:repeated_edits_through_a_warm_plugin                  typescript rust python gdscript go
-it:replay_progress                                       typescript rust python gdscript go
-it:rust_block_use_imports                                rust
-it:rust_enum_variants                                    rust
-it:rust_glob_trait_overrides                             rust
-it:rust_python_qualified_paths                           rust python
-it:semantic_pass_trigger                                 typescript
-it:serving_while_indexing                                typescript rust python gdscript go
+it:repeated_edits_through_a_warm_plugin                  none
+it:replay_progress                                       none
+it:semantic_pass_trigger                                 none
+it:serving_while_indexing                                none
 it:shim_bootstrap                                        none
-it:shim_handle_inheritance                               typescript
-it:stale_index_invalidation                              typescript rust python gdscript go
+it:shim_handle_inheritance                               none
+it:stale_index_invalidation                              none
 it:state_isolation                                       none
-it:structural_does_not_wait_for_embeddings               typescript rust python gdscript go
-it:superseded_collapsed_call                             typescript rust python gdscript go
+it:structural_does_not_wait_for_embeddings               none
+it:superseded_collapsed_call                             none
 it:symlink_table_routing                                 none
-it:typescript_grammar_routing                            typescript
 it:typescript_registry                                   none
-it:typescript_workspace_reindex                          typescript
-it:walk_follows_symlinks                                 typescript rust python gdscript go
-it:wedged_daemon                                         typescript
-it:worktree_daemon_lifecycle                             typescript rust python gdscript go
-it:worktree_seed                                         typescript
+it:walk_follows_symlinks                                 typescript
+it:wedged_daemon                                         none
+it:worktree_daemon_lifecycle                             none
+it:worktree_seed                                         none
 lib:cli::agent_instructions                              none
 lib:cli::plugins                                         none
 lib:cli::status::tests                                   none
 lib:daemon::failed_language_tests                        none
-lib:daemon::member_name_collision_tests                  typescript rust python gdscript go
-lib:daemon::plugin_host::process::tests                  typescript
-lib:daemon::plugin_host::registry::tests                 typescript rust python gdscript go
+lib:daemon::plugin_host::process::tests                  none
+lib:daemon::plugin_host::registry::tests                 none
 lib:daemon::unlinked_usages_tests                        rust
 lib:daemon::workspace_reindex                            none
 lib:instructions::tests                                  none

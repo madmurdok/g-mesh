@@ -22,8 +22,8 @@
 //! published build stamp is indistinguishable, to every consumer, from the
 //! real case of the executable having been rebuilt since it started.
 //!
-//! Requires the TypeScript plugin binary, which `cargo build --workspace`
-//! builds.
+//! The project is served by the fake plugin (`common::FakePlugins`), the only
+//! plugin its daemons discover.
 
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
@@ -45,6 +45,9 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
 /// A day, in the milliseconds the build stamp records mtimes in - far more
 /// than enough to be unambiguously "an older build" and immune to whatever
 /// resolution the filesystem under the test happens to have.
@@ -52,26 +55,20 @@ const A_DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
 /// One file importing another: the smallest graph whose `Incoming` walk is
 /// non-empty, and the exact shape that came back empty off a stale index.
-const FILES: [(&str, &str); 2] = [
-    (
-        "src/index.ts",
-        r#"import { connect } from "./db/connection.js";
-
-export function start(): number {
-  return connect();
-}
-"#,
-    ),
-    ("src/db/connection.ts", "export function connect(): number {\n  return 1;\n}\n"),
-];
+const FILES: [(&str, &str); 2] =
+    [("src/index.fk", "import src/db/connection.fk\nfn start\n"), ("src/db/connection.fk", "fn connect\n")];
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project =
+            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
@@ -108,7 +105,7 @@ impl Drop for Project {
     fn drop(&mut self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
@@ -140,6 +137,7 @@ async fn importers_of(project: &Project, file_path: &str) -> Vec<String> {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
+            .env(project.plugins.env().0, project.plugins.env().1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
@@ -214,8 +212,8 @@ async fn a_daemon_started_from_an_older_build_is_replaced_before_it_answers_agai
     let project = Project::new();
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "the cold-start index must answer this before anything is done to it"
     );
     let outdated_daemon = project.daemon_pid();
@@ -224,8 +222,8 @@ async fn a_daemon_started_from_an_older_build_is_replaced_before_it_answers_agai
     make_the_daemon_look_like_it_started_from_an_older_build(&project);
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "a daemon left behind by an upgrade must not answer off the index it was holding"
     );
     assert_ne!(
@@ -243,15 +241,15 @@ async fn a_daemon_started_from_an_older_build_is_replaced_before_it_answers_agai
 async fn a_daemon_that_published_no_build_stamp_at_all_is_replaced_too() {
     let project = Project::new();
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     let unstamped_daemon = project.daemon_pid();
 
     make_the_index_look_like_an_older_generations_work(&project.index_path());
     std::fs::remove_file(project.build_stamp_path()).expect("failed to unpublish the build stamp");
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "a daemon that cannot vouch for its build must not be taken at its word"
     );
     assert_ne!(project.daemon_pid(), unstamped_daemon, "the old process must have been retired");
@@ -267,13 +265,13 @@ async fn a_daemon_that_published_no_build_stamp_at_all_is_replaced_too() {
 async fn a_daemon_started_from_this_build_is_left_alone_and_keeps_answering() {
     let project = Project::new();
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     let incumbent = project.daemon_pid();
 
     make_the_index_look_like_an_older_generations_work(&project.index_path());
 
     assert!(
-        importers_of(&project, "src/db/connection.ts").await.is_empty(),
+        importers_of(&project, "src/db/connection.fk").await.is_empty(),
         "a current daemon is not restarted, so the doctored graph is what it still has to serve"
     );
     assert_eq!(project.daemon_pid(), incumbent, "a current daemon must never be retired");
@@ -296,7 +294,7 @@ async fn a_daemon_started_from_this_build_is_left_alone_and_keeps_answering() {
 async fn shims_racing_to_replace_one_outdated_daemon_produce_exactly_one_replacement() {
     let project = Project::new();
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     let outdated_daemon = project.daemon_pid();
 
     make_the_index_look_like_an_older_generations_work(&project.index_path());
@@ -306,15 +304,15 @@ async fn shims_racing_to_replace_one_outdated_daemon_produce_exactly_one_replace
     // is between four independent processes rather than between four turns of
     // this test's own control flow.
     let racers = tokio::join!(
-        importers_of(&project, "src/db/connection.ts"),
-        importers_of(&project, "src/db/connection.ts"),
-        importers_of(&project, "src/db/connection.ts"),
-        importers_of(&project, "src/db/connection.ts")
+        importers_of(&project, "src/db/connection.fk"),
+        importers_of(&project, "src/db/connection.fk"),
+        importers_of(&project, "src/db/connection.fk"),
+        importers_of(&project, "src/db/connection.fk")
     );
     for (position, served) in [racers.0, racers.1, racers.2, racers.3].into_iter().enumerate() {
         assert_eq!(
             served,
-            vec!["src/index.ts".to_string()],
+            vec!["src/index.fk".to_string()],
             "racer {position} must have been served by whichever daemon won"
         );
     }
@@ -329,7 +327,7 @@ async fn shims_racing_to_replace_one_outdated_daemon_produce_exactly_one_replace
 
     // A third call proves the replacement is not merely alive but still the
     // one being served from, and that nothing is left wanting to replace it.
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     assert_eq!(project.daemon_pid(), replacement, "a second replacement must never have happened");
 }
 
@@ -341,7 +339,7 @@ async fn shims_racing_to_replace_one_outdated_daemon_produce_exactly_one_replace
 async fn status_reports_a_daemon_that_an_upgrade_has_left_behind() {
     let project = Project::new();
 
-    importers_of(&project, "src/db/connection.ts").await;
+    importers_of(&project, "src/db/connection.fk").await;
     let incumbent = project.daemon_pid();
 
     let current = status(&project);

@@ -46,8 +46,8 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-/// Two independent TS files: `alpha.ts` is the one edited while the plugin
-/// sleeps (and therefore the one whose replay is held open), `beta.ts` is the
+/// Two independent toy files: `alpha.fk` is the one edited while the plugin
+/// sleeps (and therefore the one whose replay is held open), `beta.fk` is the
 /// one the held tool call actually asks about - untouched since the walk, so
 /// its own `ensure_file_fresh` check is a free `AlreadyFresh` and every
 /// progress notification the test sees can only have come from the replay,
@@ -55,9 +55,12 @@ const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 /// holds only if the walk recorded a staleness baseline for it, which it
 /// skips for a file modified within `WALK_BASELINE_MTIME_MARGIN` of the walk's
 /// start - hence [`FIXTURE_AGE`].
-const ALPHA_OLD: &str = "export function alpha(): number {\n  return 1;\n}\n";
-const ALPHA_NEW: &str = "export function alpha(): number {\n  return 1;\n}\n\nexport function alphaAgain(): number {\n  return 2;\n}\n";
-const BETA: &str = "export function beta(): number {\n  return 3;\n}\n";
+const ALPHA_OLD: &str = "fn alpha\n";
+const ALPHA_NEW: &str = "fn alpha\n\nfn alphaAgain\n";
+const BETA: &str = "fn beta\n";
+
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 /// Short enough that the plugin sleeps on its own within a couple of seconds
 /// once activation settles, long enough that the test can still catch it
@@ -82,7 +85,7 @@ const HELD_FOR: Duration = Duration::from_millis(1_100);
 /// record_walk_baselines` skips anything modified within 2 s of the walk's
 /// start), so its first query is a real reindex through the plugin - which,
 /// once the replay has let the plugin fall asleep again, respawns it and
-/// heartbeats "bringing src/beta.ts up to date" into the replay's
+/// heartbeats "bringing src/beta.fk up to date" into the replay's
 /// notifications. Backdating makes the baseline certain instead of
 /// depending on how long the daemon took to start.
 const FIXTURE_AGE: Duration = Duration::from_secs(3_600);
@@ -94,16 +97,20 @@ struct Project {
     dir: tempfile::TempDir,
     /// Outside the project root, so writing to it cannot feed the watcher.
     side: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             side: tempfile::tempdir().expect("failed to create a temp side directory"),
+            plugins,
         };
         let stamped = SystemTime::now() - FIXTURE_AGE;
-        for (rel, contents) in [("src/alpha.ts", ALPHA_OLD), ("src/beta.ts", BETA)] {
+        for (rel, contents) in [("src/alpha.fk", ALPHA_OLD), ("src/beta.fk", BETA)] {
             project.write(rel, contents);
             std::fs::File::options()
                 .write(true)
@@ -140,7 +147,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -177,6 +184,7 @@ impl Project {
     async fn connect<H: ClientHandler>(&self, handler: H) -> RunningService<RoleClient, H> {
         let root = self.root().to_path_buf();
         let (log, hold) = (self.log(), self.hold());
+        let plugins_env = (self.plugins.env().0, self.plugins.env().1.as_os_str().to_os_string());
         let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
             cmd.lifeline();
             cmd.kill_on_drop(true)
@@ -184,6 +192,7 @@ impl Project {
                 .current_dir(&root)
                 .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_env.0, &plugins_env.1)
                 .env(HOLD_COMPUTE_FILE_ENV, &hold)
                 .env(TRACE_CALLS_ENV, "1")
                 .env(PROGRESS_INTERVAL_ENV, "200")
@@ -216,7 +225,7 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
@@ -337,7 +346,7 @@ async fn a_held_replay_with_a_token_gets_a_heartbeat_then_the_full_answer() {
 
     // --- a change made while it sleeps is queued, not processed ----------
     let baseline_holds = project.hold_count();
-    project.write("src/alpha.ts", ALPHA_NEW);
+    project.write("src/alpha.fk", ALPHA_NEW);
     // Long enough for the watcher's debounce to settle and queue the change
     // (see `idle_lifecycle.rs`'s identical wait and its own comment on why).
     tokio::time::sleep(Duration::from_millis(900)).await;
@@ -347,7 +356,7 @@ async fn a_held_replay_with_a_token_gets_a_heartbeat_then_the_full_answer() {
     std::fs::write(project.hold(), b"").expect("failed to create the compute hold file");
     let call = tokio::spawn({
         let peer = client.peer().clone();
-        async move { peer.call_tool(outline_request("src/beta.ts")).await }
+        async move { peer.call_tool(outline_request("src/beta.fk")).await }
     });
     project.wait_for_new_hold(baseline_holds);
     tokio::time::sleep(HELD_FOR).await;
@@ -367,7 +376,7 @@ async fn a_held_replay_with_a_token_gets_a_heartbeat_then_the_full_answer() {
     }
     for notification in &seen {
         let message = notification.message.as_deref().unwrap_or_default();
-        assert!(message.contains("typescript"), "every message must name the language: {message:?}");
+        assert!(message.contains(FAKE_LANGUAGE), "every message must name the language: {message:?}");
         assert!(
             message.contains("1 file"),
             "every message must name the queue size (one queued file): {message:?}"
@@ -387,7 +396,7 @@ async fn a_held_replay_with_a_token_gets_a_heartbeat_then_the_full_answer() {
     let line = &replay_lines[0];
     assert_eq!(
         trace_field(line, "summary", Some("replayed")),
-        "typescript (1 file)",
+        "fake (1 file)",
         "the trace must record which language's queue was replayed: {line}"
     );
     assert_eq!(
@@ -421,7 +430,7 @@ async fn a_held_replay_without_a_token_gets_no_notifications_and_the_full_answer
     project.wait_until_plugin_sleeps();
 
     let baseline_holds = project.hold_count();
-    project.write("src/alpha.ts", ALPHA_NEW);
+    project.write("src/alpha.fk", ALPHA_NEW);
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(!project.plugin_pid_file().exists(), "sanity: a queued change alone must not wake the plugin");
 
@@ -485,7 +494,7 @@ fn raw_outline_call_without_token(endpoint: &g_mesh::testkit::ipc::Endpoint) -> 
     send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     send(json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "get_file_outline", "arguments": { "file_path": "src/beta.ts" } },
+        "params": { "name": "get_file_outline", "arguments": { "file_path": "src/beta.fk" } },
     }));
 
     let mut progress_frames = 0;

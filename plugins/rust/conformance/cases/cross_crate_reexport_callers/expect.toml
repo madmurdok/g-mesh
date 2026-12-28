@@ -1,0 +1,20 @@
+# A call through a module or a crate another crate re-exports is a resolved
+# `CALLS` edge onto the declaration: `core1` re-exports `pub use
+# idx::{storage};` (whose `schema` module globs `storage::state`, where
+# `record_failure` lives) and `pub use wirec as wire;`, calls
+# `crate::storage::schema::record_failure()` itself, and `user` calls both
+# through `core1`. The runner gives this case no semantic tier, so a resolved
+# row is the structural linker's.
+#
+# Controls (each fails an entry): in the plugin, make
+# `Declarer::bind_crate_alias` bind nothing, make `Declarer::republish_crate`
+# emit nothing, or have `container_target` send no `scope_path`; in core, make
+# `Resolver::resolve` skip its `rebase` step.
+
+[[callers]]
+symbol = "storage::state::record_failure"
+expect = ["core1/src/daemon.rs:daemon::run", "user/src/lib.rs:go"]
+
+[[callers]]
+symbol = "make_edge"
+expect = ["user/src/lib.rs:go"]

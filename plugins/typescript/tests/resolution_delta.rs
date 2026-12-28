@@ -439,6 +439,213 @@ fn the_bulk_trailer_declares_the_extends_chain_and_only_that() {
 }
 
 // -------------------------------------------------------------------------
+// A config save over a project with importers of every kind, and the files
+// of an `extends` chain
+// -------------------------------------------------------------------------
+
+/// `(importer, specifier)` of [`config_fixture`]: an alias importer under the
+/// root, a relative and a bare one, and an alias importer under `deep/`,
+/// whose own tsconfig shadows the root's.
+const CONFIG_IMPORTERS: &[(&str, &str)] =
+    &[("src/a.ts", "@app/x"), ("src/c.ts", "./app/x"), ("src/d.ts", "react"), ("deep/f.ts", "@app/x")];
+
+/// A root config mapping `@app/*` to `src/<dir>/*`, `baseUrl` at the root.
+fn alias_to(dir: &str) -> String {
+    alias_tsconfig(&format!(r#"{{"@app/*":["src/{dir}/*"]}}"#))
+}
+
+fn extends(entry: &str) -> String {
+    format!(r#"{{"extends":"{entry}"}}"#)
+}
+
+/// [`CONFIG_IMPORTERS`], both alias targets, a root `package.json`, the
+/// shadowing `deep/tsconfig.json`, then `configs` and `extra`.
+fn config_fixture(configs: &[(&str, &str)], extra: &[(&str, &str)]) -> Fixture {
+    let fixture = Fixture::new(&[
+        ("package.json", r#"{"name":"root","version":"1.0.0","dependencies":{"react":"18.0.0"}}"#),
+        ("deep/tsconfig.json", r#"{"compilerOptions":{"baseUrl":".","paths":{"@deep/*":["x/*"]}}}"#),
+        ("src/app/x.ts", "export const thing = 1;\n"),
+        ("src/app2/x.ts", "export const thing = 2;\n"),
+    ]);
+    for (importer, specifier) in CONFIG_IMPORTERS {
+        fixture.write(importer, format!("import {{ thing }} from \"{specifier}\";\n").as_bytes());
+    }
+    for (path, contents) in configs.iter().chain(extra) {
+        fixture.write(path, contents.as_bytes());
+    }
+    fixture
+}
+
+/// Writes `contents` to `path` and answers what the save changed against
+/// the facts of the model before it, with the reloaded model.
+fn save(fixture: &Fixture, path: &str, contents: &str) -> (ResolutionDelta, TsProject) {
+    let previous = fixture.facts();
+    fixture.write(path, contents.as_bytes());
+    let project = fixture.load();
+    let delta = TypeScriptExtractor.resolution_delta(&previous, &project);
+    (delta, project)
+}
+
+/// The file `importer`'s import of `specifier` names in `project`.
+fn resolved_from(project: &TsProject, importer: &str, specifier: &str) -> Option<String> {
+    resolve(project, specifier, &RelPath::new(importer)).map(|path| path.as_str().to_string())
+}
+
+/// The importers among [`CONFIG_IMPORTERS`] that `delta` selects.
+fn selected_importers(delta: &ResolutionDelta) -> Vec<&'static str> {
+    selected(delta, CONFIG_IMPORTERS).into_iter().map(|(importer, _)| importer).collect()
+}
+
+/// A root `paths` edit selects only the alias importer under the root (not
+/// the relative or bare importers, nor the one under `deep/`), which then
+/// resolves through the new target; a `package.json` version and dependency
+/// bump selects nothing.
+#[test]
+fn a_root_paths_edit_selects_only_its_alias_importer_and_a_version_bump_nothing() {
+    let fixture = config_fixture(&[("tsconfig.json", &alias_to("app"))], &[]);
+    assert_eq!(resolved_from(&fixture.load(), "src/a.ts", "@app/x").as_deref(), Some("src/app/x.ts"));
+
+    let (delta, project) = save(&fixture, "tsconfig.json", &alias_to("app2"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app2/x.ts"));
+
+    let (delta, _) = save(
+        &fixture,
+        "package.json",
+        r#"{"name":"root","version":"1.0.1","dependencies":{"react":"18.2.0"}}"#,
+    );
+    assert_eq!(delta, ResolutionDelta::Unchanged);
+}
+
+/// An edit of the base a config extends re-points the alias importer, and
+/// the base is one of the model's watch paths.
+#[test]
+fn a_base_config_edit_re_points_the_alias_importer() {
+    let fixture =
+        config_fixture(&[("tsconfig.json", &extends("./base.json")), ("base.json", &alias_to("app"))], &[]);
+    let project = fixture.load();
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app/x.ts"));
+    assert!(TypeScriptExtractor.watch_paths(&project).contains(&"base.json".to_string()));
+
+    let (delta, project) = save(&fixture, "base.json", &alias_to("app2"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app2/x.ts"));
+}
+
+/// A chain grown by an edit (`a.json` now extends `b.json`) selects nothing,
+/// since the effective `paths` did not move, and makes `b.json` a watch path;
+/// a later edit of `b.json` re-points the alias importer.
+#[test]
+fn a_chain_grown_by_an_edit_is_watched_to_its_end() {
+    let fixture = config_fixture(
+        &[
+            ("tsconfig.json", &extends("./a.json")),
+            ("a.json", &alias_to("app")),
+            ("b.json", &alias_to("app")),
+        ],
+        &[],
+    );
+    let (delta, project) = save(&fixture, "a.json", &extends("./b.json"));
+    assert!(selected_importers(&delta).is_empty(), "{delta:?}");
+    assert!(TypeScriptExtractor.watch_paths(&project).contains(&"b.json".to_string()));
+
+    let (delta, project) = save(&fixture, "b.json", &alias_to("app2"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app2/x.ts"));
+}
+
+/// A base missing when the model loads is a watch path all the same; once
+/// created, the config inherits it and the alias importer is selected.
+#[test]
+fn a_missing_base_config_that_is_created_later_is_inherited() {
+    let fixture = config_fixture(&[("tsconfig.json", &extends("./base.json"))], &[]);
+    let project = fixture.load();
+    assert!(TypeScriptExtractor.watch_paths(&project).contains(&"base.json".to_string()));
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x"), None, "no alias yet");
+
+    let (delta, project) = save(&fixture, "base.json", &alias_to("app"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app/x.ts"));
+}
+
+/// Switching `extends` from `a.json` to `b.json` inherits `b.json` at once
+/// and leaves `a.json` out of the watch paths; an edit of `a.json` then moves
+/// nothing.
+#[test]
+fn a_chain_file_that_left_the_chain_is_no_longer_watched() {
+    let fixture = config_fixture(
+        &[
+            ("tsconfig.json", &extends("./a.json")),
+            ("a.json", &alias_to("app")),
+            ("b.json", &alias_to("app2")),
+        ],
+        &[],
+    );
+    assert_eq!(TypeScriptExtractor.watch_paths(&fixture.load()), ["a.json"]);
+
+    let (delta, project) = save(&fixture, "tsconfig.json", &extends("./b.json"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app2/x.ts"));
+    assert_eq!(TypeScriptExtractor.watch_paths(&project), ["b.json"], "a.json left the chain");
+
+    let (delta, project) = save(&fixture, "a.json", &alias_to("n1"));
+    assert!(selected_importers(&delta).is_empty(), "{delta:?}");
+    assert_eq!(TypeScriptExtractor.watch_paths(&project), ["b.json"]);
+}
+
+/// `extends: "./base"` names an exact file with no `.json`, watched by that
+/// path; editing it re-points the alias importer.
+#[test]
+fn an_exact_non_json_base_is_watched_by_its_exact_path() {
+    let fixture = config_fixture(&[("tsconfig.json", &extends("./base")), ("base", &alias_to("app"))], &[]);
+    let project = fixture.load();
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app/x.ts"));
+    assert!(TypeScriptExtractor.watch_paths(&project).contains(&"base".to_string()));
+
+    let (delta, project) = save(&fixture, "base", &alias_to("app2"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app2/x.ts"));
+}
+
+/// An absolute `extends` inside the project root is followed and watched by
+/// its project-relative path; editing its target re-points the importer.
+#[test]
+fn an_absolute_extends_inside_the_root_is_followed_and_watched() {
+    let base = |dir: &str| {
+        format!(r#"{{"compilerOptions":{{"baseUrl":"..","paths":{{"@app/*":["src/{dir}/*"]}}}}}}"#)
+    };
+    let fixture = config_fixture(&[("cfg/base.json", &base("app"))], &[]);
+    let absolute = format!("{}/cfg/base.json", fixture.root.display());
+    fixture.write("tsconfig.json", extends(&absolute).as_bytes());
+    let project = fixture.load();
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app/x.ts"));
+    assert!(TypeScriptExtractor.watch_paths(&project).contains(&"cfg/base.json".to_string()));
+
+    let (delta, project) = save(&fixture, "cfg/base.json", &base("app2"));
+    assert_eq!(selected_importers(&delta), ["src/a.ts"], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/a.ts", "@app/x").as_deref(), Some("src/app2/x.ts"));
+}
+
+/// `@/x` resolves to nothing while its alias names a directory with no `x`;
+/// a base edit mapping `@/*` to `lib/*`, where `lib/x.ts` exists, selects
+/// that importer alone, which then resolves.
+#[test]
+fn a_base_edit_selects_and_links_a_waiting_alias_import() {
+    let alias = |dir: &str| alias_tsconfig(&format!(r#"{{"@/*":["{dir}/*"]}}"#));
+    let fixture = config_fixture(
+        &[("tsconfig.json", &extends("./base.json")), ("base.json", &alias("missing"))],
+        &[("lib/x.ts", "export const thing = 3;\n"), ("src/w.ts", "import { thing } from \"@/x\";\n")],
+    );
+    assert_eq!(resolved_from(&fixture.load(), "src/w.ts", "@/x"), None, "@/x waits");
+
+    let (delta, project) = save(&fixture, "base.json", &alias("lib"));
+    let mut importers = CONFIG_IMPORTERS.to_vec();
+    importers.push(("src/w.ts", "@/x"));
+    assert_eq!(selected(&delta, &importers), [("src/w.ts", "@/x")], "{delta:?}");
+    assert_eq!(resolved_from(&project, "src/w.ts", "@/x").as_deref(), Some("lib/x.ts"));
+}
+
+// -------------------------------------------------------------------------
 // source_changed: a created file offers the addresses waiting on it
 // -------------------------------------------------------------------------
 

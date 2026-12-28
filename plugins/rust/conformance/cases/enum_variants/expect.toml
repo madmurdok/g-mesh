@@ -1,0 +1,69 @@
+# An enum variant is a node of its own (ADR 0038): `find_definition` lands on
+# it by full path and by its `E::V` tail, of the kind its shape gives (tuple
+# `Function`, unit `Variable`, struct `Type`); two `cfg` alternatives of one
+# variant are one node, the first declared. Each variant is entered twice:
+# once with no narrowing key, which fails if the name is ambiguous, and once
+# with `kind`, which checks the node's kind.
+
+[[definition]]
+symbol = "m::E::T"
+expect = ["src/m.rs:m::E::T"]
+
+[[definition]]
+symbol = "m::E::T"
+kind = "Function"
+expect = ["src/m.rs:m::E::T"]
+
+[[definition]]
+symbol = "E::U"
+expect = ["src/m.rs:m::E::U"]
+
+[[definition]]
+symbol = "E::U"
+kind = "Variable"
+expect = ["src/m.rs:m::E::U"]
+
+[[definition]]
+symbol = "E::S"
+expect = ["src/m.rs:m::E::S"]
+
+[[definition]]
+symbol = "E::S"
+kind = "Type"
+expect = ["src/m.rs:m::E::S"]
+
+[[definition]]
+symbol = "m::C::X"
+expect = ["src/m.rs:m::C::X"]
+
+[[definition]]
+symbol = "m::C::X"
+kind = "Function"
+expect = ["src/m.rs:m::C::X"]
+
+# Construction sites, in the same file and through a `use` of the enum.
+[[callers]]
+symbol = "m::E::T"
+expect = ["src/m.rs:m::local", "src/user.rs:user::make"]
+
+[[references]]
+symbol = "m::E::U"
+expect = ["src/user.rs:user::unit"]
+
+[[references]]
+symbol = "m::E::S"
+expect = ["src/user.rs:user::record"]
+
+# A bare `T` imported from `m` is the free fn, never the variant.
+[[callers]]
+symbol = "m::T"
+expect = ["src/bare.rs:bare::b"]
+# The `use crate::m::T;` line.
+excluded_references = { count = 1, files = [] }
+
+# No roll-up: the enum's callers are not its variants' constructions.
+[[callers]]
+symbol = "m::E"
+expect = []
+# Its type usages: the signatures that name it.
+excluded_references = { count = 5, files = ["src/m.rs:1", "src/user.rs:4"] }

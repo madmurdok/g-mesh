@@ -69,14 +69,24 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 /// to prove is zero rather than merely "less than 30s".
 const CONCURRENT_CALL_BUDGET: Duration = Duration::from_secs(3);
 
+/// A project indexed with a toy-language fake plugin (`.fk`), the only
+/// plugin `init` and the daemon discover.
 struct Project {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), daemon: None }
+        let plugins = common::FakePlugins::new();
+        // Semantic-pass capable, so `init` records a completed pass.
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        Self {
+            dir: tempfile::tempdir().expect("failed to create a temp project root"),
+            daemon: None,
+            plugins,
+        }
     }
 
     fn root(&self) -> &Path {
@@ -108,10 +118,11 @@ impl Drop for Project {
 /// plus its semantic pass, with no daemon and no watcher involved at all. See
 /// this module's own doc comment for why this has to happen before the
 /// daemon this file goes on to spawn.
-fn init_project(root: &Path) {
+fn init_project(project: &Project) {
     let status = Command::new(BIN)
         .arg("init")
-        .current_dir(root)
+        .current_dir(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         // Deterministic and fast: this file is about lock contention, not
         // embeddings, and a real model directory (if one happens to exist on
         // the machine running this) would make `init`'s own walk pay for a
@@ -142,6 +153,7 @@ fn spawn_daemon_pointing_at_hold_file(project: &mut Project, hold_file: &Path) {
         .arg("daemon")
         .arg("--project-root")
         .arg(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env(HOLD_COMPUTE_FILE_ENV, hold_file)
         .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
@@ -260,25 +272,25 @@ fn outline_symbol_names(response: &Value) -> Vec<String> {
 /// tool call against a *different*, already-fresh file is answered fast, not
 /// queued behind that window.
 ///
-/// `a.ts` is the file this test edits after the daemon's watcher is
-/// registered - the one whose reparse gets held. `b.ts` is never touched
+/// `a.fk` is the file this test edits after the daemon's watcher is
+/// registered - the one whose reparse gets held. `b.fk` is never touched
 /// after the warm-up query below records its baseline, so its own
 /// `ensure_fresh` fast path needs only `conn`'s lock, briefly
 /// (`ingest::staleness`'s own module doc) - never `daemon::plugin_host::supervisor::
 /// PluginSupervisor::inner`/`daemon::plugin_host::process::PluginProcess::state`, the
-/// *other* lock `a.ts`'s stuck round trip is holding for its whole duration
+/// *other* lock `a.fk`'s stuck round trip is holding for its whole duration
 /// (`daemon::lifecycle`'s "Lock order" section) and which this test is
 /// deliberately not about: only `conn`'s lock is what GM-396 changes.
 ///
 /// # Why the fixtures are backdated, and the warm-up query
 ///
-/// `b.ts` must hit `is_stale`'s fast path - a stat against its
+/// `b.fk` must hit `is_stale`'s fast path - a stat against its
 /// `indexed_files` baseline, the table `ingest::staleness::ensure_fresh`'s
 /// two-tier check reads - when the measured query arrives. Without a
 /// baseline it would look "never indexed" and need a real round trip of its
 /// own (`Decision::NeedsReindex`), competing for the very same
-/// `PluginSupervisor::inner`/`PluginProcess::state` lock `a.ts`'s reparse is
-/// holding, which defeats the point of using `b.ts` as an unrelated control.
+/// `PluginSupervisor::inner`/`PluginProcess::state` lock `a.fk`'s reparse is
+/// holding, which defeats the point of using `b.fk` as an unrelated control.
 ///
 /// A bulk walk (`g-mesh init`'s here) records a baseline only for a file
 /// whose mtime predates the walk's start by
@@ -287,24 +299,24 @@ fn outline_symbol_names(response: &Value) -> Vec<String> {
 /// (`common::backdate_an_hour`). That also keeps the daemon's startup
 /// offline-change reconcile from sending round trips of its own that the
 /// hold could catch in place of the edit's. The warm-up
-/// query for `b.ts` before the hold is armed then only confirms the daemon
+/// query for `b.fk` before the hold is armed then only confirms the daemon
 /// serves it from the index; were a baseline still missing, it would record
 /// one the ordinary way an `ensure_fresh` slow path does, before the hold.
 #[test]
 fn a_tool_call_against_an_unrelated_file_is_not_blocked_by_a_reparses_lock_free_embedding_window() {
     let mut project = Project::new();
-    project.write("src/a.ts", "export function alpha(): number {\n  return 1;\n}\n");
-    project.write("src/b.ts", "export function beta(): number {\n  return 2;\n}\n");
+    project.write("src/a.fk", "fn alpha\n");
+    project.write("src/b.fk", "fn beta\n");
     // Dated back so that `init`'s walk records both baselines: otherwise the
     // daemon's offline-change reconcile sends its own round trips
     // for them at startup, and one still in flight when the hold is armed
     // below is caught in place of the edit's - wedging the watcher's consumer
     // the edit has to go through.
-    for file in ["src/a.ts", "src/b.ts"] {
+    for file in ["src/a.fk", "src/b.fk"] {
         common::backdate_an_hour(&project.root().join(file));
     }
 
-    init_project(project.root());
+    init_project(&project);
 
     // Named now, created empty later - see `spawn_daemon_pointing_at_hold_file`'s
     // own doc comment for why the hold is not armed yet just because the
@@ -316,35 +328,32 @@ fn a_tool_call_against_an_unrelated_file_is_not_blocked_by_a_reparses_lock_free_
         StateDir::of(project.root()).map(|sd| sd.pid_file()).expect("failed to resolve the pid file path");
     wait_for("the daemon to start listening", || pid_file.exists());
 
-    // The warm-up query - see this test's own doc comment ("Why `b.ts` needs
+    // The warm-up query - see this test's own doc comment ("Why `b.fk` needs
     // a warm-up query first"). The hold file does not exist yet, so
     // `round_trip`'s hold hook is a no-op for whatever round trip this needs.
     let endpoint = StateDir::of(project.root())
         .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .expect("failed to resolve the daemon's endpoint");
-    let (_warm_up_elapsed, warm_up_response) = outline_elapsed(&endpoint, "src/b.ts");
+    let (_warm_up_elapsed, warm_up_response) = outline_elapsed(&endpoint, "src/b.fk");
     assert_eq!(
         outline_symbol_names(&warm_up_response),
         vec!["beta".to_string()],
         "the warm-up query must itself succeed: {warm_up_response}"
     );
 
-    // Now arm the hold, and edit `a.ts` - `init_project` already fully
+    // Now arm the hold, and edit `a.fk` - `init_project` already fully
     // indexed the project (walk + semantic pass), so this is the first
     // watcher-triggered round trip this daemon process ever sends, and the
     // one the hold file catches.
     std::fs::write(&hold_file, b"").expect("failed to plant the hold file");
-    project.write(
-        "src/a.ts",
-        "export function alpha(): number {\n  return 42;\n}\n\nexport function newly_added(): number {\n  return 7;\n}\n",
-    );
+    project.write("src/a.fk", "fn alpha\n\nfn newly_added\n");
 
     // Proof the reparse's `apply_diff`/link_diff already committed (and
     // therefore released `conn`'s lock) and it is now sitting in its
     // lock-free hold - see `node_count`'s own doc comment.
     wait_for("the reparse's diff to commit", || node_count(project.root(), "newly_added") > 0);
 
-    let (elapsed, response) = outline_elapsed(&endpoint, "src/b.ts");
+    let (elapsed, response) = outline_elapsed(&endpoint, "src/b.fk");
     assert!(
         elapsed < CONCURRENT_CALL_BUDGET,
         "a tool call against an unrelated, already-fresh file must not wait on a reparse's lock-free \

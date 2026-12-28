@@ -400,3 +400,39 @@ contains = ["nothing named 'strings' is declared in this project", "use get_depe
 # The count is left out here on purpose. The entry above owns that claim;
 # repeating it would mean two entries to edit the day the fixture gains
 # another `import "strings"`, for one fact.
+
+# A method and a func of the same name in one package (`collide/m`), with the
+# receiver type `T` declared in another file of the package than its method:
+# `m.Y()` lands on `func Y`, not on method `T.Y`, and `m.X()` on `func X`,
+# not on field `S.X`. The receiver type is found by container, not by file.
+#
+# Controls: return all of `candidates` at the top of
+# `Resolver::drop_type_members` (`link::symbol_links`), or look the receiver
+# type up in the member's file instead of its container (`type_in_file` for
+# every candidate): `Y` loses `UseFree`.
+
+[[references]]
+symbol = "Y"
+file = "collide/m/m.go"
+qualified_name = "Y"
+expect = ["collide/m/m.go:Local", "collide/m/m.go:T.CallY", "collide/user/user.go:UseFree"]
+files = ["collide/m/m.go:2", "collide/user/user.go:1"]
+
+[[callers]]
+symbol = "Y"
+file = "collide/m/m.go"
+qualified_name = "Y"
+expect = ["collide/m/m.go:Local", "collide/m/m.go:T.CallY", "collide/user/user.go:UseFree"]
+files = ["collide/m/m.go:2", "collide/user/user.go:1"]
+
+[[references]]
+symbol = "X"
+file = "collide/m/m.go"
+expect = ["collide/m/m.go:Local", "collide/m/m.go:S.GetX", "collide/user/user.go:UseFree"]
+files = ["collide/m/m.go:2", "collide/user/user.go:1"]
+
+[[callers]]
+symbol = "X"
+file = "collide/m/m.go"
+expect = ["collide/m/m.go:Local", "collide/m/m.go:S.GetX", "collide/user/user.go:UseFree"]
+files = ["collide/m/m.go:2", "collide/user/user.go:1"]

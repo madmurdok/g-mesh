@@ -1,0 +1,23 @@
+# `a.ts` and `b.ts` both declare `mutate` and `index.ts` re-exports both with
+# `export *`, so a name-only walk cannot tell which one `caller.ts` imports.
+# TypeScript binds the first `export *` in source order; only the semantic
+# tier knows that.
+
+# Both declarations are indexed, so the bare name is ambiguous: each entry
+# narrows by file and finds its own candidate.
+[[definition]]
+symbol = "mutate"
+file = "a.ts"
+expect = ["a.ts:mutate"]
+
+[[definition]]
+symbol = "mutate"
+file = "b.ts"
+expect = ["b.ts:mutate"]
+
+# The call lands, confirmed, on the branch TypeScript resolves to.
+[[callers]]
+symbol = "mutate"
+file = "a.ts"
+expect = ["caller.ts:run"]
+tier = "semantic"

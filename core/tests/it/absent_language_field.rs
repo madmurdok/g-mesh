@@ -1,13 +1,13 @@
 //! GM-503 end to end: a path-anchored tool asked about a file whose language
 //! is not indexed at all answers with the reason and the fixing command
 //! (`docs/architecture/gm-503-absent-language-field.md`), over the real
-//! `g-mesh` binary, the real Rust plugin and, for the mid-session test, the
-//! real Python plugin.
+//! `g-mesh` binary, a fake Rust plugin and, for the mid-session test, a fake
+//! Python plugin (both extract the toy language).
 //!
 //! - absent: the plugin root holds only Rust; `tools/gen.py` is refused with
 //!   `g-mesh plugins install python`, a Rust miss stays plain text.
 //! - failed: the Python plugin's binary was never built
-//!   (`common::rust_and_missing_python_plugin_root`); the refusal names
+//!   (`common::fake_plugins_with_python_binary_missing`); the refusal names
 //!   `g-mesh reindex` and the innermost cause.
 //! - AC3, mid-session removal: a folder session reselects a project after
 //!   its daemon restarted without the Python plugin, and the same session
@@ -36,8 +36,8 @@ use crate::common::Lifeline;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 const NO_MODEL_DIR: &str = "/nonexistent-g-mesh-test-model-dir";
 
-const RUST_LIB: &str = "pub fn kept_rust_symbol() -> u32 {\n    1\n}\n";
-const PYTHON_GEN: &str = "def gen():\n    pass\n";
+const RUST_LIB: &str = "fn kept_rust_symbol\n";
+const PYTHON_GEN: &str = "fn gen\n";
 
 /// Writes `files` under `root`, creating directories as needed.
 fn write_files(root: &Path, files: &[(&str, &str)]) {
@@ -170,11 +170,11 @@ fn assert_absent_refusal(result: &CallToolResult, message: &str) {
 #[tokio::test]
 async fn an_absent_languages_file_is_refused_with_the_install_command_over_the_wire() {
     let project = Project::new();
-    let plugins = tempfile::tempdir().expect("failed to create a plugin root");
-    common::add_real_rust_plugin(plugins.path());
+    let plugins = common::FakePlugins::new();
+    plugins.toy("rust", ".rs");
 
     let client =
-        ().serve(shim(project.root(), plugins.path())).await.expect("the shim must reach the daemon");
+        ().serve(shim(project.root(), plugins.root())).await.expect("the shim must reach the daemon");
 
     let outline = call(&client, "get_file_outline", json!({ "file_path": "tools/gen.py" })).await;
     assert_absent_refusal(&outline, "g-mesh: no file 'tools/gen.py' found in the index");
@@ -230,10 +230,10 @@ async fn an_absent_languages_file_is_refused_with_the_install_command_over_the_w
 #[tokio::test]
 async fn a_failed_languages_file_is_refused_with_the_reindex_command_over_the_wire() {
     let project = Project::new();
-    let (plugins, _binary) = common::rust_and_missing_python_plugin_root();
+    let (plugins, _binary) = common::fake_plugins_with_python_binary_missing();
 
     let client =
-        ().serve(shim(project.root(), plugins.path())).await.expect("the shim must reach the daemon");
+        ().serve(shim(project.root(), plugins.root())).await.expect("the shim must reach the daemon");
     let outline = call(&client, "get_file_outline", json!({ "file_path": "tools/gen.py" })).await;
     let body = refusal(&outline);
     let field = &body["notIndexed"];
@@ -266,7 +266,7 @@ impl Folder {
                 ("a/src/lib.rs", RUST_LIB),
                 ("a/tools/gen.py", PYTHON_GEN),
                 ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-                ("b/src/lib.rs", "pub fn b() {}\n"),
+                ("b/src/lib.rs", "fn b\n"),
             ],
         );
         std::fs::create_dir_all(folder.sub("a").join(".git")).unwrap();
@@ -291,19 +291,12 @@ impl Drop for Folder {
     }
 }
 
-/// A plugin root with the real Rust and Python manifests (both resolve
-/// their binaries in this profile's `target/`).
-fn rust_and_python_plugin_root() -> tempfile::TempDir {
-    let root = tempfile::tempdir().expect("failed to create a plugin root");
-    common::add_real_rust_plugin(root.path());
-    let python = root.path().join("python");
-    std::fs::create_dir_all(&python).expect("failed to create the python plugin directory");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/python/plugin.toml"),
-        python.join("plugin.toml"),
-    )
-    .expect("failed to copy the real Python manifest");
-    root
+/// A plugin root with a fake Rust and a fake Python plugin.
+fn rust_and_python_plugin_root() -> common::FakePlugins {
+    let plugins = common::FakePlugins::new();
+    plugins.toy("rust", ".rs");
+    plugins.toy("python", ".py");
+    plugins
 }
 
 async fn select(client: &RunningService<RoleClient, ()>, project: &str) {
@@ -327,7 +320,7 @@ async fn the_field_appears_after_a_plugin_is_removed_mid_session() {
     let plugins = rust_and_python_plugin_root();
     let a = folder.sub("a");
 
-    let client = ().serve(shim(folder.root(), plugins.path())).await.expect("the shim must reach the front");
+    let client = ().serve(shim(folder.root(), plugins.root())).await.expect("the shim must reach the front");
 
     select(&client, "a").await;
     let before = call(&client, "get_file_outline", json!({ "file_path": "tools/gen.py" })).await;
@@ -336,7 +329,7 @@ async fn the_field_appears_after_a_plugin_is_removed_mid_session() {
     assert!(text.contains("\"gen\""), "the outline names gen: {text}");
 
     select(&client, "b").await;
-    std::fs::remove_dir_all(plugins.path().join("python")).expect("failed to remove the python plugin");
+    std::fs::remove_dir_all(plugins.root().join("python")).expect("failed to remove the python plugin");
     // GM-534: the shim reaps the daemons it bootstraps, so `stop` sees a's
     // daemon exit and succeeds while this session's shim is still alive.
     let output = std::process::Command::new(BIN)

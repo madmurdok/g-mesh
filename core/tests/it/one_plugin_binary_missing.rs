@@ -1,8 +1,8 @@
 //! ADR 0021 end to end: one discovered plugin whose binary is missing costs
 //! only its own language. Every test here runs the real `g-mesh` binary with
-//! the real Rust plugin beside a Python plugin whose binary was never built
-//! (`common::rust_and_missing_python_plugin_root`), or with one of the two
-//! alone.
+//! a working fake Rust plugin beside a fake Python plugin whose binary was
+//! never built (`common::fake_plugins_with_python_binary_missing`), or with
+//! one of the two alone.
 //!
 //! The control for the whole file is the old abort-on-first-failure loop in
 //! `daemon::bulk_index::run_with_progress` (`walk_one_language(..)?`): `init`
@@ -32,7 +32,7 @@ use crate::common::Lifeline;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 const NO_MODEL_DIR: &str = "/nonexistent-g-mesh-test-model-dir";
 
-/// A small Rust crate, with `extra` project files beside it.
+/// A one-file Rust project, with `extra` project files beside it.
 struct Project {
     dir: tempfile::TempDir,
 }
@@ -40,10 +40,7 @@ struct Project {
 impl Project {
     fn new(extra: &[(&str, &str)]) -> Self {
         let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
-        let crate_files = [
-            ("Cargo.toml", "[package]\nname = \"krate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            ("src/lib.rs", "pub fn kept_rust_symbol() -> u32 {\n    1\n}\n"),
-        ];
+        let crate_files = [("src/lib.rs", "fn kept_rust_symbol\n")];
         for (rel, contents) in crate_files.iter().chain(extra) {
             let path = project.root().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
@@ -127,11 +124,10 @@ fn lines_starting(stderr: &str, prefix: &str) -> Vec<String> {
 /// `PluginAbsent` arm from `language_outcome_lines` (no Go line).
 #[test]
 fn init_with_one_plugin_binary_missing_indexes_the_rest_and_exits_2() {
-    let project =
-        Project::new(&[("tools/gen.py", "def gen():\n    pass\n"), ("cmd/main.go", "package main\n")]);
-    let (plugins, binary) = common::rust_and_missing_python_plugin_root();
+    let project = Project::new(&[("tools/gen.py", "fn gen\n"), ("cmd/main.go", "package main\n")]);
+    let (plugins, binary) = common::fake_plugins_with_python_binary_missing();
 
-    let output = project.init(plugins.path(), &[]);
+    let output = project.init(plugins.root(), &[]);
 
     assert_eq!(output.status.code(), Some(2), "a partial failure exits 2: {}", describe(&output));
     let stderr = stderr_of(&output);
@@ -180,9 +176,10 @@ fn init_with_one_plugin_binary_missing_indexes_the_rest_and_exits_2() {
 #[test]
 fn init_with_every_plugin_binary_missing_exits_1_and_records_why() {
     let project = Project::new(&[]);
-    let (plugins, _binary) = common::missing_workspace_binary_plugin_root();
+    let plugins = common::FakePlugins::new();
+    let _binary = common::add_fake_python_plugin_with_missing_binary(&plugins);
 
-    let output = project.init(plugins.path(), &[]);
+    let output = project.init(plugins.root(), &[]);
 
     assert_eq!(output.status.code(), Some(1), "an all-failed walk exits 1: {}", describe(&output));
     let stderr = stderr_of(&output);
@@ -202,12 +199,15 @@ fn init_with_every_plugin_binary_missing_exits_1_and_records_why() {
 /// still prints Python's line).
 #[test]
 fn init_with_only_absent_plugins_exits_0_and_the_count_can_be_switched_off() {
-    let project =
-        Project::new(&[("app.py", "x = 1\n"), ("pkg/util.py", "y = 2\n"), (".venv/lib/dep.py", "z = 3\n")]);
-    let plugins = tempfile::tempdir().expect("failed to create a plugin root");
-    common::add_real_rust_plugin(plugins.path());
+    let project = Project::new(&[
+        ("app.py", "fn app\n"),
+        ("pkg/util.py", "fn util\n"),
+        (".venv/lib/dep.py", "fn dep\n"),
+    ]);
+    let plugins = common::FakePlugins::new();
+    plugins.toy("rust", ".rs");
 
-    let counted = project.init(plugins.path(), &[]);
+    let counted = project.init(plugins.root(), &[]);
     assert_eq!(counted.status.code(), Some(0), "absent plugins are a valid install: {}", describe(&counted));
     let python = lines_starting(&stderr_of(&counted), "g-mesh: python has no plugin installed");
     assert_eq!(python.len(), 1, "{}", describe(&counted));
@@ -220,7 +220,7 @@ fn init_with_only_absent_plugins_exits_0_and_the_count_can_be_switched_off() {
         command
             .arg("reindex")
             .current_dir(project.root())
-            .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins.path())
+            .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins.root())
             .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
             .env(ABSENT_COUNT_OFF_ENV, "1");
         command.output().expect("failed to run `g-mesh reindex`")
@@ -269,11 +269,11 @@ fn shim(root: &Path, plugins: &Path) -> TokioChildProcess {
 /// message), and this fails on `is_error`.
 #[tokio::test]
 async fn the_daemon_answers_for_the_other_language_when_one_plugin_binary_is_missing() {
-    let project = Project::new(&[("tools/gen.py", "def gen():\n    pass\n")]);
-    let (plugins, _binary) = common::rust_and_missing_python_plugin_root();
+    let project = Project::new(&[("tools/gen.py", "fn gen\n")]);
+    let (plugins, _binary) = common::fake_plugins_with_python_binary_missing();
 
     let client =
-        ().serve(shim(project.root(), plugins.path())).await.expect("the shim must reach the daemon");
+        ().serve(shim(project.root(), plugins.root())).await.expect("the shim must reach the daemon");
     let result = client
         .call_tool(
             CallToolRequestParams::new("find_definition").with_arguments(
@@ -296,22 +296,10 @@ async fn the_daemon_answers_for_the_other_language_when_one_plugin_binary_is_mis
             .unwrap(),
         "the daemon keeps serving"
     );
-    let second = ().serve(shim(project.root(), plugins.path())).await.expect("a second session must connect");
+    let second = ().serve(shim(project.root(), plugins.root())).await.expect("a second session must connect");
     let instructions = second.peer_info().and_then(|info| info.instructions.clone()).unwrap_or_default();
     assert!(!instructions.is_empty(), "the instructions read path must answer after a partial walk");
     second.cancel().await.expect("failed to shut the second client down");
-}
-
-/// Puts the real, built Python plugin where `common::missing_workspace_binary_plugin_root`'s
-/// manifest expects its binary, so that language can index from then on.
-fn install_python_binary(binary: &Path) {
-    let name = format!("g-mesh-plugin-python{}", std::env::consts::EXE_SUFFIX);
-    let built = Path::new(BIN).with_file_name(&name);
-    let target = PathBuf::from(format!("{}{}", binary.display(), std::env::consts::EXE_SUFFIX));
-    std::fs::create_dir_all(target.parent().unwrap()).expect("failed to create the binary's directory");
-    std::fs::copy(&built, &target).unwrap_or_else(|err| {
-        panic!("failed to copy {} (run `cargo build --workspace`): {err}", built.display())
-    });
 }
 
 /// `get_file_outline` on `file`: an index-needing call whose query-time
@@ -347,11 +335,11 @@ async fn activated(root: &Path) {
 /// now-present Python plugin and `gen` is written (Python rows > 0).
 #[tokio::test]
 async fn a_language_the_daemons_walk_failed_is_not_reindexed_once_its_plugin_works() {
-    let project = Project::new(&[("tools/gen.py", "def gen():\n    pass\n")]);
-    let (plugins, binary) = common::rust_and_missing_python_plugin_root();
+    let project = Project::new(&[("tools/gen.py", "fn gen\n")]);
+    let (plugins, binary) = common::fake_plugins_with_python_binary_missing();
 
     let client =
-        ().serve(shim(project.root(), plugins.path())).await.expect("the shim must reach the daemon");
+        ().serve(shim(project.root(), plugins.root())).await.expect("the shim must reach the daemon");
     activated(project.root()).await;
     assert!(
         matches!(project.outcomes().as_slice(), [(p, LanguageOutcome::Failed { .. }), (r, LanguageOutcome::Indexed { .. })] if p == "python" && r == "rust"),
@@ -359,12 +347,9 @@ async fn a_language_the_daemons_walk_failed_is_not_reindexed_once_its_plugin_wor
         project.outcomes()
     );
 
-    install_python_binary(&binary);
-    std::fs::write(
-        project.root().join("src/lib.rs"),
-        "pub fn kept_rust_symbol() -> u32 {\n    1\n}\npub fn added_rust_symbol() {}\n",
-    )
-    .expect("failed to edit the rust file");
+    let _installed = common::install_fake_plugin_binary(&binary);
+    std::fs::write(project.root().join("src/lib.rs"), "fn kept_rust_symbol\nfn added_rust_symbol\n")
+        .expect("failed to edit the rust file");
 
     let rust = outline(&client, "src/lib.rs").await;
     assert!(rust.contains("added_rust_symbol"), "a routed language is reindexed at query time: {rust}");
@@ -426,11 +411,8 @@ fn start_daemon(project: &Project, plugins: &Path) -> std::process::Child {
 
 /// The rust crate's `src/lib.rs`, declaring `marker` beside the kept symbol.
 fn write_rust_marker(project: &Project, marker: &str) {
-    std::fs::write(
-        project.root().join("src/lib.rs"),
-        format!("pub fn kept_rust_symbol() -> u32 {{\n    1\n}}\npub fn {marker}() {{}}\n"),
-    )
-    .expect("failed to edit the rust file");
+    std::fs::write(project.root().join("src/lib.rs"), format!("fn kept_rust_symbol\nfn {marker}\n"))
+        .expect("failed to edit the rust file");
 }
 
 fn has_node(project: &Project, name: &str) -> bool {
@@ -474,19 +456,16 @@ fn wait_until_the_watcher_routes(project: &Project) {
 /// `tools/gen.py` and `added_python_symbol` is written.
 #[test]
 fn a_failed_language_is_not_routed_by_the_watcher_before_the_first_tool_call() {
-    let project = Project::new(&[("tools/gen.py", "def gen():\n    pass\n")]);
-    let (plugins, binary) = common::rust_and_missing_python_plugin_root();
-    install_python_binary(&binary);
-    index_recording_python_as_failed(&project, plugins.path());
+    let project = Project::new(&[("tools/gen.py", "fn gen\n")]);
+    let (plugins, binary) = common::fake_plugins_with_python_binary_missing();
+    let _installed = common::install_fake_plugin_binary(&binary);
+    index_recording_python_as_failed(&project, plugins.root());
 
-    let mut daemon_process = start_daemon(&project, plugins.path());
+    let mut daemon_process = start_daemon(&project, plugins.root());
     wait_until_the_watcher_routes(&project);
 
-    std::fs::write(
-        project.root().join("tools/gen.py"),
-        "def gen():\n    pass\n\ndef added_python_symbol():\n    pass\n",
-    )
-    .expect("failed to edit the python file");
+    std::fs::write(project.root().join("tools/gen.py"), "fn gen\nfn added_python_symbol\n")
+        .expect("failed to edit the python file");
     for marker in ["after_python_first", "after_python_second"] {
         write_rust_marker(&project, marker);
         common::wait_for(&format!("the watcher to index {marker}"), common::startup_timeout(), || {
@@ -516,20 +495,17 @@ fn a_failed_language_is_not_routed_by_the_watcher_before_the_first_tool_call() {
 /// this call, which is why the seed moved.)
 #[tokio::test]
 async fn a_failed_language_is_not_reindexed_by_the_first_tool_call_after_a_restart() {
-    let project = Project::new(&[("tools/gen.py", "def gen():\n    pass\n")]);
-    let (plugins, binary) = common::rust_and_missing_python_plugin_root();
-    install_python_binary(&binary);
-    index_recording_python_as_failed(&project, plugins.path());
+    let project = Project::new(&[("tools/gen.py", "fn gen\n")]);
+    let (plugins, binary) = common::fake_plugins_with_python_binary_missing();
+    let _installed = common::install_fake_plugin_binary(&binary);
+    index_recording_python_as_failed(&project, plugins.root());
 
-    std::fs::write(
-        project.root().join("tools/gen.py"),
-        "def gen():\n    pass\n\ndef added_python_symbol():\n    pass\n",
-    )
-    .expect("failed to edit the python file");
+    std::fs::write(project.root().join("tools/gen.py"), "fn gen\nfn added_python_symbol\n")
+        .expect("failed to edit the python file");
     write_rust_marker(&project, "added_rust_symbol");
 
     let client =
-        ().serve(shim(project.root(), plugins.path())).await.expect("the shim must reach the daemon");
+        ().serve(shim(project.root(), plugins.root())).await.expect("the shim must reach the daemon");
     let python = outline(&client, "tools/gen.py").await;
     assert!(
         !has_node(&project, "added_python_symbol"),
@@ -554,17 +530,17 @@ async fn a_failed_language_is_not_reindexed_by_the_first_tool_call_after_a_resta
 /// the set and `added_python_symbol` is never written.
 #[tokio::test]
 async fn a_walk_replaces_the_failed_languages_seeded_from_the_index() {
-    let project = Project::new(&[("tools/gen.py", "def gen():\n    pass\n")]);
-    let (plugins, binary) = common::rust_and_missing_python_plugin_root();
-    install_python_binary(&binary);
-    index_recording_python_as_failed(&project, plugins.path());
+    let project = Project::new(&[("tools/gen.py", "fn gen\n")]);
+    let (plugins, binary) = common::fake_plugins_with_python_binary_missing();
+    let _installed = common::install_fake_plugin_binary(&binary);
+    index_recording_python_as_failed(&project, plugins.root());
     project
         .index()
         .execute("UPDATE meta SET bulkIndexedAt = NULL WHERE id = 1", [])
         .expect("failed to unmark the walk");
 
     let client =
-        ().serve(shim(project.root(), plugins.path())).await.expect("the shim must reach the daemon");
+        ().serve(shim(project.root(), plugins.root())).await.expect("the shim must reach the daemon");
     activated(project.root()).await;
     assert!(
         matches!(project.outcomes().as_slice(), [(p, LanguageOutcome::Indexed { .. }), _] if p == "python"),
@@ -572,11 +548,8 @@ async fn a_walk_replaces_the_failed_languages_seeded_from_the_index() {
         project.outcomes()
     );
 
-    std::fs::write(
-        project.root().join("tools/gen.py"),
-        "def gen():\n    pass\n\ndef added_python_symbol():\n    pass\n",
-    )
-    .expect("failed to edit the python file");
+    std::fs::write(project.root().join("tools/gen.py"), "fn gen\nfn added_python_symbol\n")
+        .expect("failed to edit the python file");
     let python = outline(&client, "tools/gen.py").await;
     assert!(python.contains("added_python_symbol"), "the re-walked language is routed again: {python}");
     client.cancel().await.expect("failed to shut the client down");
@@ -595,8 +568,8 @@ async fn a_walk_replaces_the_failed_languages_seeded_from_the_index() {
 /// line of its own, and the exact comparison fails.
 #[test]
 fn the_daemons_log_line_for_a_failed_language_is_its_whole_chain_on_one_line() {
-    let project = Project::new(&[("tools/gen.py", "def gen():\n    pass\n")]);
-    let (plugins, _binary) = common::rust_and_missing_python_plugin_root();
+    let project = Project::new(&[("tools/gen.py", "fn gen\n")]);
+    let (plugins, _binary) = common::fake_plugins_with_python_binary_missing();
     let logs = tempfile::tempdir().expect("failed to create a log directory");
     let log = logs.path().join("daemon.stderr");
 
@@ -606,7 +579,7 @@ fn the_daemons_log_line_for_a_failed_language_is_its_whole_chain_on_one_line() {
         .arg("--project-root")
         .arg(project.root())
         .current_dir(project.root())
-        .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins.path())
+        .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins.root())
         .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -681,17 +654,16 @@ fn status_json(project: &Project, plugins: &Path, flags: &[&str]) -> serde_json:
 /// null; in `LanguagesReport::rows`, `plugin_version: None` -> no versions.
 #[test]
 fn status_reports_each_languages_outcome_in_light_and_full_json() {
-    let project =
-        Project::new(&[("tools/gen.py", "def gen():\n    pass\n"), ("cmd/main.go", "package main\n")]);
-    let (plugins, binary) = common::rust_and_missing_python_plugin_root();
-    let init = project.init(plugins.path(), &[]);
+    let project = Project::new(&[("tools/gen.py", "fn gen\n"), ("cmd/main.go", "package main\n")]);
+    let (plugins, binary) = common::fake_plugins_with_python_binary_missing();
+    let init = project.init(plugins.root(), &[]);
     assert_eq!(init.status.code(), Some(2), "{}", describe(&init));
     let discovered =
-        g_mesh::testkit::plugin_manifest::discover(&[plugins.path().to_path_buf()]).expect("discovery");
+        g_mesh::testkit::plugin_manifest::discover(&[plugins.root().to_path_buf()]).expect("discovery");
     let version = |language: &str| discovered.manifests[language].plugin_version.clone();
 
-    let light = status_json(&project, plugins.path(), &["--json"]);
-    let full = status_json(&project, plugins.path(), &["--full", "--json"]);
+    let light = status_json(&project, plugins.root(), &["--json"]);
+    let full = status_json(&project, plugins.root(), &["--full", "--json"]);
 
     assert_eq!(light["mode"], "light");
     assert_eq!(full["mode"], "full");
@@ -727,7 +699,7 @@ fn status_reports_each_languages_outcome_in_light_and_full_json() {
         );
     }
 
-    let text = status(&project, plugins.path(), &[]);
+    let text = status(&project, plugins.root(), &[]);
     assert_eq!(text.status.code(), Some(0), "{}", describe(&text));
     let text = String::from_utf8_lossy(&text.stdout).into_owned();
     for expected in [

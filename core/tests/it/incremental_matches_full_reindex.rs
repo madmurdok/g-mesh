@@ -15,14 +15,12 @@
 //! not compared. Neither is the `indexed_files` row of a file that still
 //! exists: watcher-applied edits leave baselines to query-time staleness.
 
-use crate::common;
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use g_mesh::testkit::bulk_index;
-use g_mesh::testkit::daemon::{PluginProcess, BUNDLED_LANGUAGE};
+use g_mesh::testkit::daemon::PluginProcess;
 use g_mesh::testkit::embedding::EmbeddingPipeline;
 use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
 use g_mesh::testkit::storage::connection::{open, project_dir};
@@ -38,7 +36,6 @@ fn plugin_manifest(language: &str) -> PluginManifest {
 #[derive(Clone, Copy)]
 enum Language {
     Rust,
-    TypeScript,
     Go,
 }
 
@@ -46,7 +43,6 @@ impl Language {
     fn manifest(self) -> PluginManifest {
         match self {
             Language::Rust => plugin_manifest("rust"),
-            Language::TypeScript => common::typescript_manifest(),
             Language::Go => plugin_manifest("go"),
         }
     }
@@ -54,13 +50,9 @@ impl Language {
     fn discovered(self) -> DiscoveredPlugins {
         let (language, extension) = match self {
             Language::Rust => ("rust", ".rs"),
-            Language::TypeScript => (BUNDLED_LANGUAGE, ".ts"),
             Language::Go => ("go", ".go"),
         };
-        let routing = match self {
-            Language::TypeScript => HashMap::new(),
-            _ => HashMap::from([(extension.to_string(), language.to_string())]),
-        };
+        let routing = HashMap::from([(extension.to_string(), language.to_string())]);
         DiscoveredPlugins { manifests: HashMap::from([(language.to_string(), self.manifest())]), routing }
     }
 
@@ -355,58 +347,6 @@ fn rust_declaration_renamed_through_a_cold_process() {
         owned: &["src/a.rs"],
     });
     assert!(count(&full, "qualified_suffixes") > 0, "the fixture exercises qualified suffixes");
-}
-
-// --- TypeScript ------------------------------------------------------------
-
-const TS_FILES: &[(&str, &str)] = &[
-    ("a.ts", "import { gone } from \"./b\";\nexport function keep(): number { return gone(); }\n"),
-    ("b.ts", "export function gone(): number { return 1; }\nexport function KD(): number { return 2; }\n"),
-];
-
-#[test]
-fn typescript_deleted_file_through_a_warm_process() {
-    assert_matches_full_reindex(Case {
-        language: Language::TypeScript,
-        files: TS_FILES,
-        warm: &["a.ts", "b.ts"],
-        steps: &[(&|project| project.remove("b.ts"), &["b.ts"])],
-        owned: &["b.ts"],
-    });
-}
-
-#[test]
-fn typescript_file_deleted_and_restored_through_a_warm_process() {
-    let full = assert_matches_full_reindex(Case {
-        language: Language::TypeScript,
-        files: TS_FILES,
-        warm: &["b.ts"],
-        steps: &[
-            (&|project| project.remove("b.ts"), &["b.ts"]),
-            (&|project| project.write("b.ts", TS_FILES[1].1), &["b.ts"]),
-        ],
-        owned: &["b.ts"],
-    });
-    assert!(count(&full, "nodes") > 0);
-}
-
-#[test]
-fn typescript_declaration_renamed_through_a_cold_process() {
-    assert_matches_full_reindex(Case {
-        language: Language::TypeScript,
-        files: TS_FILES,
-        warm: &[],
-        steps: &[(
-            &|project| {
-                project.write(
-                "b.ts",
-                "export function gone(): number { return 1; }\nexport function KD2(): number { return 2; }\n",
-            )
-            },
-            &["b.ts"],
-        )],
-        owned: &["b.ts"],
-    });
 }
 
 // --- Go, with its semantic tier -------------------------------------------

@@ -1,0 +1,70 @@
+# A type member and a free declaration of the same name in one module: a
+# name-keyed placeholder addressed at the module (`use m::y`, `m::y()`, a
+# `pub use` re-export of `y`) finds both, the linker drops the members and
+# lands the edge on the free fn; the members keep exactly the usages that
+# address them, and the field-vs-method pair of `U` stays as it is.
+# `[[references]]` lists every usage (a `use` line is a whole-file row,
+# `file:`), `[[callers]]` the `CALLS` ones among them.
+#
+# Control: return all of `candidates` at the top of
+# `Resolver::drop_type_members` (`link::symbol_links`): `m::x` and `m::y`
+# lose their `src/user.rs` rows.
+
+[[references]]
+symbol = "m::x"
+expect = ["src/m.rs:m::S::get_x", "src/m.rs:m::local", "src/user.rs:user::use_free", "src/user.rs:"]
+files = ["src/m.rs:2", "src/user.rs:2"]
+
+[[callers]]
+symbol = "m::x"
+expect = ["src/m.rs:m::S::get_x", "src/m.rs:m::local", "src/user.rs:user::use_free"]
+files = ["src/m.rs:2", "src/user.rs:1"]
+excluded_references = { count = 1, files = [] }
+
+[[references]]
+symbol = "m::y"
+expect = ["src/user.rs:user::use_free", "src/user.rs:user::via_prelude", "src/prelude.rs:", "src/user.rs:"]
+files = ["src/prelude.rs:1", "src/user.rs:3"]
+
+[[callers]]
+symbol = "m::y"
+expect = ["src/user.rs:user::use_free", "src/user.rs:user::via_prelude"]
+files = ["src/user.rs:2"]
+excluded_references = { count = 2, files = ["src/prelude.rs:1"] }
+
+[[references]]
+symbol = "m::S.x"
+expect = ["src/m.rs:m::S::get_x", "src/m.rs:m::local", "src/user.rs:user::use_field"]
+files = ["src/m.rs:2", "src/user.rs:1"]
+
+[[callers]]
+symbol = "m::S.x"
+expect = []
+# The field reads, which are references, not calls.
+excluded_references = { count = 3, files = ["src/m.rs:2", "src/user.rs:1"] }
+
+[[references]]
+symbol = "m::T::y"
+expect = ["src/m.rs:m::T::call_y", "src/user.rs:user::use_members"]
+
+[[callers]]
+symbol = "m::T::y"
+expect = ["src/m.rs:m::T::call_y", "src/user.rs:user::use_members"]
+
+[[references]]
+symbol = "m::U.z"
+expect = ["src/m.rs:m::U::z", "src/m.rs:m::U::both"]
+files = ["src/m.rs:2"]
+
+[[callers]]
+symbol = "m::U.z"
+expect = []
+excluded_references = { count = 2, files = ["src/m.rs:2"] }
+
+[[references]]
+symbol = "m::U::z"
+expect = ["src/m.rs:m::U::both", "src/user.rs:user::use_members"]
+
+[[callers]]
+symbol = "m::U::z"
+expect = ["src/m.rs:m::U::both", "src/user.rs:user::use_members"]

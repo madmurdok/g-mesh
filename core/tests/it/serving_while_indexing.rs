@@ -73,26 +73,23 @@ const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 /// One file importing another - enough of a graph for `find_definition` to
 /// have a real, checkable answer, and small enough that the walk's natural
 /// duration contributes nothing to this test's wall clock.
-const FILES: [(&str, &str); 2] = [
-    (
-        "src/index.ts",
-        r#"import { connect } from "./db/connection.js";
+const FILES: [(&str, &str); 2] =
+    [("src/index.fk", "import src/db/connection.fk\n\nfn start\n"), ("src/db/connection.fk", "fn connect\n")];
 
-export function start(): number {
-  return connect();
-}
-"#,
-    ),
-    ("src/db/connection.ts", "export function connect(): number {\n  return 1;\n}\n"),
-];
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project =
+            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
@@ -113,7 +110,7 @@ impl Project {
     fn stop(&self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
@@ -157,6 +154,7 @@ async fn connect_with_budget(
     bootstrap_budget: Duration,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
     let root = project.root().to_path_buf();
+    let plugins_env = (project.plugins.env().0, project.plugins.env().1.as_os_str().to_os_string());
     let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
         // `kill_on_drop`, because a shim that outlives the test wedges the
@@ -164,6 +162,7 @@ async fn connect_with_budget(
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&root)
+            .env(plugins_env.0, &plugins_env.1)
             .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env("G_MESH_BOOTSTRAP_TIMEOUT_MS", bootstrap_budget.as_millis().to_string());
         if let Some(delay) = hold_the_walk_open {
@@ -313,7 +312,7 @@ async fn a_walk_that_outlasts_the_bootstrap_timeout_is_waited_out_rather_than_lo
         text(&result)
     );
     let node = body(&result);
-    assert_eq!(node["filePath"], "src/db/connection.ts");
+    assert_eq!(node["filePath"], "src/db/connection.fk");
     assert_eq!(node["name"], "connect");
 
     // Timing, not just the response shape, is the point: a call answered this
@@ -331,7 +330,7 @@ async fn a_walk_that_outlasts_the_bootstrap_timeout_is_waited_out_rather_than_lo
     // always has once a project is indexed.
     let after_the_walk = find_definition(&client, "connect").await;
     let node = body(&after_the_walk);
-    assert_eq!(node["filePath"], "src/db/connection.ts");
+    assert_eq!(node["filePath"], "src/db/connection.fk");
     assert_eq!(node["name"], "connect");
 
     client.cancel().await.expect("failed to shut the client down");
@@ -370,7 +369,7 @@ async fn a_restart_against_an_already_walked_project_never_reports_itself_as_sti
         "a project that owed no walk must answer its first call outright: {}",
         text(&first_call)
     );
-    assert_eq!(body(&first_call)["filePath"], "src/db/connection.ts");
+    assert_eq!(body(&first_call)["filePath"], "src/db/connection.fk");
 
     restarted.cancel().await.expect("failed to shut the restarted client down");
 }

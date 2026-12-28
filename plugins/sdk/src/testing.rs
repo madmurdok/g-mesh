@@ -314,6 +314,79 @@ impl PluginCheck {
         self
     }
 
+    /// The project to run against, in place of the one given at construction.
+    pub fn fixture(mut self, fixture: impl Into<PathBuf>) -> Self {
+        self.fixture = fixture.into();
+        self
+    }
+
+    /// Runs this configuration once per case of a kit's `cases/` directory
+    /// and panics unless every case passed: each subdirectory is one case, its
+    /// own `project/` the fixture and its own `expect.toml` the expectations.
+    /// A case passes when the run succeeded and every entry of its
+    /// `expect.toml`, plus `expectations.file`, was judged `Pass`; a case
+    /// whose `expect.toml` has no entry fails, as it asserts nothing. Cases run
+    /// concurrently; the panic names every failing case with its report.
+    /// Returns the number of cases run, and panics on a directory with none.
+    pub fn assert_cases_pass(&self, cases: impl AsRef<Path>) -> usize {
+        let cases = cases.as_ref();
+        let mut dirs: Vec<PathBuf> = fs::read_dir(cases)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", cases.display()))
+            .map(|entry| entry.expect("a readable directory entry").path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        assert!(!dirs.is_empty(), "{} holds no case", cases.display());
+
+        let failures: Vec<String> = std::thread::scope(|scope| {
+            let runs: Vec<_> = dirs.iter().map(|dir| scope.spawn(move || self.case_failure(dir))).collect();
+            runs.into_iter().filter_map(|run| run.join().expect("a case run panicked")).collect()
+        });
+        assert!(
+            failures.is_empty(),
+            "{} of {} case(s) failed:\n\n{}",
+            failures.len(),
+            dirs.len(),
+            failures.join("\n\n")
+        );
+        dirs.len()
+    }
+
+    /// Why the case in `dir` failed, or `None` when it passed.
+    fn case_failure(&self, dir: &Path) -> Option<String> {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let expect = dir.join("expect.toml");
+        let text = match fs::read_to_string(&expect) {
+            Ok(text) => text,
+            Err(err) => return Some(format!("{name}: cannot read {}: {err}", expect.display())),
+        };
+        let entries: usize = match toml::from_str::<toml::Table>(&text) {
+            Ok(table) => table.values().filter_map(toml::Value::as_array).map(Vec::len).sum(),
+            Err(err) => return Some(format!("{name}: {} does not parse: {err}", expect.display())),
+        };
+        if entries == 0 {
+            return Some(format!("{name}: {} has no entry", expect.display()));
+        }
+        let outcome = match self.clone().fixture(dir.join("project")).expect(&expect).run() {
+            Ok(outcome) => outcome,
+            Err(err) => return Some(format!("{name}: the kit could not be run: {err:#}")),
+        };
+        let judged: Vec<(&String, &Verdict)> =
+            outcome.outcomes.iter().filter(|(id, _)| id.starts_with("expectations.")).collect();
+        let passed = judged.iter().filter(|(_, verdict)| **verdict == Verdict::Pass).count();
+        (!outcome.success || judged.len() != entries + 1 || passed != judged.len()).then(|| {
+            format!(
+                "{name}: success = {}, {passed} of {} judged expectation(s) passed, {} entries + the file \
+                 expected\n{}\n--- the plugin's stderr ---\n{}",
+                outcome.success,
+                judged.len(),
+                entries,
+                outcome.stdout,
+                outcome.stderr
+            )
+        })
+    }
+
     /// Runs the kit.
     ///
     /// `Err` means the run could not be *set up* - core's binary was not

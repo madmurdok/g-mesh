@@ -1,0 +1,27 @@
+# Generic type heads and type arguments are references, found by the
+# structural tier alone. The edge kind of each usage (supertype or
+# reference) is tests/bodies.rs's
+# `generic_heads_and_type_arguments_reference_with_their_edge_kind`.
+
+# A generic type's head is referenced bare and instantiated, once each, and
+# from a heritage clause.
+[[references]]
+symbol = "Box"
+expect = ["src/p.ts:WidgetBox", "src/p.ts:held", "src/p.ts:plain"]
+files = ["src/p.ts:3"]
+
+[[implementations]]
+symbol = "Box"
+expect = ["src/p.ts:WidgetBox"]
+
+# An explicit type argument is a reference wherever it is written, a
+# heritage clause included.
+[[references]]
+symbol = "Widget"
+expect = ["src/p.ts:WidgetBox", "src/p.ts:held"]
+files = ["src/p.ts:2"]
+
+# A declaration's own type parameter shadows the file-level type `T`.
+[[references]]
+symbol = "T"
+expect = ["src/p.ts:real"]

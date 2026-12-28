@@ -13,7 +13,7 @@
 //! The walk is held open with `bulk_index::WALK_HOLD_FILE_ENV`, which parks
 //! the finished-and-linked walk (still `Phase::Walking`) until the file is
 //! removed, so every wait below is as long as the test says rather than as
-//! long as Node happens to take. The heartbeat and the cap are shrunk from
+//! long as the plugin happens to take. The heartbeat and the cap are shrunk from
 //! 5 s / 25 min to 200 ms / 500 ms through their env overrides.
 //!
 //! Everything is real: the real binary, a real shim bootstrapping a real
@@ -49,12 +49,12 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-/// One TS file with three top-level declarations, so "the full outline" is a
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
+/// One toy file with three top-level declarations, so "the full outline" is a
 /// list a partial or empty index cannot fake.
-const FILES: [(&str, &str); 1] = [(
-    "src/index.ts",
-    "export function connect(): number {\n  return 1;\n}\n\nexport class Pool {}\n\nexport const size = 3;\n",
-)];
+const FILES: [(&str, &str); 1] = [("src/index.fk", "fn connect\n\nfn Pool\n\nfn size\n")];
 
 const FULL_OUTLINE: [&str; 3] = ["connect", "Pool", "size"];
 
@@ -70,13 +70,17 @@ struct Project {
     dir: tempfile::TempDir,
     /// Outside the project root, so writing to it cannot feed the watcher.
     side: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             side: tempfile::tempdir().expect("failed to create a temp side directory"),
+            plugins,
         };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
@@ -143,6 +147,7 @@ impl Project {
     ) -> RunningService<RoleClient, H> {
         let root = self.root().to_path_buf();
         let (log, hold) = (self.log(), self.hold());
+        let plugins_env = (self.plugins.env().0, self.plugins.env().1.as_os_str().to_os_string());
         let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
             cmd.lifeline();
@@ -151,6 +156,7 @@ impl Project {
                 .current_dir(&root)
                 .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_env.0, &plugins_env.1)
                 .env(WALK_HOLD_FILE_ENV, &hold)
                 .env(TRACE_CALLS_ENV, "1")
                 .env(PROGRESS_INTERVAL_ENV, "200")
@@ -170,7 +176,7 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
@@ -210,7 +216,7 @@ impl ClientHandler for ProgressRecorder {
 
 fn outline_request() -> CallToolRequestParams {
     CallToolRequestParams::new("get_file_outline")
-        .with_arguments(json!({ "file_path": "src/index.ts" }).as_object().cloned().unwrap())
+        .with_arguments(json!({ "file_path": "src/index.fk" }).as_object().cloned().unwrap())
 }
 
 async fn call_outline<H: ClientHandler>(client: &RunningService<RoleClient, H>) -> CallToolResult {
@@ -289,7 +295,7 @@ async fn a_waiting_call_with_a_token_gets_a_heartbeat_then_the_full_answer() {
         "the trace must record the request's progressToken as present:\n{log}"
     );
     // Two heartbeats can serve one call since GM-401: the indexing wait's,
-    // then `ensure_file_fresh`'s while it reindexes `src/index.ts` (written
+    // then `ensure_file_fresh`'s while it reindexes `src/index.fk` (written
     // just before the walk, so the walk leaves it without a baseline). Under
     // load that reindex can outlast a 200 ms tick, so the notifications the
     // client saw are the two traced counts together.
@@ -383,7 +389,7 @@ fn raw_outline_call_without_token(endpoint: &ipc::Endpoint) -> (usize, Value) {
     send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     send(json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "get_file_outline", "arguments": { "file_path": "src/index.ts" } },
+        "params": { "name": "get_file_outline", "arguments": { "file_path": "src/index.fk" } },
     }));
 
     let mut progress_frames = 0;

@@ -84,13 +84,9 @@ impl Project {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/python");
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
-            plugins: tempfile::tempdir().expect("failed to create a plugin root"),
+            plugins: common::real_plugin_root(&["python"]),
         };
         copy_tree(&repo.join("conformance/project"), project.root());
-        let manifest_dir = project.plugins.path().join("python");
-        std::fs::create_dir_all(&manifest_dir).expect("failed to create the python plugin directory");
-        std::fs::copy(repo.join("plugin.toml"), manifest_dir.join("plugin.toml"))
-            .expect("failed to copy the real Python manifest");
         project
     }
 
