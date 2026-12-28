@@ -258,11 +258,11 @@ fn nl_verdict_constants_equal_the_fixture_model_block() {
     assert_eq!(stack["ceSha256"], model::STACK_CE_SHA256);
 }
 
-/// The constants name the stack g-mesh ships: `l6`'s weights and pinned
-/// beta over jina, and the rerank window. Every column is one `features`
+/// The constants name the stack the model was fitted on: `l6`'s weights
+/// and pinned beta over jina, and the rerank window. Every column is one `features`
 /// reads, so the model cannot silently never fire.
 #[test]
-fn nl_verdict_constants_name_the_shipped_stack() {
+fn nl_verdict_constants_name_the_fitted_stack() {
     assert_eq!(EmbedVariant::parse(model::STACK_EMBEDDING), Some(EmbedVariant::Jina));
     assert_eq!(RerankVariant::parse(model::STACK_RERANK), Some(RerankVariant::L6));
     assert_eq!(model::STACK_CE_SHA256, rerank::L6.onnx_sha256);
@@ -287,7 +287,7 @@ fn nl_verdict_constants_name_the_shipped_stack() {
 /// not the alias the model records); drop `!beta_overridden`.
 #[test]
 fn nl_verdict_stack_gate_passes_only_the_fitted_stack() {
-    assert!(stack_fits(EmbedVariant::Jina, RerankVariant::L6, 20.0, false), "the shipped default stack");
+    assert!(stack_fits(EmbedVariant::Jina, RerankVariant::L6, 20.0, false), "the fitted stack");
     assert!(!stack_fits(EmbedVariant::Cre, RerankVariant::L6, 20.0, false), "another embedding");
     assert!(!stack_fits(EmbedVariant::Jina, RerankVariant::Qat, 20.0, false), "another rerank model");
     assert!(!stack_fits(EmbedVariant::Jina, RerankVariant::L6, 40.0, false), "another beta");

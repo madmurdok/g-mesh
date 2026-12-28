@@ -500,7 +500,7 @@ fn status_without_a_daemon_reports_the_rerank_model_on_disk() {
     );
     assert_eq!(
         rerank_json(project.root(), &dir_env),
-        serde_json::json!({ "daemon": null, "onDisk": "missing", "variant": "l6", "fallback": false, "unpublished": null })
+        serde_json::json!({ "daemon": null, "onDisk": "missing", "variant": "qat", "fallback": false, "unpublished": null })
     );
 
     let off = [dir_env[0], (g_mesh::testkit::embedding::rerank::RERANK_ENV, Path::new("off"))];
@@ -510,7 +510,7 @@ fn status_without_a_daemon_reports_the_rerank_model_on_disk() {
     );
     assert_eq!(
         rerank_json(project.root(), &off),
-        serde_json::json!({ "daemon": null, "onDisk": "disabled", "variant": "l6", "fallback": false, "unpublished": null })
+        serde_json::json!({ "daemon": null, "onDisk": "disabled", "variant": "qat", "fallback": false, "unpublished": null })
     );
 
     let home = tempfile::tempdir().expect("failed to create a g-mesh home");
@@ -523,7 +523,7 @@ fn status_without_a_daemon_reports_the_rerank_model_on_disk() {
     );
     assert_eq!(
         rerank_json(project.root(), &configured),
-        serde_json::json!({ "daemon": null, "onDisk": "disabled", "variant": "l6", "fallback": false, "unpublished": null })
+        serde_json::json!({ "daemon": null, "onDisk": "disabled", "variant": "qat", "fallback": false, "unpublished": null })
     );
 }
 

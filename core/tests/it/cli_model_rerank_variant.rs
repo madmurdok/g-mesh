@@ -169,15 +169,14 @@ fn the_environment_variant_beats_the_global_config() {
     assert!(stdout.contains("rerank model l6 ready in"), "{stdout}");
 }
 
-/// With no variant set, `G_MESH_RERANK_MODEL_DIR` holding `l6`'s files is
-/// still where `l6` is fetched and reported, as before the variants.
+/// With no variant set, `G_MESH_RERANK_MODEL_DIR` is where the default `qat`
+/// is fetched and reported.
 #[test]
-fn a_rerank_directory_with_no_variant_set_keeps_holding_l6() {
+fn a_rerank_directory_with_no_variant_set_holds_the_default_qat() {
     let home = Home::new();
-    let own = home.home.path().join("my-l6");
-    home.place_l6(&own);
+    let own = home.place_qat();
     let stdout = stdout_of(&home.model(&["fetch"], &[(RERANK_MODEL_DIR_ENV, &own)]));
-    assert!(stdout.contains(&format!("rerank model l6 ready in {}", own.display())), "{stdout}");
+    assert!(stdout.contains(&format!("rerank model qat ready in {}", own.display())), "{stdout}");
     assert_eq!(stdout.matches("already present").count(), 4, "{stdout}");
     assert!(!stdout.contains("not published"), "{stdout}");
 
@@ -190,18 +189,24 @@ fn onnx_len(dir: &Path) -> u64 {
     std::fs::metadata(dir.join("model.onnx")).unwrap().len()
 }
 
-/// `l6` selected with `G_MESH_RERANK_MODEL_DIR` holding `qat`'s files:
-/// `model fetch` refuses before replacing anything and says why.
+/// `G_MESH_RERANK_MODEL_DIR` holding the other variant's files: `l6`
+/// selected over `qat`'s files, and the default `qat` over `l6`'s. `model
+/// fetch` refuses before replacing anything and says why.
 ///
 /// *Control:* drop the `other_variant_in` check in `fetch_rerank` -> the
-/// fetch starts replacing `qat`'s `model.onnx` (and fails on the dead
+/// fetch starts replacing the held `model.onnx` (and fails on the dead
 /// mirror without the refusal).
 #[test]
 fn fetch_never_replaces_another_variants_model() {
     let home = Home::new();
     let qat_dir = home.place_qat();
-    for variant in [None, Some("l6")] {
-        let mut env = vec![(RERANK_MODEL_DIR_ENV, qat_dir.as_path())];
+    let l6_dir = home.home.path().join("my-l6");
+    home.place_l6(&l6_dir);
+    for (variant, dir, held, wanted, size) in [
+        (Some("l6"), &qat_dir, "qat", "l6", spec_size("QAT", "onnx_size")),
+        (None, &l6_dir, "l6", "qat", l6_size("onnx_size")),
+    ] {
+        let mut env = vec![(RERANK_MODEL_DIR_ENV, dir.as_path())];
         if let Some(variant) = variant {
             env.push((RERANK_MODEL_ENV, Path::new(variant)));
         }
@@ -210,10 +215,10 @@ fn fetch_never_replaces_another_variants_model() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{variant:?}: {stdout}\n{stderr}");
         assert!(
-            stderr.contains(&format!("{} holds rerank model qat, not l6", qat_dir.display())),
+            stderr.contains(&format!("{} holds rerank model {held}, not {wanted}", dir.display())),
             "{variant:?}: {stderr}"
         );
         assert!(!stdout.contains("replacing") && !stdout.contains("downloading model.onnx"), "{stdout}");
-        assert_eq!(onnx_len(&qat_dir), spec_size("QAT", "onnx_size"));
+        assert_eq!(onnx_len(dir), size);
     }
 }
