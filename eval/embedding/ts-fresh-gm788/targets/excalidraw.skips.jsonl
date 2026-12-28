@@ -1,0 +1,96 @@
+{"n": 2, "qualifiedName": "renderElement", "reason": "large type-dispatching renderer with no single crisp behaviour"}
+{"n": 3, "qualifiedName": "BindableElement", "reason": "static-method holder class, ambiguous with BoundElement and ElementsDelta.unbindAffected"}
+{"n": 14, "qualifiedName": "CustomMatchers#toCloselyEqualPoints", "reason": "ambient type declaration of a test matcher, no implementation behaviour"}
+{"n": 16, "qualifiedName": "generateQRCodeSVG", "reason": "trivial wrapper around renderSVG"}
+{"n": 20, "qualifiedName": "Module", "reason": "minified emscripten glue, no distinct behaviour"}
+{"n": 25, "qualifiedName": "med", "reason": "trivial two-point average, duplicates generic midpoint helpers"}
+{"n": 30, "qualifiedName": "Commands", "reason": "constant enum object with one member"}
+{"n": 33, "qualifiedName": "DrawShapeTrail#addPointToPath", "reason": "pure delegation, ambiguous with AnimatedTrail.addPointToPath"}
+{"n": 42, "qualifiedName": "StoreChange#constructor", "reason": "trivial private field-assigning constructor"}
+{"n": 50, "qualifiedName": "cachedCjkRegex", "reason": "lazy cache variable, no distinct behaviour apart from containsCJK"}
+{"n": 62, "qualifiedName": "Action", "reason": "generic presentational wrapper component"}
+{"n": 67, "qualifiedName": "AppStateDelta.restore", "reason": "AppStateDelta.restore: same-named restore on ElementsDelta and StoreDelta, ambiguous"}
+{"n": 70, "qualifiedName": "TTDDialogBase", "reason": "TTDDialogBase: HOC-wrapped component, no distinctive single behaviour"}
+{"n": 80, "qualifiedName": "RIGHT_SIDEBAR_WIDTH", "reason": "RIGHT_SIDEBAR_WIDTH: bare numeric constant, no unambiguous behavioural query"}
+{"n": 88, "qualifiedName": "Clipboard#write", "reason": "Clipboard#write: ambient interface declaration without body"}
+{"n": 90, "qualifiedName": "Break", "reason": "Break: object of regex builder helpers, vague"}
+{"n": 97, "qualifiedName": "AdapterTransaction#getLibraryItems", "reason": "AdapterTransaction#getLibraryItems: duplicates same-named wrapper method, ambiguous"}
+{"n": 104, "qualifiedName": "WorkerInTheMainChunkError#constructor", "reason": "WorkerInTheMainChunkError#constructor: trivial constructor"}
+{"n": 105, "qualifiedName": "png-chunks-extract.extract", "reason": "png-chunks-extract.extract: ambient module declaration, no body"}
+{"n": 109, "qualifiedName": "bindingBorderTest", "reason": "bindingBorderTest: overlaps other hit-test helpers, no clean query"}
+{"n": 114, "qualifiedName": "addEventListener", "reason": "addEventListener: seven overload declarations, ambiguous expected set"}
+{"n": 115, "qualifiedName": "useExcalidrawSetAppState", "reason": "useExcalidrawSetAppState: near-duplicate of sibling context hooks"}
+{"n": 118, "qualifiedName": "FileManager#constructor", "reason": "FileManager#constructor: trivial field assignment constructor"}
+{"n": 120, "qualifiedName": "loadedWasm", "reason": "loadedWasm: module-level cache variable, no behaviour"}
+{"n": 131, "qualifiedName": "useApp", "reason": "useApp: near-duplicate of sibling context hooks"}
+{"n": 140, "qualifiedName": "COMMON", "reason": "constant object of line-break regexes; no behaviour distinct enough"}
+{"n": 143, "qualifiedName": "ChatInterface", "reason": "large chat UI component; no single unambiguous behaviour"}
+{"n": 145, "qualifiedName": "AnimatedTrail#update", "reason": "private trivial restart wrapper"}
+{"n": 150, "qualifiedName": "CURSOR_HINT_GAP", "reason": "layout constant (pixel gap)"}
+{"n": 155, "qualifiedName": "AdapterTransaction.run", "reason": "static queue-runner wrapper, indistinct from sibling statics"}
+{"n": 156, "qualifiedName": "ElementsDelta.rebindAffected", "reason": "private static; overlaps BoundElement/BindableElement rebindAffected siblings"}
+{"n": 160, "qualifiedName": "CURSOR_HINT_FADE_DURATION", "reason": "animation-duration constant"}
+{"n": 164, "qualifiedName": "StatsRows", "reason": "trivial layout wrapper"}
+{"n": 170, "qualifiedName": "XiaolaiFontFaces", "reason": "data table of font face descriptors"}
+{"n": 171, "qualifiedName": "AppCursor#constructor", "reason": "trivial constructor"}
+{"n": 179, "qualifiedName": "ElementStore#getElement", "reason": "trivial map getter, near-duplicate of Scene getElement"}
+{"n": 180, "qualifiedName": "VERSION_DATAVIEW_BYTES", "reason": "byte-size constant"}
+{"n": 196, "qualifiedName": "Trail#start", "reason": "interface-delegating start, duplicates Trail interface method"}
+{"n": 197, "qualifiedName": "Renderer#constructor", "reason": "trivial constructor"}
+{"n": 199, "qualifiedName": "LogoIcon", "reason": "static SVG logo icon, no behaviour"}
+{"n": 200, "qualifiedName": "VARIABLE_WIDTH_FREEDRAW", "reason": "constant object of tuning numbers, no distinctive behaviour"}
+{"n": 202, "qualifiedName": "Fonts.init", "reason": "font registration boilerplate, no clear behavioural query"}
+{"n": 203, "qualifiedName": "HomepageFeatures", "reason": "docs site homepage layout wrapper"}
+{"n": 205, "qualifiedName": "isRectangularElement", "reason": "near-duplicate of isRectanguloidElement, ambiguous"}
+{"n": 209, "qualifiedName": "ExtraToolsDropdown", "reason": "large toolbar dropdown UI, no unambiguous query"}
+{"n": 210, "qualifiedName": "sidebars", "reason": "docs sidebar config object"}
+{"n": 220, "qualifiedName": "fs", "reason": "module import variable"}
+{"n": 223, "qualifiedName": "isRectanguloidElement", "reason": "near-duplicate of isRectangularElement, ambiguous"}
+{"n": 225, "qualifiedName": "LaserPointer#constructor", "reason": "trivial constructor merging options"}
+{"n": 234, "qualifiedName": "DeltaContainer#applyTo", "reason": "interface method also implemented by several delta classes"}
+{"n": 250, "qualifiedName": "Picker", "reason": "generic picker UI component, no distinctive behaviour"}
+{"n": 251, "qualifiedName": "isReadonlyArray", "reason": "trivial wrapper of Array.isArray"}
+{"n": 264, "qualifiedName": "App#onPointerUpFromPointerDownHandler", "reason": "huge pointer-up handler, too many behaviours for one query"}
+{"n": 269, "qualifiedName": "ErrorCanvasPreview", "reason": "trivial static message component"}
+{"n": 284, "qualifiedName": "CommandPalette", "reason": "menu item wrapper with no distinctive logic"}
+{"n": 287, "qualifiedName": "Emitter#clear", "reason": "one-line reset, near duplicates"}
+{"n": 291, "qualifiedName": "LaserTrails#addPointToPath", "reason": "thin delegating wrapper"}
+{"n": 292, "qualifiedName": "IdleWorker#constructor", "reason": "trivial constructor"}
+{"n": 293, "qualifiedName": "_renderInteractiveScene", "reason": "huge multi-purpose renderer, no single behaviour"}
+{"n": 294, "qualifiedName": "TTDDialogTabs", "reason": "UI wrapper with unclear behaviour"}
+{"n": 299, "qualifiedName": "TTDPreviewPanel", "reason": "presentational panel"}
+{"n": 305, "qualifiedName": "lessPrecise", "reason": "debug helper, vague"}
+{"n": 309, "qualifiedName": "pointFrom", "reason": "trivial constructor helper, overload-like"}
+{"n": 310, "qualifiedName": "PreferencesToggleZenModeItem", "reason": "sibling toggle menu items indistinguishable"}
+{"n": 314, "qualifiedName": "png-chunk-text.encode", "reason": "ambient module declaration only"}
+{"n": 324, "qualifiedName": "renderStaticScene", "reason": "thin throttle wrapper"}
+{"n": 327, "qualifiedName": "TTDDialogPanels", "reason": "trivial presentational div"}
+{"n": 337, "qualifiedName": "ShareDialogInner", "reason": "trivial wrapper that only chooses between two sibling dialogs"}
+{"n": 353, "qualifiedName": "shouldRotateWithDiscreteAngle", "reason": "one-line shift-key check, no distinctive behaviour"}
+{"n": 357, "qualifiedName": "TTDPersistenceAdapter#saveChats", "reason": "interface method with no body; behaviour only in unrelated implementors"}
+{"n": 379, "qualifiedName": "rectangle", "reason": "trivial tuple constructor, too vague to query unambiguously"}
+{"n": 383, "qualifiedName": "TTDChatPanel", "reason": "large presentational component with many callback props, no single distinctive behaviour"}
+{"n": 407, "qualifiedName": "App#handleTouchMove", "reason": "pin line lands on other code; no distinctive behaviour at pin"}
+{"n": 408, "qualifiedName": "StoreDelta.restore", "reason": "ambiguous with sibling StoreDelta.load (same DTO deserialization)"}
+{"n": 409, "qualifiedName": "App#createExcalidrawAPI", "reason": "large API object factory, no single unambiguous behaviour"}
+{"n": 412, "qualifiedName": "App#handleFreeDrawElementOnPointerDown", "reason": "long pointer-down handler, too vague for an unambiguous query"}
+{"n": 427, "qualifiedName": "MenuSeparator", "reason": "trivial separator component"}
+{"n": 429, "qualifiedName": "MenuItemLiveCollaborationTrigger", "reason": "trivial menu item wrapper"}
+{"n": 431, "qualifiedName": "_debugRenderer", "reason": "debug-only drawing helper, no distinctive behaviour"}
+{"n": 438, "qualifiedName": "AdapterTransaction#constructor", "reason": "trivial constructor storing one field"}
+{"n": 446, "qualifiedName": "ExcalidrawWrapper", "reason": "whole app root component, too broad"}
+{"n": 454, "qualifiedName": "App#setToast", "reason": "trivial setState wrapper"}
+{"n": 456, "qualifiedName": "getArrowheadForPicker", "reason": "thin wrapper duplicate of normalizeArrowhead (used as extra of #452)"}
+{"n": 457, "qualifiedName": "DurableIncrement#constructor", "reason": "trivial constructor calling super"}
+{"n": 464, "qualifiedName": "CombinedExtraActions", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 465, "qualifiedName": "PromisePool#constructor", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 469, "qualifiedName": "isEmbeddableElement", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 471, "qualifiedName": "AnimatedTrail#clearTrails", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 473, "qualifiedName": "areEqual", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 489, "qualifiedName": "ElementsDelta#isEmpty", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 494, "qualifiedName": "AnimatedTrail#cleanup", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 504, "qualifiedName": "convertToShapeHandlePointerMoveFromPointerDown", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 511, "qualifiedName": "add", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 512, "qualifiedName": "Collab#componentDidMount", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 515, "qualifiedName": "AppStateDelta.postProcess", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
+{"n": 516, "qualifiedName": "_clearAppStateForStorage", "reason": "trivial, ambiguous with sibling symbols, or no distinctive behaviour for an unambiguous query"}
