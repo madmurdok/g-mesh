@@ -609,8 +609,10 @@ async fn a_file_the_seeded_reconcile_retires_has_its_importer_re_extracted_in_th
 
 /// The complete `fileChanged` answer for `src/a.fk` (`import src/m.fk`, then
 /// `fn aThing`) of a plugin whose resolver, with `src/m.fk` gone, falls back
-/// to `src/m/index.fk`: the toy's own rows, ids included, with the import's
-/// placeholder addressed at the fallback.
+/// to `src/m/index.fk`: the toy's own rows, with the import's placeholder
+/// addressed at the fallback. Its id names the new target, as an SDK
+/// plugin's `placeholder_id` does, so the placeholder and its `IMPORTS` edge
+/// are new rows rather than the old ids retargeted.
 fn fallback_answer() -> String {
     let node = |id: &str, kind: &str, name: &str, range: [u32; 4]| {
         json!({
@@ -625,7 +627,7 @@ fn fallback_answer() -> String {
             "source": "syntactic", "engine": "fake-parser", "resolved": resolved,
         })
     };
-    let (file, import, function) = ("src/a.fk#file", "src/a.fk#import:src/m.fk", "src/a.fk#fn:aThing");
+    let (file, import, function) = ("src/a.fk#file", "src/a.fk#import:src/m/index.fk", "src/a.fk#fn:aThing");
     let mut file_node = node(file, "File", "a.fk", [0, 0, 1, 9]);
     file_node["qualifiedName"] = json!("src/a.fk");
     file_node["visibility"] = json!("file");

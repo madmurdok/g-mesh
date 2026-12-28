@@ -3083,3 +3083,33 @@ fn a_super_use_in_an_orphan_file_emits_no_import() {
     let graph = krate.extract("src/loose.rs");
     assert!(graph.edges(EdgeKind::Imports).is_empty(), "{:#?}", graph.0.edges);
 }
+
+/// The `member_inherent_and_trait_impl` conformance case's fixture: the
+/// plugin emits exactly one CALLS edge from `user::call`, to a pending
+/// placeholder addressed at `m`'s `y`. The case's own entries then show that
+/// the linker lands that edge on none of the declarations named `y`.
+#[test]
+fn a_call_to_a_name_beside_an_inherent_and_a_trait_impl_method_is_one_pending_edge() {
+    macro_rules! case_file {
+        ($path:literal) => {
+            (
+                $path,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/conformance/cases/member_inherent_and_trait_impl/project/",
+                    $path
+                )),
+            )
+        };
+    }
+    let krate = Crate::new(&[
+        case_file!("src/lib.rs"),
+        case_file!("src/m.rs"),
+        case_file!("src/other.rs"),
+        case_file!("src/user.rs"),
+    ]);
+    let graph = krate.extract("src/user.rs");
+    assert_eq!(graph.targets(EdgeKind::Calls, "user::call"), vec!["pending_symbol krate::m::y"]);
+    let placeholder = graph.placeholder("pending_symbol", "y");
+    assert_eq!(graph.target_of(placeholder), (container("krate::m"), TargetKey::Name("y".into())));
+}

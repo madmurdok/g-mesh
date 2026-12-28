@@ -324,7 +324,8 @@ impl PluginCheck {
     /// and panics unless every case passed: each subdirectory is one case, its
     /// own `project/` the fixture and its own `expect.toml` the expectations.
     /// A case passes when the run succeeded and every entry of its
-    /// `expect.toml`, plus `expectations.file`, was judged `Pass`. Cases run
+    /// `expect.toml`, plus `expectations.file`, was judged `Pass`; a case
+    /// whose `expect.toml` has no entry fails, as it asserts nothing. Cases run
     /// concurrently; the panic names every failing case with its report.
     /// Returns the number of cases run, and panics on a directory with none.
     pub fn assert_cases_pass(&self, cases: impl AsRef<Path>) -> usize {
@@ -363,6 +364,9 @@ impl PluginCheck {
             Ok(table) => table.values().filter_map(toml::Value::as_array).map(Vec::len).sum(),
             Err(err) => return Some(format!("{name}: {} does not parse: {err}", expect.display())),
         };
+        if entries == 0 {
+            return Some(format!("{name}: {} has no entry", expect.display()));
+        }
         let outcome = match self.clone().fixture(dir.join("project")).expect(&expect).run() {
             Ok(outcome) => outcome,
             Err(err) => return Some(format!("{name}: the kit could not be run: {err:#}")),
