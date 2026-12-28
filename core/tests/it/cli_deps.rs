@@ -1,6 +1,7 @@
 //! `g-mesh deps --json` driven as a subprocess against temp projects, with the
 //! real TypeScript, Rust, Python and Go plugins `cargo build --workspace` builds
-//! (format and exit codes: `docs/cli/deps-json.md`).
+//! (format and exit codes: `docs/cli/deps-json.md`). Each project's daemon
+//! discovers only the plugins its test names (`common::real_plugin_root`).
 //!
 //! The edges are checked against `get_dependencies` over a real shim for the
 //! same files, not against a stored copy of the output.
@@ -198,13 +199,18 @@ fn container_ids(root: &Path) -> BTreeSet<String> {
 /// For each file, `get_dependencies {direction: Outgoing, max_depth: 1}`
 /// split into what resolved (a File row's `filePath`, a container row's
 /// `qualifiedName`) and how many placeholder rows it has.
-async fn get_dependencies(root: &Path, files: &[&str]) -> BTreeMap<String, (BTreeSet<String>, usize)> {
+async fn get_dependencies(
+    root: &Path,
+    plugins: &Path,
+    files: &[&str],
+) -> BTreeMap<String, (BTreeSet<String>, usize)> {
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(root)
-            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins);
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");
@@ -287,6 +293,7 @@ fn a_folder_of_projects_or_a_missing_directory_exits_3_and_starts_no_daemon() {
 #[tokio::test]
 async fn deps_on_a_cold_ts_rust_python_project_matches_get_dependencies_and_reruns_byte_identically() {
     let project = Project::with(&FILES);
+    let plugins = common::real_plugin_root(&["typescript", "rust", "python", "go"]);
     let folder = folder_of_projects();
     assert!(project.daemon_pid().is_none(), "the project starts cold");
 
@@ -295,14 +302,21 @@ async fn deps_on_a_cold_ts_rust_python_project_matches_get_dependencies_and_reru
     let first = run(
         project.root(),
         &["deps", "--json"],
-        &[(g_mesh::testkit::shim::PROJECT_DIR_ENV, folder.path().as_os_str())],
+        &[
+            (g_mesh::testkit::shim::PROJECT_DIR_ENV, folder.path().as_os_str()),
+            (g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins.path().as_os_str()),
+        ],
     );
     let doc = document(&first);
     assert!(stderr(&first).contains(COLD_START_LINE), "a cold run bootstraps a daemon: {}", stderr(&first));
     let pid = project.live_daemon_pid();
 
     // `--project` is honoured over a cwd that is itself not a project.
-    let second = run(folder.path(), &["deps", "--json", "--project", project.root().to_str().unwrap()], &[]);
+    let second = run(
+        folder.path(),
+        &["deps", "--json", "--project", project.root().to_str().unwrap()],
+        &[(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins.path().as_os_str())],
+    );
     assert_exit(&second, 0);
     assert!(!stderr(&second).contains(COLD_START_LINE), "the daemon is reused: {}", stderr(&second));
     assert_eq!(project.live_daemon_pid(), pid);
@@ -395,7 +409,7 @@ async fn deps_on_a_cold_ts_rust_python_project_matches_get_dependencies_and_reru
         .map(|(path, _)| *path)
         .filter(|path| [".ts", ".rs", ".py", ".go"].iter().any(|ext| path.ends_with(ext)))
         .collect();
-    let answers = get_dependencies(project.root(), &code).await;
+    let answers = get_dependencies(project.root(), plugins.path(), &code).await;
     let mut placeholders: BTreeMap<String, usize> = BTreeMap::new();
     for (file, (expected, placeholder_rows)) in &answers {
         let ours: BTreeSet<String> = edges
@@ -463,13 +477,16 @@ fn a_failed_walk_exits_4_with_nothing_on_stdout() {
 fn a_timeout_exits_5_and_leaves_the_daemon_indexing() {
     let project =
         Project::with(&[("a.ts", "export const a = 1;\n"), ("b.ts", "import { a } from \"./a\";\n")]);
+    let plugins = common::real_plugin_root(&["typescript"]);
+    let plugins_env =
+        (g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins.path().as_os_str());
     std::fs::write(project.hold(), b"").unwrap();
 
     // Bootstraps the daemon with its walk held, and waits with no limit.
     let mut waiting: Child = command(
         project.root(),
         &["deps", "--json", "--timeout", "0"],
-        &[(g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str())],
+        &[(g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str()), plugins_env],
     )
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
@@ -480,7 +497,7 @@ fn a_timeout_exits_5_and_leaves_the_daemon_indexing() {
     });
     let pid = project.live_daemon_pid();
 
-    let timed_out = run(project.root(), &["deps", "--json", "--timeout", "1"], &[]);
+    let timed_out = run(project.root(), &["deps", "--json", "--timeout", "1"], &[plugins_env]);
     assert_exit(&timed_out, 5);
     assert!(timed_out.stdout.is_empty(), "no document on a timeout");
     assert!(stderr(&timed_out).contains("still being built"), "{}", stderr(&timed_out));
@@ -497,7 +514,8 @@ fn a_timeout_exits_5_and_leaves_the_daemon_indexing() {
     let waited: Value = serde_json::from_slice(&waited.stdout).expect("the waiting run printed a document");
     assert!(edges_of(&waited).contains(&edge("b.ts", "a.ts", "file", "typescript", None)), "{waited}");
 
-    let unbounded = run(project.root(), &["deps", "--json", "--timeout", &u64::MAX.to_string()], &[]);
+    let unbounded =
+        run(project.root(), &["deps", "--json", "--timeout", &u64::MAX.to_string()], &[plugins_env]);
     let doc = document(&unbounded);
     assert_eq!(doc, waited, "the same index, the same document");
     assert_eq!(project.live_daemon_pid(), pid, "the same daemon answered");
@@ -508,6 +526,7 @@ fn a_timeout_exits_5_and_leaves_the_daemon_indexing() {
 #[test]
 fn a_short_timeout_on_a_cold_project_exits_5_after_starting_the_walk() {
     let project = Project::with(&[("a.ts", "export const a = 1;\n")]);
+    let plugins = common::real_plugin_root(&["typescript"]);
     // The walk is held, so the index cannot be ready within any timeout.
     std::fs::write(project.hold(), b"").unwrap();
     assert!(project.daemon_pid().is_none(), "the project starts cold");
@@ -515,7 +534,10 @@ fn a_short_timeout_on_a_cold_project_exits_5_after_starting_the_walk() {
     let output = run(
         project.root(),
         &["deps", "--json", "--timeout", "1"],
-        &[(g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str())],
+        &[
+            (g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV, project.hold().as_os_str()),
+            (g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins.path().as_os_str()),
+        ],
     );
     assert_exit(&output, 5);
     assert!(output.stdout.is_empty(), "no document on a timeout");

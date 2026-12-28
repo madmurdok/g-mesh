@@ -576,6 +576,7 @@ fn with_a_memory_limit_far_above_real_usage_a_real_rust_analyzer_is_left_alone()
 /// same way `mcp_e2e.rs`'s and `plugin_bridge.rs`'s own `Project` helpers do.
 struct DaemonProject {
     dir: tempfile::TempDir,
+    plugins: tempfile::TempDir,
     daemon: Child,
 }
 
@@ -584,11 +585,9 @@ impl DaemonProject {
     /// with `[plugin] memoryLimitMb` set in the project's *real*
     /// `~/.g-mesh/projects/<hash>/config.toml` before the daemon ever reads
     /// it (`daemon::run` reads config exactly once, at startup - see
-    /// `core/src/daemon/mod.rs`). No `G_MESH_PLUGIN_ROOTS_OVERRIDE`: the
-    /// default checkout-layout discovery (`daemon::manifest::bundled_roots`,
-    /// `CARGO_MANIFEST_DIR/../plugins`) already finds the real
-    /// `plugins/rust/plugin.toml` in this repository, which is the whole
-    /// point - this test needs the plugin exactly as a user gets it.
+    /// `core/src/daemon/mod.rs`). The daemon discovers only the checked-in
+    /// `plugins/rust/plugin.toml` (`common::real_plugin_root`), unchanged, so
+    /// it starts the Rust plugin and rust-analyzer exactly as a user gets them.
     fn spawn(memory_limit_mb: Option<u64>) -> Self {
         let dir = tempfile::tempdir().expect("failed to create a project root");
         copy_dir(Path::new(FIXTURE), dir.path());
@@ -602,18 +601,20 @@ impl DaemonProject {
         )
         .expect("failed to write the project's config.toml");
 
+        let plugins = common::real_plugin_root(&["rust"]);
         let daemon = std::process::Command::new(BIN)
             .lifeline()
             .arg("daemon")
             .arg("--project-root")
             .arg(dir.path())
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("failed to spawn the daemon");
 
-        Self { dir, daemon }
+        Self { dir, plugins, daemon }
     }
 
     fn root(&self) -> &Path {
@@ -705,7 +706,8 @@ async fn the_generated_mcp_instructions_reflect_a_real_suspended_rust() {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, project.plugins.path());
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");

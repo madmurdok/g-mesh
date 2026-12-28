@@ -10,7 +10,7 @@
 it:absent_language_field                                 none
 it:cli_clean                                             none
 it:cli_clean_sweeping                                    none
-it:cli_deps                                              typescript rust python gdscript go
+it:cli_deps                                              typescript rust python go
 it:cli_init                                              none
 it:cli_log_role                                          none
 it:cli_model_fetch                                       none
@@ -60,14 +60,14 @@ it:nextest_wait_budgets                                  none
 it:offline_changes_reconcile                             none
 it:one_plugin_binary_missing                             none
 it:orphaned_daemon                                       none
-it:plugin_bridge                                         typescript rust python gdscript go
+it:plugin_bridge                                         typescript
 it:plugin_build_staleness                                none
 it:plugin_check                                          rust python go
 it:plugin_crash_recovery                                 none
 it:plugin_install                                        none
-it:plugin_memory_limit                                   typescript rust python gdscript go
+it:plugin_memory_limit                                   rust
 it:plugin_spawn_map                                      none
-it:plugins_die_with_daemon                               typescript rust python gdscript go
+it:plugins_die_with_daemon                               typescript rust python go
 it:protocol_conformance                                  none
 it:python_without_pyright                                python
 it:repeated_edits_through_a_warm_plugin                  none
@@ -82,7 +82,7 @@ it:structural_does_not_wait_for_embeddings               none
 it:superseded_collapsed_call                             none
 it:symlink_table_routing                                 none
 it:typescript_registry                                   none
-it:walk_follows_symlinks                                 typescript rust python gdscript go
+it:walk_follows_symlinks                                 typescript
 it:wedged_daemon                                         none
 it:worktree_daemon_lifecycle                             none
 it:worktree_seed                                         none

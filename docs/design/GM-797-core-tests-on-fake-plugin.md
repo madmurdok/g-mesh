@@ -168,6 +168,31 @@ because it sits among the `it` rows; the 13 `lib:` none rows are not listed).
 | `lib:daemon::plugin_host::registry::tests` | all 5 | S | none | spawned nothing in the observation (its spawning tests already use test_plugin); the bundled-root test only fingerprints ../plugins, which rule (c) records as `none` |
 | `lib:daemon::unlinked_usages_tests` | rust | E | rust | rust walk + scripted fake-lsp: the rust plugin's unresolved-usage output |
 
+### 2.1.1 Observed after (D, GM-797/S28)
+
+Every `it` row reset to `none`, then `scripts/test-plugin-spawns.sh observe
+--write` at the D tip (cargo 1.100.1, `--profile default`, `real 688.01`,
+`user 918.71`, `sys 446.69`, load average 8.1 at the end): 167 spawns, all by
+core tests (1047 before). Result: **17 spawn rows, 92 rows** against the
+predicted 15 and 89 (targets 16 and 90). Every difference from the After
+column:
+
+| Row | After | Observed | Why |
+|---|---|---|---|
+| `it:created_file_links_typescript` | (not a row) | typescript | its 7 TS-specifier tests were left in core on purpose (C1); the module stays, so its row does |
+| `it:cross_crate_reexport_callers` | removed | rust | left in core on purpose (C2): its tests edit after the walk and compare with a full walk, which a conformance case cannot express |
+| `it:incremental_matches_full_reindex` | go | rust go | its 4 rust cases were left in core on purpose (C2) beside the go case |
+| `it:plugin_check` | go | rust python go | not foreseen by section 2.1: `the_rust_plugin_answers_unchanged_to_a_cargo_toml_version_bump` and `the_python_plugin_answers_unchanged_to_a_pyproject_version_bump` run the bundled rust and python plugins and stay in core |
+| `it:go_plugin_fingerprint` | go | rust go | hand-kept, not observed (it builds its own go binary); the guard reads `include!("../../go_plugin_build_flags.rs")` as a rust marker, so the row must list rust |
+| `it:daemon_plugin_bin_dir` | rust | rust | hand-kept, not observed (a release-layout copy the observer does not wrap); restored after `--write` set it to `none` |
+| `lib:daemon::plugin_host::process::tests` | removed | none | the module still calls `PluginProcess::spawn` on the fixture, so guard rule (c) needs its row |
+
+The three extra rows are `created_file_links_typescript`,
+`cross_crate_reexport_callers` and `process::tests`; the two extra spawn
+rows are the first two. The narrowed end-to-end rows (`cli_deps`,
+`plugin_bridge`, `walk_follows_symlinks`, `plugin_memory_limit`,
+`plugins_die_with_daemon`, `python_without_pyright`) equal the After column.
+
 ## 3. Target and selection
 
 **Target: at most 16 spawn rows (predicted 15, from 95) and at most 90 rows
