@@ -257,6 +257,9 @@ impl Drop for SpawnReservation<'_> {
 }
 
 /// The daemon's plugins: what was discovered, and which of them are running.
+///
+/// The `pub(super)` fields are touched only by the sibling `plugin_host`
+/// modules (`reconcile.rs`); everything outside goes through methods.
 pub struct PluginRegistry {
     /// Canonicalized, exactly as [`PluginSupervisor`] wants it - every
     /// supervisor this registry creates is spawned against the same root.

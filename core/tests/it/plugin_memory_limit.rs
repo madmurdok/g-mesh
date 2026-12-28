@@ -1,7 +1,7 @@
 //! GM-291's own acceptance test: `[plugin] memoryLimitMb` (GM-274) enforced
 //! against a REAL rust-analyzer, not GM-274's synthetic "memory-hungry" Node
 //! fixture (`test_plugin::install_memory_hungry`,
-//! `core/src/daemon/lifecycle.rs`'s own
+//! `core/src/daemon/plugin_host/supervisor.rs`'s own
 //! `a_plugin_over_its_memory_limit_is_put_to_sleep_and_its_language_suspended`).
 //! Same shape as that test - a real [`PluginSupervisor`] driven directly, not
 //! through a spawned `g-mesh daemon` subprocess or the supervise-loop tick -
@@ -19,7 +19,7 @@
 //! differently is use the real plugin binary and a real language server
 //! behind it, both of which need the heavier `core/tests/` treatment (a real
 //! `cargo build`, `rust-analyzer` on `PATH`) rather than living in
-//! `core/src/daemon/lifecycle.rs`'s fast `#[cfg(test)]` suite. Driving the
+//! `core/src/daemon/plugin_host/supervisor.rs`'s fast `#[cfg(test)]` suite. Driving the
 //! real `g-mesh daemon` binary and its supervise-loop tick was tried first
 //! and rejected: `IdleTimeouts::tick` and `check_memory_limit` fight over the
 //! very same `PluginSupervisor::inner` mutex a real `semanticPass` round trip
@@ -247,7 +247,7 @@ fn semantic_pass_done_for_rust(conn: &IndexStore) -> bool {
 
 /// Spawns the real plugin with `idle_timeout: None` (idle sleep off
 /// entirely) so nothing but `check_memory_limit` can ever put it to sleep -
-/// the same isolation GM-274's own lifecycle.rs tests rely on, and load-
+/// the same isolation GM-274's own supervisor.rs tests rely on, and load-
 /// bearing here specifically: an ordinary idle timeout racing the same lock
 /// would make "suspended because of memoryLimitMb" ambiguous.
 ///
@@ -494,7 +494,7 @@ fn assert_over_its_memory_limit_is_suspended_and_structural_work_continues(manif
 
     // Suspension persists across the wake - it is not an idle-sleep artifact
     // that clears once the plugin wakes back up (same assertion GM-274's own
-    // lifecycle.rs test makes for its synthetic fixture).
+    // supervisor.rs test makes for its synthetic fixture).
     assert!(supervisor.is_semantic_suspended(), "suspension must survive the structural wake");
     assert!(
         supervisor.semantic_pass(&conn, Vec::new(), file_count).expect("must not error, just skip").is_none(),
