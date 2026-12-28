@@ -58,7 +58,7 @@ pub const PROJECT_DIR_ENV: &str = "CLAUDE_PROJECT_DIR";
 /// project's own [`DAEMON_LOG_FILE`]. The daemon's stderr carries the plugin
 /// processes' stderr too, since they are spawned with `Stdio::inherit()`
 /// (`daemon::bulk_index::walk_one_language`,
-/// `daemon::plugin::PluginProcess::spawn`).
+/// `daemon::plugin_host::process::PluginProcess::spawn`).
 ///
 /// Appended to, never truncated or rotated, so several daemons - or several
 /// runs - can share one file without erasing each other; a path that cannot

@@ -11,9 +11,19 @@
 //! another file (a `pending_symbol` placeholder, upgraded to a resolved
 //! cross-file edge by the semantic pass). `import FILE` imports a whole file:
 //! an `IMPORTS` edge from the `File` node onto a `resolved_module`
-//! placeholder addressed at FILE when FILE is in the plugin's file set, or
-//! onto an `external_module` node when it is not - the way the TS and Python
+//! placeholder addressed at FILE (id `<file>#import:FILE`) when FILE is in
+//! the plugin's file set, or onto an `external_module` node (id
+//! `<file>#import:FILE#external`) when it is not - the way the TS and Python
 //! plugins resolve a specifier.
+//!
+//! # Dialects
+//!
+//! The extraction is parameterised by a [`Dialect`]: the `language` its nodes
+//! carry, the file `extension` it reads, and whether each declaration-line
+//! node carries that line as its `signature`. The toy persona's dialect is
+//! always `fake`, `.fk`, no signatures (`plugin_check.rs` relies on it); the
+//! fixture persona (`main.rs`, `"extractor": "toy"`) builds its own from
+//! `--language` and its options, with no defect.
 //!
 //! # The file set, and `filesCreated`
 //!
@@ -26,6 +36,9 @@
 //! `$G_MESH_PLUGIN_CHECK_MARKER_DIR/notifications`, so a test can see what
 //! the kit sent.
 //!
+//! Every walk is the SDK's (`walk_project`), so `.gitignore` and the
+//! dialect's `exclude_dirs` keep files out as they do for a real plugin.
+//!
 //! Lengths and columns are counted in UTF-16 code units, as the Node fake
 //! this replaces counted them.
 //!
@@ -37,6 +50,7 @@
 //! - `stream-order-cross-file`: an extra unresolved edge onto another file's node.
 //! - `same-file-rule`: same-file `CALLS` edges are `resolved: false`.
 //! - `bulk-repeat`: `a.fk`'s bulk walk adds a node whose id holds the pid.
+//!   Its `fileChanged` answers never say `complete`.
 //! - `whitespace-moves-range`: the `File` node's end column is the text length.
 //! - `file-end-past-last-line`: the `File` node keeps the old end, `(newline
 //!   count, length after the last newline)` - `(lines, 0)` after a final newline.
@@ -65,7 +79,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::thread;
 use std::time::Duration;
@@ -74,11 +88,44 @@ use serde_json::{json, Map, Value};
 
 use super::{append, handshake_as, method_of, serve, write, Out};
 
-const LANGUAGE: &str = "fake";
+const TOY_LANGUAGE: &str = "fake";
+const TOY_EXTENSION: &str = ".fk";
+/// The defect name of a conformant extraction.
+pub(super) const NO_DEFECT: &str = "none";
 const PLUGIN_VERSION: &str = "0.0.0-fake";
 const MARKER_DIR_ENV: &str = "G_MESH_PLUGIN_CHECK_MARKER_DIR";
 const ENGINE_MARKER: &str = "semantic-engine-started";
 const NOTIFICATIONS_LOG: &str = "notifications";
+
+/// The language an extraction speaks.
+pub(super) struct Dialect {
+    language: String,
+    /// The file-name suffix the walks read, dot included.
+    extension: String,
+    /// Whether each node made from a source line carries it as `signature`.
+    signatures: bool,
+    /// The manifest's `[plugin.workspace] exclude_dirs`, which the walks skip.
+    exclude_dirs: Vec<String>,
+}
+
+impl Dialect {
+    /// An `extension` without a leading dot gains one.
+    pub(super) fn new(language: &str, extension: &str, signatures: bool) -> Self {
+        let extension =
+            if extension.starts_with('.') { extension.to_string() } else { format!(".{extension}") };
+        Self { language: language.to_string(), extension, signatures, exclude_dirs: Vec::new() }
+    }
+
+    /// This dialect, its walks also skipping the directories named `exclude_dirs`.
+    pub(super) fn excluding(mut self, exclude_dirs: Vec<String>) -> Self {
+        self.exclude_dirs = exclude_dirs;
+        self
+    }
+
+    fn toy() -> Self {
+        Self::new(TOY_LANGUAGE, TOY_EXTENSION, false)
+    }
+}
 
 /// Which walk an extraction is for: several defects exist in only one.
 #[derive(Clone, Copy, PartialEq)]
@@ -108,6 +155,7 @@ fn column_of(line: &str, needle: &str) -> usize {
 }
 
 fn node(
+    dialect: &Dialect,
     id: &str,
     kind: &str,
     name: &str,
@@ -126,8 +174,15 @@ fn node(
         json!({ "start": { "line": r[0], "col": r[1] }, "end": { "line": r[2], "col": r[3] } }),
     );
     node.insert("visibility".into(), json!("public"));
-    node.insert("language".into(), json!(LANGUAGE));
+    node.insert("language".into(), json!(dialect.language));
     node
+}
+
+/// Sets `line` as `node`'s signature when the dialect asks for signatures.
+fn sign(dialect: &Dialect, node: &mut Map<String, Value>, line: &str) {
+    if dialect.signatures {
+        node.insert("signature".into(), json!(line.trim()));
+    }
 }
 
 fn edge(from_id: &str, to_id: &str, kind: &str, resolved: bool) -> Map<String, Value> {
@@ -159,7 +214,14 @@ fn declaration(line: &str) -> Option<&str> {
 
 /// `extract` stays pure: `present` is the file set an `import` resolves
 /// against, passed in by whichever walk owns it.
-fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTreeSet<String>) -> Rows {
+fn extract(
+    defect: &str,
+    dialect: &Dialect,
+    file_path: &str,
+    text: &str,
+    mode: Mode,
+    present: &BTreeSet<String>,
+) -> Rows {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let lines: Vec<&str> = text.split('\n').collect();
@@ -178,7 +240,8 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
         _ => [content.matches('\n').count(), content_tail],
     };
     let base_name = file_path.rsplit('/').next().unwrap_or(file_path);
-    let mut file = node(&file_id, "File", base_name, file_path, file_path, [0, 0, end_line, end_col]);
+    let mut file =
+        node(dialect, &file_id, "File", base_name, file_path, file_path, [0, 0, end_line, end_col]);
     file.insert("visibility".into(), json!("file"));
     nodes.push(file);
 
@@ -195,7 +258,8 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
             current = id.clone();
             fns.push(id.clone());
             let mut decl =
-                node(&id, "Function", name, name, file_path, [row, column_of(line, "fn"), row, end]);
+                node(dialect, &id, "Function", name, name, file_path, [row, column_of(line, "fn"), row, end]);
+            sign(dialect, &mut decl, line);
             if defect == "language" {
                 decl.insert("language".into(), json!("fake-dialect"));
             }
@@ -212,6 +276,7 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
             let qualified_name =
                 if defect == "shape" { format!("{target}:{name}") } else { format!("{target}#{name}") };
             let mut placeholder = node(
+                dialect,
                 &id,
                 "Module",
                 name,
@@ -221,6 +286,7 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
             );
             placeholder.insert("visibility".into(), json!("file"));
             placeholder.insert("nativeKind".into(), json!("pending_symbol"));
+            sign(dialect, &mut placeholder, line);
             if defect != "shape" {
                 placeholder
                     .insert("target".into(), json!({ "scope": { "file": target }, "key": { "name": name } }));
@@ -231,11 +297,28 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
                 edges.push(edge(&current, &format!("{target}#fn:{name}"), "REFERENCES", false));
             }
         } else if let Some(target) = statement(line, "import", 1).map(|w| w[0]) {
-            let id = format!("{file_path}#import:{target}");
-            let mut placeholder =
-                node(&id, "Module", target, target, file_path, [row, column_of(line, "import"), row, end]);
+            // The placeholder's id says whether it resolved, as the TS
+            // plugin's (named by the resolved path or by the raw specifier)
+            // does: a target appearing or going changes the id, so the
+            // `IMPORTS` edge core repointed is deleted and sent anew.
+            let resolved = present.contains(target);
+            let id = if resolved {
+                format!("{file_path}#import:{target}")
+            } else {
+                format!("{file_path}#import:{target}#external")
+            };
+            let mut placeholder = node(
+                dialect,
+                &id,
+                "Module",
+                target,
+                target,
+                file_path,
+                [row, column_of(line, "import"), row, end],
+            );
             placeholder.insert("visibility".into(), json!("file"));
-            if present.contains(target) {
+            sign(dialect, &mut placeholder, line);
+            if resolved {
                 placeholder.insert("nativeKind".into(), json!("resolved_module"));
                 placeholder
                     .insert("target".into(), json!({ "scope": { "file": target }, "key": { "name": "*" } }));
@@ -254,10 +337,10 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
         // No edge onto it: the control path never learns this id, so an edge
         // from the File node would pin that node against deletion.
         let id = format!("{file_path}#var:run-{}", process::id());
-        nodes.push(node(&id, "Variable", "run", "run", file_path, [0, 0, 0, 0]));
+        nodes.push(node(dialect, &id, "Variable", "run", "run", file_path, [0, 0, 0, 0]));
     }
     if defect == "container" && mode == Mode::Bulk && file_path == "a.fk" {
-        let mut container = node("fake-container-pkg", "Module", "pkg", "pkg", "", [0, 0, 0, 0]);
+        let mut container = node(dialect, "fake-container-pkg", "Module", "pkg", "pkg", "", [0, 0, 0, 0]);
         container.insert("nativeKind".into(), json!("container"));
         nodes.push(container);
     }
@@ -267,32 +350,17 @@ fn extract(defect: &str, file_path: &str, text: &str, mode: Mode, present: &BTre
     }
 }
 
-/// Every `.fk` file under `dir`, relative to `root` with `/` separators,
-/// each directory's entries in name order.
-fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(root, &path, out);
-        } else if entry.file_name().to_string_lossy().ends_with(".fk") {
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            let parts: Vec<String> =
-                relative.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            out.push(parts.join("/"));
-        }
-    }
+/// The files the plugin claims, through the SDK walk real plugins use:
+/// `.gitignore` layering, the baseline excludes and the dialect's
+/// `exclude_dirs` apply, in component-wise path order.
+fn walk_all(root: &Path, dialect: &Dialect) -> Vec<String> {
+    g_mesh_plugin_sdk::walk_project(root, std::slice::from_ref(&dialect.extension), &dialect.exclude_dirs)
+        .into_iter()
+        .map(|path| path.as_str().to_string())
+        .collect()
 }
 
-fn walk_all(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    walk(root, root, &mut out);
-    out
-}
-
-/// A missing or unreadable file reads as empty, as a deleted one should.
+/// A missing or unreadable file reads as empty.
 fn read(root: &Path, file_path: &str) -> String {
     fs::read_to_string(root.join(file_path)).unwrap_or_default()
 }
@@ -314,8 +382,9 @@ const RESIDUAL_REASON: &str = "the fake's language server was still loading";
 /// The toy persona's entry point: `bulk_root` selects the walk, otherwise
 /// `root` is the project the control plane serves.
 pub(super) fn run(defect: &str, bulk_root: Option<&Path>, root: Option<&Path>) {
+    let dialect = Dialect::toy();
     if let Some(root) = bulk_root {
-        process::exit(bulk(defect, root));
+        process::exit(bulk(defect, &dialect, root));
     }
     let root = root.map(Path::to_path_buf).unwrap_or_default();
     let mut engine_started = false;
@@ -325,11 +394,10 @@ pub(super) fn run(defect: &str, bulk_root: Option<&Path>, root: Option<&Path>) {
 
     // Before the handshake, as an SDK plugin builds its project model: a
     // file written after this is unknown until a request says otherwise.
-    let mut present: BTreeSet<String> = walk_all(&root).into_iter().collect();
+    let mut session = Session::new(defect, dialect, &root);
 
     let out: Out = std::sync::Arc::new(std::sync::Mutex::new(io::stdout()));
-    handshake_as(&out, LANGUAGE, PLUGIN_VERSION);
-    let mut cache: HashMap<String, Rows> = HashMap::new();
+    handshake_as(&out, TOY_LANGUAGE, PLUGIN_VERSION);
     serve(|message| {
         let id = message.get("id").filter(|id| !id.is_null()).cloned();
         let method = method_of(&message);
@@ -343,9 +411,7 @@ pub(super) fn run(defect: &str, bulk_root: Option<&Path>, root: Option<&Path>) {
             if let Some(dir) = std::env::var_os(MARKER_DIR_ENV).filter(|dir| !dir.is_empty()) {
                 append(&Path::new(&dir).join(NOTIFICATIONS_LOG), &paths.join(" "));
             }
-            if defect != "files-created-ignored" {
-                present.extend(paths);
-            }
+            session.files_created(paths);
             if let Some(id) = id {
                 write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": { "acknowledged": true } }));
             }
@@ -358,7 +424,7 @@ pub(super) fn run(defect: &str, bulk_root: Option<&Path>, root: Option<&Path>) {
                     return;
                 }
                 let file_path = params.get("filePath").and_then(Value::as_str).unwrap_or_default();
-                file_changed(defect, &root, &mut cache, &mut present, file_path)
+                session.file_changed(file_path)
             }
             "semanticPass" => {
                 start_semantic_engine(&mut engine_started);
@@ -368,7 +434,7 @@ pub(super) fn run(defect: &str, bulk_root: Option<&Path>, root: Option<&Path>) {
                     .map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_string).collect())
                     .unwrap_or_default();
                 let whole_project = paths.is_empty();
-                let result = semantic_pass(defect, &root, &present, paths);
+                let result = session.semantic_pass(paths);
                 if defect == "residual-pass" && whole_project {
                     write(
                         &out,
@@ -391,8 +457,43 @@ pub(super) fn run(defect: &str, bulk_root: Option<&Path>, root: Option<&Path>) {
     });
 }
 
+/// The control plane's state over one project: its file set and, per file,
+/// the rows it last answered.
+pub(super) struct Session {
+    defect: String,
+    dialect: Dialect,
+    root: PathBuf,
+    present: BTreeSet<String>,
+    cache: HashMap<String, Rows>,
+}
+
+impl Session {
+    /// Walks `root` for the file set now: a file written later is unknown
+    /// until a request names it.
+    pub(super) fn new(defect: &str, dialect: Dialect, root: &Path) -> Self {
+        let present = walk_all(root, &dialect).into_iter().collect();
+        Self { defect: defect.to_string(), dialect, root: root.to_path_buf(), present, cache: HashMap::new() }
+    }
+
+    /// Adds `paths` to the file set (none under `files-created-ignored`).
+    pub(super) fn files_created(&mut self, paths: Vec<String>) {
+        if self.defect != "files-created-ignored" {
+            self.present.extend(paths);
+        }
+    }
+
+    pub(super) fn file_changed(&mut self, file_path: &str) -> Value {
+        file_changed(&self.defect, &self.dialect, &self.root, &mut self.cache, &mut self.present, file_path)
+    }
+
+    /// An empty `file_paths` is a whole-project pass.
+    pub(super) fn semantic_pass(&self, file_paths: Vec<String>) -> Value {
+        semantic_pass(&self.defect, &self.dialect, &self.root, &self.present, file_paths)
+    }
+}
+
 /// The bulk walk; returns the exit status.
-fn bulk(defect: &str, root: &Path) -> i32 {
+pub(super) fn bulk(defect: &str, dialect: &Dialect, root: &Path) -> i32 {
     match defect {
         "bulk-hang" => loop {
             thread::sleep(Duration::from_secs(1));
@@ -411,10 +512,10 @@ fn bulk(defect: &str, root: &Path) -> i32 {
     let mut out = |value: &Value| {
         let _ = writeln!(stdout, "{value}");
     };
-    let files = walk_all(root);
+    let files = walk_all(root, dialect);
     let present: BTreeSet<String> = files.iter().cloned().collect();
     for file_path in files {
-        let rows = extract(defect, &file_path, &read(root, &file_path), Mode::Bulk, &present);
+        let rows = extract(defect, dialect, &file_path, &read(root, &file_path), Mode::Bulk, &present);
         if defect == "stream-order-late" {
             // The File node, then every edge, then the rest of the nodes.
             out(&rows.nodes[0]);
@@ -435,49 +536,64 @@ fn id_of(item: &Value) -> &str {
 
 fn file_changed(
     defect: &str,
+    dialect: &Dialect,
     root: &Path,
     cache: &mut HashMap<String, Rows>,
     present: &mut BTreeSet<String>,
     file_path: &str,
 ) -> Value {
-    // The file's own presence, from the disk, before it is extracted.
-    if fs::read(root.join(file_path)).is_ok() {
-        present.insert(file_path.to_string());
-    } else {
-        present.remove(file_path);
-    }
-    let next = extract(defect, file_path, &read(root, file_path), Mode::Control, present);
-    let previous = cache.remove(file_path).unwrap_or(Rows { nodes: Vec::new(), edges: Vec::new() });
+    // The file's own presence, from the disk, before it is extracted. A gone
+    // (or unreadable) file has no rows: every id sent for it is deleted, as
+    // the SDK's `diff_file` against an empty graph deletes them.
+    let source = fs::read_to_string(root.join(file_path)).ok();
+    let next = match &source {
+        Some(text) => {
+            present.insert(file_path.to_string());
+            extract(defect, dialect, file_path, text, Mode::Control, present)
+        }
+        None => {
+            present.remove(file_path);
+            Rows { nodes: Vec::new(), edges: Vec::new() }
+        }
+    };
+    // A file this process never answered for gets the whole file, marked
+    // `complete` so core retires what it holds from an earlier process.
+    // `bulk-repeat` never says `complete`: its bulk-only node then stays in
+    // the index, so the defect fails `bulk-repeat` alone.
+    let previous = cache.remove(file_path);
+    let complete = previous.is_none() && defect != "bulk-repeat";
+    let previous = previous.unwrap_or(Rows { nodes: Vec::new(), edges: Vec::new() });
     let mut upserts = [Vec::new(), Vec::new()];
     let mut deletes = [Vec::new(), Vec::new()];
     for (slot, (before, after)) in
         [(&previous.nodes, &next.nodes), (&previous.edges, &next.edges)].into_iter().enumerate()
     {
-        // Gone ids are deleted; new or changed ones are upserted in place (by
-        // id). (The TS plugin deletes and re-upserts a changed node instead;
-        // both are conformant.)
+        // As the SDK's `diff_file`: a gone id is deleted, a new one upserted,
+        // and a changed one (any field, the range included) is both deleted
+        // and upserted; an unchanged one is not sent.
+        //
+        // The `stale-ranges` defect only sends ids it has never sent before,
+        // so a declaration that is still there but has moved or grown is
+        // never re-sent - every id check still passes, and the index keeps
+        // the old range.
         let before_by_id: BTreeMap<&str, &Value> = before.iter().map(|item| (id_of(item), item)).collect();
         let after_by_id: BTreeMap<&str, &Value> = after.iter().map(|item| (id_of(item), item)).collect();
+        let changed = |old: &Value, new: &Value| defect != "stale-ranges" && old != new;
         for item in before {
-            if !after_by_id.contains_key(id_of(item)) {
+            if after_by_id.get(id_of(item)).is_none_or(|new| changed(item, new)) {
                 deletes[slot].push(json!(id_of(item)));
             }
         }
         for item in after {
-            // The `stale-ranges` defect only sends ids it has never sent
-            // before, so a declaration that is still there but has moved or
-            // grown is never re-sent - every id check still passes, and the
-            // index keeps the old range.
-            let changed = match before_by_id.get(id_of(item)) {
-                None => true,
-                Some(old) => defect != "stale-ranges" && *old != item,
-            };
-            if changed {
+            if before_by_id.get(id_of(item)).is_none_or(|old| changed(old, item)) {
                 upserts[slot].push(item.clone());
             }
         }
     }
-    cache.insert(file_path.to_string(), next);
+    // A gone file is forgotten, so its re-creation is a first sighting.
+    if source.is_some() {
+        cache.insert(file_path.to_string(), next);
+    }
     let [mut upsert_nodes, upsert_edges] = upserts;
     let [mut delete_node_ids, delete_edge_ids] = deletes;
     let empty = upsert_nodes.is_empty()
@@ -488,15 +604,19 @@ fn file_changed(
         delete_node_ids.push(json!("never-emitted-node"));
     }
     if !empty && defect == "diff-other-file" && file_path != "b.fk" {
-        let other = extract(defect, "b.fk", &read(root, "b.fk"), Mode::Control, present);
+        let other = extract(defect, dialect, "b.fk", &read(root, "b.fk"), Mode::Control, present);
         upsert_nodes.push(other.nodes[0].clone());
     }
-    json!({
+    let mut answer = json!({
         "upsertNodes": upsert_nodes,
         "deleteNodeIds": delete_node_ids,
         "upsertEdges": upsert_edges,
         "deleteEdgeIds": delete_edge_ids,
-    })
+    });
+    if complete {
+        answer["complete"] = json!(true);
+    }
+    answer
 }
 
 /// `(target, name)` of a placeholder id `<file>#use:<target>#<name>`.
@@ -506,11 +626,17 @@ fn placeholder_address(to_id: &str) -> Option<(&str, &str)> {
     (!target.is_empty() && is_word(name)).then_some((target, name))
 }
 
-fn semantic_pass(defect: &str, root: &Path, present: &BTreeSet<String>, file_paths: Vec<String>) -> Value {
-    let files = if file_paths.is_empty() { walk_all(root) } else { file_paths };
+fn semantic_pass(
+    defect: &str,
+    dialect: &Dialect,
+    root: &Path,
+    present: &BTreeSet<String>,
+    file_paths: Vec<String>,
+) -> Value {
+    let files = if file_paths.is_empty() { walk_all(root, dialect) } else { file_paths };
     let mut upsert_edges = Vec::new();
     for file_path in files {
-        let rows = extract(defect, &file_path, &read(root, &file_path), Mode::Control, present);
+        let rows = extract(defect, dialect, &file_path, &read(root, &file_path), Mode::Control, present);
         for e in &rows.edges {
             let to_id = e.get("toId").and_then(Value::as_str).unwrap_or_default();
             let Some((target, name)) = placeholder_address(to_id) else { continue };

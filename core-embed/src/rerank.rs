@@ -36,7 +36,7 @@ use crate::model::{ONNX_FILE_NAME, TOKENIZER_FILE_NAME};
 use crate::variant::{EmbedVariant, CRE_L6_BETA, CRE_QAT_BETA};
 
 /// Which cross-encoder reranks: `[rerank] model` in the global config or
-/// [`RERANK_MODEL_ENV`], `l6` by default (ADR 0044).
+/// [`RERANK_MODEL_ENV`], `qat` by default (ADR 0044).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RerankVariant {
@@ -118,7 +118,7 @@ pub const L6: VariantSpec = VariantSpec {
 };
 
 impl RerankVariant {
-    pub const DEFAULT: Self = Self::L6;
+    pub const DEFAULT: Self = Self::Qat;
     pub const ALL: [Self; 2] = [Self::L6, Self::Qat];
 
     pub const fn spec(self) -> &'static VariantSpec {
@@ -1458,7 +1458,7 @@ mod tests {
     // pinned files.
     // -----------------------------------------------------------------------
 
-    /// The variant `$G_MESH_RERANK_MODEL` names (default `l6`) from its
+    /// The variant `$G_MESH_RERANK_MODEL` names (default `qat`) from its
     /// directory.
     fn load_real() -> CrossEncoder {
         load_real_variant(env_rerank_variant())

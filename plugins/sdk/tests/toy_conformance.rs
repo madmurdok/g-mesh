@@ -226,3 +226,16 @@ fn a_fresh_plugins_per_file_pass_answers_into_a_file_it_was_never_sent() {
         .unwrap_or_else(|| panic!("the edge lands on a placeholder the answer carries: {response:#}"));
     assert_eq!(node["target"]["scope"], serde_json::json!({ "file": "a.toy" }), "{node:#}");
 }
+
+/// A case whose `expect.toml` lost every entry asserts nothing, so it fails
+/// rather than passing on `expectations.file` alone.
+#[test]
+#[should_panic(expected = "has no entry")]
+fn a_case_with_no_expectation_entry_fails() {
+    let cases = tempfile::tempdir().unwrap();
+    let case = cases.path().join("empty");
+    std::fs::create_dir_all(case.join("project")).unwrap();
+    std::fs::write(case.join("project/a.toy"), "fn compute\n").unwrap();
+    std::fs::write(case.join("expect.toml"), "# [[callers]]\n# symbol = \"compute\"\n").unwrap();
+    check().assert_cases_pass(cases.path());
+}

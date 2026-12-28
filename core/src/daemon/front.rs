@@ -26,7 +26,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::lifecycle::{self, CoreActivity, IdleTimeouts};
-use super::registry::PluginRegistry;
+use super::plugin_host::PluginRegistry;
 use crate::embedding::EmbeddingPipeline;
 use crate::ipc;
 use crate::mcp;

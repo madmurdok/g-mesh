@@ -131,8 +131,8 @@ const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(15);
 /// once the bootstrap lock is taken was deleted by whoever held it, which is
 /// the outcome asked for.
 ///
-/// Shared by the daemon's own purge on `ProjectRootGone`
-/// (`daemon::lifecycle::purge_state_dir`, GM-524 D1) and the shim's startup
+/// Shared by the daemon's own purge on `Orphaned::ProjectRoot`
+/// (`daemon::lifecycle::purge_state_dir`) and the shim's startup
 /// sweep ([`sweep_orphaned`]), so the two can never disagree with
 /// `clean orphaned` on what is safe to delete.
 pub fn purge_orphaned_state_dir(state_dir: &Path, wait: LockWait) -> Result<Purge> {

@@ -1123,8 +1123,8 @@ class Gm464DefaultBeta(TmpCase):
 
 
 class ShippedCe(unittest.TestCase):
-    """GM-741: the eval scripts' --ce choice defaults to l6, and each choice's pins are the Rust
-    variant's (core-embed/src/rerank.rs), so the default reproduces the outputs before the choice."""
+    """The eval scripts' --ce choice defaults to l6 (not the product's default qat), so it reproduces
+    the outputs before the choice; each choice's pins are the Rust variant's (core-embed/src/rerank.rs)."""
 
     RUST = (REPO / "core-embed/src/rerank.rs").read_text()
     VARIANT = (REPO / "core-embed/src/variant.rs").read_text()
@@ -1145,12 +1145,15 @@ class ShippedCe(unittest.TestCase):
         jina, cre = re.search(r"betas: Betas \{ jina: ([^,]+), cre: ([^ }]+) \}", block).groups()
         return sha, {"jina": self.rust_beta(jina), "cre": self.rust_beta(cre)}
 
-    def test_the_default_is_l6_at_its_rust_pins(self):
+    def test_the_eval_default_is_l6_and_every_choice_is_at_its_rust_pins(self):
+        import re
         import rerank_eval as R
         self.assertEqual(R.DEFAULT_CE, "l6")
+        self.assertEqual(re.search(r"pub const DEFAULT: Self = Self::(\w+);", self.RUST).group(1), "Qat")
         self.assertEqual(sorted(R.SHIPPED_CE), ["l6", "qat"])
         self.assertEqual(R.SHIPPED_CE["l6"]["py"], "ce-minilm-quint8")
         self.assertEqual(R.SHIPPED_CE["l6"]["betas"], {"jina": 20.0, "cre": 80.0})
+        self.assertEqual(R.SHIPPED_CE["qat"]["betas"], {"jina": 5.0, "cre": 10.0})
         for name, const in (("l6", "L6"), ("qat", "QAT")):
             sha, betas = self.rust_spec(const)
             self.assertEqual((R.SHIPPED_CE[name]["sha"], R.SHIPPED_CE[name]["betas"]), (sha, betas), name)

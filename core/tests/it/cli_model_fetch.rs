@@ -10,10 +10,10 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use g_mesh::config::{self, ProjectConfig};
-use g_mesh::embedding::model::MODEL_DIR_ENV;
-use g_mesh::embedding::rerank::{RERANK_MODEL_DIR_ENV, RERANK_MODEL_ENV};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::config::{self, ProjectConfig};
+use g_mesh::testkit::embedding::model::MODEL_DIR_ENV;
+use g_mesh::testkit::embedding::rerank::{RERANK_MODEL_DIR_ENV, RERANK_MODEL_ENV};
+use g_mesh::testkit::storage::connection::project_dir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 

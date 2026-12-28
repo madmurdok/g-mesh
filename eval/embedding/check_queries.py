@@ -34,6 +34,9 @@ PREFIX = {
     "py-requests": "req",
     "task-tracker-mcp": "ttm",
     "excalidraw": "exc",
+    "lovecraft-td": "ltd",
+    "pixelorama": "pxo",
+    "nest": "nest",
 }
 LANGUAGE = {
     "ripgrep": "rust",
@@ -42,6 +45,9 @@ LANGUAGE = {
     "py-requests": "python",
     "task-tracker-mcp": "typescript",
     "excalidraw": "typescript",
+    "lovecraft-td": "gdscript",
+    "pixelorama": "gdscript",
+    "nest": "typescript",
 }
 
 

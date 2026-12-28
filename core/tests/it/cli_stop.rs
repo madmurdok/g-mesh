@@ -12,9 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -22,16 +22,22 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin the projects discover.
+const FAKE_LANGUAGE: &str = "fake";
+
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
-        std::fs::write(dir.path().join("a.ts"), b"export const a = 1;\n")
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        std::fs::write(dir.path().join("a.fk"), b"fn a\n")
             .expect("failed to seed the project with a source file");
-        Self { dir }
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -46,7 +52,7 @@ impl Project {
     /// the file rather than about the daemon. Unix-only on purpose: on
     /// Windows the endpoint is a pipe name with no filesystem presence, so
     /// there is no file whose existence could be asserted - see
-    /// `g_mesh::ipc::windows`. The behavioural half of each of those
+    /// `g_mesh::testkit::ipc::windows`. The behavioural half of each of those
     /// assertions is checked through [`Project::is_listening`] on both
     /// platforms.
     #[cfg(unix)]
@@ -60,7 +66,7 @@ impl Project {
     /// platform-independent form of "the socket is (not) held".
     fn is_listening(&self) -> bool {
         StateDir::of(self.root())
-            .and_then(|sd| g_mesh::control::lock::is_listening(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
             .expect("failed to probe the daemon endpoint")
     }
 
@@ -70,13 +76,13 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
     /// Bootstraps a detached daemon through the shim and returns its core
     /// pid, waiting only for the daemon's own pid file - not for any plugin.
-    /// Under `daemon::registry::PluginRegistry`'s lazy per-language spawn, a
+    /// Under `daemon::plugin_host::registry::PluginRegistry`'s lazy per-language spawn, a
     /// plugin only comes up once something actually needs it (a fresh
     /// project's cold-start semantic pass, or a file changing under a
     /// running daemon); a daemon that starts against a project whose index
@@ -87,7 +93,8 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env(self.plugins.env().0, self.plugins.env().1)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -107,11 +114,11 @@ impl Project {
     }
 
     /// Like [`bootstrap_core`](Self::bootstrap_core), but also waits for the
-    /// bundled plugin to come up and returns its pid too - only valid
+    /// plugin to come up and returns its pid too - only valid
     /// against a project that still owes a bulk index (i.e. a fresh one),
     /// since that is the only startup path that spawns a plugin without a
     /// file change first landing on an already-running daemon (see
-    /// `daemon::registry::PluginRegistry`'s lazy per-language spawn).
+    /// `daemon::plugin_host::registry::PluginRegistry`'s lazy per-language spawn).
     fn bootstrap_daemon(&self) -> (u32, u32) {
         let core = self.bootstrap_core();
 
@@ -188,7 +195,7 @@ fn stop_shuts_down_both_the_core_and_the_plugin() {
         output.contains(&format!("daemon core: pid {core} (terminated)")),
         "the core must stop when it is asked, not have to be killed:\n{output}"
     );
-    assert!(output.contains(&format!("plugin (typescript): pid {plugin}")), "{output}");
+    assert!(output.contains(&format!("plugin (fake): pid {plugin}")), "{output}");
     assert!(!daemon::is_process_alive(core), "the daemon core (pid {core}) is still running after stop");
     assert!(!daemon::is_process_alive(plugin), "the plugin (pid {plugin}) was orphaned by stop");
     assert!(!project.is_listening(), "the daemon endpoint must be released");
@@ -202,7 +209,7 @@ fn stop_shuts_down_both_the_core_and_the_plugin() {
 /// claim than the file being gone, and the one that actually matters.
 ///
 /// The second bootstrap is against a project whose index the first daemon
-/// already completed, so under `daemon::registry::PluginRegistry`'s lazy
+/// already completed, so under `daemon::plugin_host::registry::PluginRegistry`'s lazy
 /// per-language spawn no plugin comes up on its own this time - only the
 /// core does. That is the behavior this test exists to confirm still works,
 /// not a gap in what it checks: asserting a plugin here would mean waiting
@@ -255,7 +262,7 @@ fn stop_clears_the_state_a_crashed_daemon_left_behind() {
     assert!(!project.socket().exists(), "the stale socket file must be cleared");
 }
 
-/// A folder of two Rust projects, `a` and `b`, served by one folder-mode
+/// A folder of two projects, `a` and `b`, served by one folder-mode
 /// shim.
 struct Folder {
     dir: tempfile::TempDir,
@@ -268,12 +275,7 @@ impl Folder {
             let sub = folder.sub(name);
             std::fs::create_dir_all(sub.join("src")).expect("failed to create a project directory");
             std::fs::create_dir_all(sub.join(".git")).expect("failed to mark a project root");
-            std::fs::write(
-                sub.join("Cargo.toml"),
-                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            )
-            .expect("failed to write a Cargo.toml");
-            std::fs::write(sub.join("src/lib.rs"), format!("pub fn {name}() {{}}\n"))
+            std::fs::write(sub.join(format!("src/{name}.fk")), format!("fn {name}\n"))
                 .expect("failed to write a source file");
         }
         folder
@@ -294,7 +296,7 @@ impl Drop for Folder {
             let Ok(state) = project_dir(&dir) else { continue };
             for path in [
                 StateDir::of(&dir).map(|sd| sd.pid_file()),
-                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+                StateDir::of(&dir).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
             ]
             .into_iter()
             .flatten()
@@ -304,7 +306,9 @@ impl Drop for Folder {
             for (_, plugin_pid) in StateDir::at(&state).plugin_pid_files() {
                 common::kill_pid_file(&plugin_pid);
             }
-            if let Ok(endpoint) = StateDir::of(&dir).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+            if let Ok(endpoint) =
+                StateDir::of(&dir).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+            {
                 endpoint.clear_stale();
             }
             let _ = std::fs::remove_dir_all(state);
@@ -323,10 +327,10 @@ fn folder_shim(dir: &Path, plugins: &Path) -> rmcp::transport::TokioChildProcess
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&dir)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by every daemon the shim bootstraps.
-            .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", &plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .expect("failed to spawn the shim")
 }
@@ -378,12 +382,12 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
     use rmcp::ServiceExt;
 
     let folder = Folder::new();
-    let plugins = tempfile::tempdir().expect("failed to create a plugin root");
-    common::add_real_rust_plugin(plugins.path());
+    let plugins = common::FakePlugins::new();
+    g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
     let a = folder.sub("a");
 
     let client =
-        ().serve(folder_shim(folder.root(), plugins.path())).await.expect("the shim must reach the front");
+        ().serve(folder_shim(folder.root(), plugins.root())).await.expect("the shim must reach the front");
 
     select(&client, "a").await;
     let first = daemon_pid(&a);
@@ -394,7 +398,7 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
     tokio::task::spawn_blocking(move || stop_in(&stopper)).await.expect("the stop task panicked");
     assert!(!daemon::is_process_alive(first), "a's daemon (pid {first}) must be gone, not a zombie");
     assert!(
-        !StateDir::of(&a).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(true),
+        !StateDir::of(&a).and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd)).unwrap_or(true),
         "a's endpoint must be released"
     );
 
@@ -404,7 +408,7 @@ async fn stop_reaps_a_daemon_whose_folder_shim_is_still_running() {
     let second = daemon_pid(&a);
     assert_ne!(second, first, "reselecting a must bootstrap a new daemon");
     assert!(
-        StateDir::of(&a).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap_or(false),
+        StateDir::of(&a).and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd)).unwrap_or(false),
         "a's new daemon must be reachable"
     );
 

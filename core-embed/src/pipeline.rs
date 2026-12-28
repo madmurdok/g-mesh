@@ -33,7 +33,7 @@
 //! with the plugin spawn and the accept loop for scheduling. Nothing about
 //! daemon startup may cost more than it did before this feature existed;
 //! [`EmbeddingPipeline`] is still loaded once and held for a whole daemon's
-//! lifetime - the same shape `daemon::lifecycle::PluginSupervisor` already
+//! lifetime - the same shape `daemon::plugin_host::PluginSupervisor` already
 //! holds its plugin process handle in - it just does not pay for that load
 //! until something has actually asked to embed.
 //!

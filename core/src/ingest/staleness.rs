@@ -16,8 +16,8 @@
 //! stale data.
 //!
 //! Wired into `mcp::GMeshMcpServer` via
-//! `daemon::lifecycle::PluginSupervisor::ensure_fresh` /
-//! `daemon::plugin::PluginProcess::ensure_fresh`, for the three tools that
+//! `daemon::plugin_host::PluginSupervisor::ensure_fresh` /
+//! `daemon::plugin_host::process::PluginProcess::ensure_fresh`, for the three tools that
 //! anchor a query on one specific file (`find_definition`,
 //! `get_file_outline`, `get_dependencies`). See that module's doc comment for
 //! why this is a materially different gap from the one
@@ -116,7 +116,7 @@ impl StalenessOutcome {
 ///
 /// A type rather than only a message so that a caller can ask
 /// `err.downcast_ref::<ReindexFailed>()` instead of matching text:
-/// `daemon::plugin::PluginProcess::ensure_fresh` relaunches its plugin on
+/// `daemon::plugin_host::process::PluginProcess::ensure_fresh` relaunches its plugin on
 /// this failure and on nothing else around it,
 /// because only this one can leave the plugin's cached copy of the file ahead
 /// of the index. A timeout wears this context too - it is a failed round
@@ -151,7 +151,7 @@ impl std::fmt::Display for ReindexFailed {
 /// per-method budgets, not a query-time timeout of its own.
 ///
 /// `semantic_pass_capable` is forwarded to `apply_file_change` unchanged too
-/// - see that function's own doc comment. The caller (`daemon::plugin::
+/// - see that function's own doc comment. The caller (`daemon::plugin_host::process::
 /// PluginProcess::ensure_fresh`) is what owns the manifest this comes from.
 #[allow(clippy::too_many_arguments)]
 pub fn ensure_fresh<R: BufRead + Send, W: Write>(
@@ -225,7 +225,7 @@ pub fn ensure_fresh<R: BufRead + Send, W: Write>(
 
 /// Whether [`ensure_fresh`] would need to reindex `file_path` right now -
 /// the plugin-free half of its decision, for a caller that guards the actual
-/// reindex with a lock (e.g. `daemon::plugin::PluginProcess`'s stdin/stdout
+/// reindex with a lock (e.g. `daemon::plugin_host::process::PluginProcess`'s stdin/stdout
 /// pair) it does not want to take for the overwhelmingly common case of
 /// nothing having changed. Pays only for [`decide`]'s stat-plus-maybe-hash
 /// cost, never a reader/writer round trip.

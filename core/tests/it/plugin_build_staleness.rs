@@ -12,28 +12,26 @@
 //!
 //! # How a rebuild is staged
 //!
-//! Each test installs a private copy of the TypeScript plugin's
-//! `plugin.toml` into a discovery root of its own and points core at that root
-//! through
-//! [`PLUGIN_ROOTS_OVERRIDE_ENV`](g_mesh::daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV).
-//! The manifest's command names the workspace-built binary by
-//! `${G_MESH_BIN_DIR}`, so the copy runs the real plugin. A "rebuild" is a byte
-//! change to a file in the copied plugin directory, which is what
-//! `daemon::plugin::fingerprint` hashes. The core executable the shim and the
+//! Each test installs a fake plugin extracting the toy language into a
+//! discovery root of its own and points core at that root through
+//! [`PLUGIN_ROOTS_OVERRIDE_ENV`](g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV).
+//! A "rebuild" is a byte change to a file in the plugin directory, which is what
+//! `daemon::plugin_host::process::fingerprint` hashes. The core executable the shim and the
 //! daemon come from is the same file throughout, which is precisely the
 //! condition under which a check on the executable alone sees nothing.
 //!
 //! The override drives both halves of the chain these tests walk end to end:
-//! the index's generation (`daemon::registry::indexer_version`) and the build
+//! the index's generation (`daemon::plugin_host::registry::indexer_version`) and the build
 //! stamp (`daemon::build_stamp`, which is what makes a shim retire the
 //! incumbent daemon at all) are both digests over the *discovered* plugins.
 
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
-use g_mesh::daemon::{self, manifest::PLUGIN_ROOTS_OVERRIDE_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -51,73 +49,41 @@ const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 /// One file importing another - the same minimal graph the build-staleness
 /// tests use, chosen because its `Incoming` walk is non-empty and so can be
 /// emptied by hand and seen to come back.
-const FILES: [(&str, &str); 2] = [
-    (
-        "src/index.ts",
-        r#"import { connect } from "./db/connection.js";
+const FILES: [(&str, &str); 2] =
+    [("src/index.fk", "import src/db/connection.fk\nfn start\n"), ("src/db/connection.fk", "fn connect\n")];
 
-export function start(): number {
-  return connect();
-}
-"#,
-    ),
-    ("src/db/connection.ts", "export function connect(): number {\n  return 1;\n}\n"),
-];
+/// The fake plugin's language, and the one extension it claims.
+const FAKE_LANGUAGE: &str = "fake";
 
 /// The file edited to stand in for a changed plugin build. Any file in the
 /// plugin directory would do - the fingerprint covers the whole directory.
 const REBUILT_FILE: &str = "build-output";
 
-/// A private, discoverable copy of the TypeScript plugin, so a test can
-/// rebuild "the plugin" without touching the one every other test in the
-/// suite is using.
-///
-/// Laid out as a discovery root of its own (`<root>/typescript/plugin.toml`),
-/// since that is what `daemon::manifest::discover` reads.
+/// A private, discoverable fake plugin, so a test can rebuild "the plugin"
+/// without touching any other test's.
 struct PluginBuild {
-    /// Owns the discovery root, removed on drop.
-    _dir: tempfile::TempDir,
     /// The discovery root - what [`PLUGIN_ROOTS_OVERRIDE_ENV`] is pointed at.
-    root: PathBuf,
-    /// `<root>/typescript/` - the plugin directory itself, whose whole
-    /// content is what `indexer_version` fingerprints.
+    plugins: common::FakePlugins,
+    /// `<root>/fake/` - the plugin directory itself, whose whole content
+    /// (but its run logs) is what `indexer_version` fingerprints.
     plugin_dir: PathBuf,
 }
 
 impl PluginBuild {
-    fn copied() -> Self {
-        let dir = tempfile::tempdir().expect("failed to create a plugin root");
-        let root = dir.path().to_path_buf();
-        // The directory name has to be the manifest's `language` - that is
-        // `read_manifest`'s own rule, not a convention this test picks.
-        let plugin_dir = root.join("typescript");
-        std::fs::create_dir_all(&plugin_dir).expect("failed to create the plugin directory");
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript/plugin.toml"),
-            plugin_dir.join("plugin.toml"),
-        )
-        .expect("failed to copy the TypeScript plugin's manifest");
+    fn installed() -> Self {
+        let plugins = common::FakePlugins::new();
+        let plugin_dir = plugins.toy(FAKE_LANGUAGE, ".fk");
         std::fs::write(plugin_dir.join(REBUILT_FILE), "the first build\n")
             .expect("failed to write the stand-in build output");
 
-        Self { _dir: dir, root, plugin_dir }
+        Self { plugins, plugin_dir }
     }
 
-    /// Adds a second plugin to the same discovery root: the workspace's fake
-    /// plugin under the language `fake`, claiming an extension no fixture file
-    /// has. Its directory is returned, holding a stand-in build output of its
-    /// own.
+    /// Adds a second fake plugin to the same discovery root, claiming an
+    /// extension no fixture file has. Its directory is returned, holding a
+    /// stand-in build output of its own.
     fn with_a_second_plugin(&self) -> PathBuf {
-        let dir = self.root.join("fake");
-        std::fs::create_dir_all(&dir).expect("failed to create the second plugin's directory");
-        std::fs::write(
-            dir.join("plugin.toml"),
-            "[plugin]\nlanguage = \"fake\"\nprotocol_version = 2\nplugin_version = \"0.1.0\"\n\n\
-             [plugin.spawn]\ncommand = \"${G_MESH_BIN_DIR}/g-mesh-fake-plugin\"\n\
-             args = [\"--language\", \"fake\", \"--plugin-version\", \"0.1.0\"]\n\n\
-             [plugin.languages]\nextensions = [\".fk\"]\n",
-        )
-        .expect("failed to write the second plugin's manifest");
+        let dir = self.plugins.toy("second", ".sk");
         std::fs::write(dir.join(REBUILT_FILE), "the first build\n")
             .expect("failed to write the second plugin's stand-in build output");
         dir
@@ -158,7 +124,7 @@ impl Project {
     fn new() -> Self {
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
-            plugin: PluginBuild::copied(),
+            plugin: PluginBuild::installed(),
         };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
@@ -195,7 +161,7 @@ impl Drop for Project {
     fn drop(&mut self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
@@ -220,7 +186,7 @@ fn body(result: &CallToolResult) -> Value {
 /// project's private plugin build - and deliberately without stopping the
 /// daemon behind it, which is the whole subject of this file.
 async fn importers_of(project: &Project, file_path: &str) -> Vec<String> {
-    let root = project.plugin.root.clone();
+    let root = project.plugin.plugins.root().to_path_buf();
     let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
         // `kill_on_drop`, because a shim that outlives the test wedges the
@@ -228,10 +194,10 @@ async fn importers_of(project: &Project, file_path: &str) -> Vec<String> {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             // Inherited by the daemon this shim bootstraps, which is what has
             // to discover (and be judged on) this test's own plugin build
-            // rather than the bundled one every other test uses.
+            // rather than any other test's.
             .env(PLUGIN_ROOTS_OVERRIDE_ENV, &root);
     }))
     .expect("failed to spawn the shim");
@@ -285,7 +251,7 @@ fn status(project: &Project) -> String {
     let output = StdCommand::new(BIN)
         .arg("status")
         .current_dir(project.root())
-        .env(PLUGIN_ROOTS_OVERRIDE_ENV, &project.plugin.root)
+        .env(PLUGIN_ROOTS_OVERRIDE_ENV, project.plugin.plugins.root())
         .output()
         .expect("failed to run `g-mesh status`");
     assert!(
@@ -305,8 +271,8 @@ async fn a_plugin_rebuilt_under_a_running_daemon_costs_the_project_a_re_walk() {
     let project = Project::new();
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "the cold-start index must answer this before anything is done to it"
     );
     let daemon_holding_the_old_plugin = project.daemon_pid();
@@ -328,8 +294,8 @@ async fn a_plugin_rebuilt_under_a_running_daemon_costs_the_project_a_re_walk() {
     );
 
     assert_eq!(
-        importers_of(&project, "src/db/connection.ts").await,
-        vec!["src/index.ts".to_string()],
+        importers_of(&project, "src/db/connection.fk").await,
+        vec!["src/index.fk".to_string()],
         "a daemon holding a plugin that has been rebuilt must not answer off the index it built"
     );
     assert_ne!(
@@ -344,7 +310,8 @@ async fn a_plugin_rebuilt_under_a_running_daemon_costs_the_project_a_re_walk() {
         "the index has to record the plugin build that filled it, or the next start repeats this"
     );
     assert!(
-        generation_after.starts_with(&format!("{}+", g_mesh::storage::schema::CURRENT_INDEXER_VERSION)),
+        generation_after
+            .starts_with(&format!("{}+", g_mesh::testkit::storage::schema::CURRENT_INDEXER_VERSION)),
         "core's own pipeline generation is still half of it: {generation_after}"
     );
 }
@@ -357,29 +324,29 @@ async fn a_plugin_rebuilt_under_a_running_daemon_costs_the_project_a_re_walk() {
 async fn a_plugin_re_emitted_to_the_same_bytes_leaves_the_daemon_and_its_index_alone() {
     let project = Project::new();
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     let incumbent = project.daemon_pid();
 
     strip_the_import_edges(&project.index_path());
     project.plugin.rebuild_unchanged();
 
     assert!(
-        importers_of(&project, "src/db/connection.ts").await.is_empty(),
+        importers_of(&project, "src/db/connection.fk").await.is_empty(),
         "nothing about the pipeline changed, so the daemon is not restarted and the \
          doctored graph is what it still has to serve"
     );
     assert_eq!(project.daemon_pid(), incumbent, "a re-emitted identical plugin must not retire anything");
 }
 
-/// The stamp covers every discovered plugin, not only TypeScript's: rebuilding
+/// The stamp covers every discovered plugin, not only the first one's: rebuilding
 /// a plugin that no file of this project is even routed to still retires the
 /// daemon, since it holds that plugin's old build all the same.
 #[tokio::test]
-async fn a_rebuild_of_any_discovered_plugin_retires_the_daemon_not_only_typescripts() {
+async fn a_rebuild_of_any_discovered_plugin_retires_the_daemon_not_only_the_first() {
     let project = Project::new();
     let second_plugin = project.plugin.with_a_second_plugin();
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     let incumbent = project.daemon_pid();
 
     let rebuilt = second_plugin.join(REBUILT_FILE);
@@ -390,6 +357,6 @@ async fn a_rebuild_of_any_discovered_plugin_retires_the_daemon_not_only_typescri
     let reported = status(&project);
     assert!(reported.contains("holding a plugin that has been rebuilt"), "{reported}");
 
-    assert_eq!(importers_of(&project, "src/db/connection.ts").await, vec!["src/index.ts".to_string()]);
+    assert_eq!(importers_of(&project, "src/db/connection.fk").await, vec!["src/index.fk".to_string()]);
     assert_ne!(project.daemon_pid(), incumbent, "a daemon holding the old build of any plugin is replaced");
 }

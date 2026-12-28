@@ -1,0 +1,28 @@
+# `m` re-exports `other::y` and holds an inherent and a trait-impl method
+# `y` (named `<S as Tr>::y`, a member through its alias `m::S::y`): both are
+# members, so `crate::m::y()` has no candidate in `m` and stays unresolved.
+# It lands on none of the declarations named `y`.
+# That the call is one pending CALLS edge at all is pinned on this fixture
+# in `src/extractor/tests.rs`.
+#
+# Control: drop the alias-suffix loop from `Resolver::is_type_member`
+# (`link::symbol_links`): the call lands on `m::<S as Tr>::y`.
+
+[[callers]]
+symbol = "m::<S as Tr>::y"
+expect = []
+
+[[callers]]
+symbol = "m::S::y"
+qualified_name = "m::S::y"
+expect = []
+
+[[callers]]
+symbol = "other::y"
+expect = []
+# The `pub use crate::other::y;` line.
+excluded_references = { count = 1, files = ["src/m.rs:1"] }
+
+[[callers]]
+symbol = "other::Tr::y"
+expect = []

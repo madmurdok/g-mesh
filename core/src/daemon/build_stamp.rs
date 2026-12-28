@@ -46,7 +46,7 @@
 //! core binary vouching for it, and `g-mesh status` reporting "this build"
 //! because that is true and beside the point.
 //!
-//! So the stamp carries a second fact, `daemon::plugin::discovered_fingerprint` -
+//! So the stamp carries a second fact, `daemon::plugin_host::process::discovered_fingerprint` -
 //! a digest over every discovered plugin's directory, derived from the
 //! artifacts for the same reason the exe's mtime is. The two are read together by [`vintage`]
 //! and each catches what the other cannot.
@@ -85,7 +85,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::daemon::plugin;
+use crate::daemon::plugin_host::process;
 use crate::fsutil::mtime_millis;
 
 /// Keys written into the stamp file. Spelled out rather than derived so the
@@ -107,7 +107,7 @@ pub struct BuildStamp {
     /// this codebase rather than two.
     pub exe_mtime_millis: i64,
     /// The plugin builds this process would run, per
-    /// `daemon::plugin::discovered_fingerprint` - the half of the pipeline the
+    /// `daemon::plugin_host::process::discovered_fingerprint` - the half of the pipeline the
     /// executable says nothing about.
     pub plugin: String,
 }
@@ -152,7 +152,7 @@ pub fn of_running_process() -> Result<BuildStamp> {
     // discovered resolve to `FINGERPRINT_UNAVAILABLE`, which compares equal to
     // the same answer from anyone else, so such an install behaves as if this
     // field did not exist instead of making every process look like a change.
-    let plugin = plugin::discovered_fingerprint().to_string();
+    let plugin = process::discovered_fingerprint().to_string();
     Ok(BuildStamp { exe, exe_mtime_millis, plugin })
 }
 

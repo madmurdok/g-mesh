@@ -1,0 +1,30 @@
+# `export default class Foo` publishes the name `default` and declares `Foo`;
+# two importers use it under other local names (`Bar`, `Widget`). Only the
+# type checker knows those names are `Foo`, so every usage is a semantic edge.
+
+# Every usage reaches the class, whatever the importer called it: the
+# supertype clause and both `new` expressions, each confirmed.
+[[references]]
+symbol = "Foo"
+expect = ["src/caller.ts:Sub", "src/caller.ts:run", "src/other.ts:measure"]
+files = ["src/caller.ts:2", "src/other.ts:1"]
+tier = "semantic"
+
+# The supertype clause is a supertype edge.
+[[implementations]]
+symbol = "Foo"
+expect = ["src/caller.ts:Sub"]
+tier = "semantic"
+
+# One node declares `Foo`: an upgrade that invented a second node for the
+# class would make this name ambiguous.
+[[definition]]
+symbol = "Foo"
+expect = ["src/shape.ts:Foo"]
+
+# `default` is a name nothing declares; the pending-symbol rows the importers
+# wrote under it are never offered as a definition.
+[[refusal]]
+tool = "definition"
+symbol = "default"
+contains = ["no symbol named 'default'"]

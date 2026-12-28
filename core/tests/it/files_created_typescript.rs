@@ -1,5 +1,5 @@
 //! A watcher batch that creates an importer and its target together, routed
-//! importer first, still resolves the import, through the real TypeScript
+//! importer first, still resolves the import, through a toy-language fake
 //! plugin (docs/adr/0026-batch-created-files-notification.md).
 //!
 //! The plugin resolves an import against the set of files its project model
@@ -11,8 +11,7 @@
 //! the watcher loop does: announce the batch's created paths, then route
 //! each.
 //!
-//! Controls: `files_created = false` in `plugins/typescript/plugin.toml`, or a
-//! `file_presence_changed` in the plugin's extractor that does nothing ->
+//! Control: `PluginRegistry::announce_created` sends no `filesCreated` ->
 //! the import stays unresolved.
 
 #![cfg(unix)]
@@ -21,23 +20,23 @@ use crate::typescript_registry::Harness;
 
 #[test]
 fn an_importer_created_with_its_target_and_routed_first_resolves_the_import() {
-    let harness = Harness::new();
+    let harness = Harness::with_toy_plugin("fake", ".fk");
     // The plugin must be running before the batch: a process spawned by the
     // batch would load both files from disk and resolve the import anyway.
-    harness.write("seed.ts", "export const seed = 1;\n");
-    harness.route("seed.ts");
+    harness.write("seed.fk", "fn seed\n");
+    harness.route("seed.fk");
 
-    harness.write("b.ts", "export function target(): number {\n  return 1;\n}\n");
-    harness.write("a.ts", "import { target } from \"./b\";\n\nexport const value = target();\n");
-    let created = ["a.ts".to_string(), "b.ts".to_string()];
+    harness.write("b.fk", "fn target\n");
+    harness.write("a.fk", "import b.fk\n\nfn value\n");
+    let created = ["a.fk".to_string(), "b.fk".to_string()];
     harness.registry.announce_created(&harness.conn, &created);
     for file_path in &created {
         harness.route(file_path);
     }
 
     assert_eq!(
-        harness.imports("a.ts"),
-        (vec!["b.ts:b.ts".to_string()], Vec::new()),
-        "a.ts's import of ./b resolves to b.ts's file node, and nothing stays unresolved"
+        harness.imports("a.fk"),
+        (vec!["b.fk:b.fk".to_string()], Vec::new()),
+        "a.fk's import of b.fk resolves to b.fk's file node, and nothing stays unresolved"
     );
 }

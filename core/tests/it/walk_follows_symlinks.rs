@@ -1,29 +1,26 @@
 //! Acceptance for ADR 0025 (B13 in
 //! `docs/architecture/gm-349-sdk-walk-symlinks.md`, section 7): a real
 //! `g-mesh init` over a project whose generated sources live in a gitignored
-//! `gen/`, reached only through the link `src/gen -> ../gen`, indexes every
-//! language's file under `src/gen/...` and nothing under `gen/...`.
+//! `gen/`, reached only through the link `src/gen -> ../gen`, indexes the
+//! generated file under `src/gen/...` and nothing under `gen/...`.
 //!
-//! Real plugin binaries: Rust, Python and TypeScript (the SDK walk) and Go
-//! (its own walk), discovered through links to their checked-in plugin
-//! directories. Like the rest of the suite's Go tests it needs the Go plugin
-//! binary `core/build.rs` builds, and the Rust, Python and TypeScript plugin
-//! binaries built in this profile (`cargo build --workspace`).
+//! One real SDK-walk plugin end to end: the TypeScript plugin built in this
+//! profile (`cargo build --workspace`), the only plugin the daemon discovers
+//! (`common::real_plugin_root`). The walk rules themselves are pinned per
+//! walk implementation: the SDK's in `plugins/sdk/src/walk.rs`'s tests, the
+//! Go plugin's in `plugins/go/walk_test.go`.
 //!
-//! Controls: `follow_links(false)` in the SDK's `walker`
-//! (`plugins/sdk/src/walk.rs`) -> the Rust, Python and TypeScript rows are
-//! missing; in
-//! the Go plugin's `walkDir`, run the symlink guard before the `.gitignore`
-//! check (or never follow a link) -> the Go row is missing.
+//! Control: `follow_links(false)` in the SDK's `walker`
+//! (`plugins/sdk/src/walk.rs`) -> the generated row is missing.
 
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-use g_mesh::daemon::bulk_index::ABSENT_COUNT_OFF_ENV;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::bulk_index::ABSENT_COUNT_OFF_ENV;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 
 use crate::common;
@@ -31,18 +28,14 @@ use crate::common;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 const NO_MODEL_DIR: &str = "/nonexistent-g-mesh-test-model-dir";
 
-/// The generated files, one per language, each declaring one symbol.
-const GENERATED: [(&str, &str, &str, &str); 4] = [
-    ("rust", "gen_rs.rs", "generated_rust_symbol", "pub fn generated_rust_symbol() -> u32 {\n    1\n}\n"),
-    ("python", "gen_py.py", "generated_python_symbol", "def generated_python_symbol():\n    pass\n"),
-    ("go", "gen_go.go", "GeneratedGoSymbol", "package gen\n\nfunc GeneratedGoSymbol() int { return 1 }\n"),
-    (
-        "typescript",
-        "gen_ts.ts",
-        "generated_typescript_symbol",
-        "export function generated_typescript_symbol(): number {\n  return 1;\n}\n",
-    ),
-];
+/// The generated files, one per language the plugin root holds, each
+/// declaring one symbol.
+const GENERATED: [(&str, &str, &str, &str); 1] = [(
+    "typescript",
+    "gen_ts.ts",
+    "generated_typescript_symbol",
+    "export function generated_typescript_symbol(): number {\n  return 1;\n}\n",
+)];
 
 struct Project {
     dir: tempfile::TempDir,
@@ -53,11 +46,9 @@ impl Project {
         let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
         let mut files = vec![
             (
-                "Cargo.toml".to_string(),
-                "[package]\nname = \"krate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+                "src/plain.ts".to_string(),
+                "export function plain_typescript_symbol(): number {\n  return 1;\n}\n",
             ),
-            ("src/lib.rs".to_string(), "pub fn plain_rust_symbol() -> u32 {\n    1\n}\n"),
-            ("go.mod".to_string(), "module fixture\n\ngo 1.21\n"),
             // Anchored: a bare `gen/` would ignore the link `src/gen` too.
             (".gitignore".to_string(), "/gen/\n"),
         ];
@@ -82,7 +73,7 @@ impl Project {
             .arg("init")
             .current_dir(self.root())
             .env("G_MESH_PLUGIN_ROOTS_OVERRIDE", plugins)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, NO_MODEL_DIR)
             .env_remove(ABSENT_COUNT_OFF_ENV)
             .output()
             .expect("failed to run `g-mesh init`")
@@ -109,7 +100,9 @@ impl Drop for Project {
         if let Ok(path) = StateDir::of(self.root()).map(|sd| sd.pid_file()) {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -118,27 +111,12 @@ impl Drop for Project {
     }
 }
 
-/// A discovery root holding links to the checked-in `rust`, `python`, `go`
-/// and `typescript` plugin directories, so each manifest's relative and
-/// `${G_MESH_BIN_DIR}` commands resolve as they do from the checkout.
-fn sdk_and_go_plugin_root() -> tempfile::TempDir {
-    let root = tempfile::tempdir().expect("failed to create a plugin discovery root");
-    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
-    for (language, _, _, _) in GENERATED {
-        let dir = checkout.join(language).canonicalize().expect("a checked-in plugin directory");
-        std::os::unix::fs::symlink(dir, root.path().join(language))
-            .expect("failed to link a plugin directory");
-    }
-    root
-}
-
-/// B13: every language's file in the gitignored `gen/` is indexed under
-/// the link's spelling `src/gen/...`, once, and the plain crate beside it
-/// still is.
+/// B13: the generated file in the gitignored `gen/` is indexed under the
+/// link's spelling `src/gen/...`, once, and the plain file beside it still is.
 #[test]
 fn init_indexes_a_gitignored_target_reached_through_a_link_under_the_link_spelling() {
     let project = Project::new();
-    let plugins = sdk_and_go_plugin_root();
+    let plugins = common::real_plugin_root(&["typescript"]);
 
     let output = project.init(plugins.path());
 
@@ -149,7 +127,7 @@ fn init_indexes_a_gitignored_target_reached_through_a_link_under_the_link_spelli
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(project.paths_of("rust", "plain_rust_symbol"), vec!["src/lib.rs"]);
+    assert_eq!(project.paths_of("typescript", "plain_typescript_symbol"), vec!["src/plain.ts"]);
     for (language, file, symbol, _) in GENERATED {
         assert_eq!(
             project.paths_of(language, symbol),

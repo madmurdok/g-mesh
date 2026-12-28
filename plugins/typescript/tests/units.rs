@@ -1,6 +1,8 @@
 //! Unit tests for the pieces under the declaration pass: grammar routing, the
 //! manifest pins, keys, and the draft model.
 
+mod common;
+
 use std::collections::BTreeSet;
 
 use g_mesh_plugin_sdk::ids::node_id;
@@ -11,6 +13,7 @@ use g_mesh_plugin_typescript::extractor::keys::{
     is_sendable_path, join_path, qualified_in, qualify, MemberSeparator,
 };
 use g_mesh_plugin_typescript::extractor::model::{FileModel, NodeParams};
+use g_mesh_plugin_typescript::project::resolve::resolve;
 use g_mesh_plugin_typescript::project::{EXCLUDE_DIRS, WATCH_FILES};
 
 const MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml"));
@@ -99,6 +102,112 @@ fn plugin_toml_exclude_dirs_equal_exclude_dirs() {
 fn plugin_toml_watch_files_equal_watch_files() {
     let listed = manifest().workspace.watch_files;
     assert_eq!(listed, WATCH_FILES, "plugin.toml's watch_files must equal project::WATCH_FILES");
+}
+
+/// Whether the file name `name` matches the `watch_files` glob `pattern`,
+/// whose only wildcard is one `*`.
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, tail)) => {
+            name.len() >= head.len() + tail.len() && name.starts_with(head) && name.ends_with(tail)
+        }
+    }
+}
+
+/// Every config file the project model is built from is a watch file by
+/// name, an `extends` base such as `tsconfig.base.json` through the
+/// `tsconfig*.json` glob; a source file is not.
+#[test]
+fn the_manifest_watches_every_config_the_model_reads() {
+    let listed = manifest().workspace.watch_files;
+    assert_eq!(listed, ["package.json", "tsconfig*.json", "jsconfig*.json", "pnpm-workspace.yaml"]);
+    for name in
+        ["tsconfig.json", "tsconfig.base.json", "jsconfig.json", "package.json", "pnpm-workspace.yaml"]
+    {
+        assert!(
+            listed.iter().any(|pattern| glob_matches(pattern, name)),
+            "{name} is not watched by {listed:?}"
+        );
+    }
+    assert!(!listed.iter().any(|pattern| glob_matches(pattern, "app.ts")));
+}
+
+/// Each watched config, edited, moves an import once the model is loaded
+/// again: before the edit the import resolves to nothing, after it to the
+/// file the config names. `(config, before or absent, after, other files,
+/// importer, specifier, resolved)`.
+#[test]
+fn an_edit_of_each_watched_config_moves_an_import_on_reload() {
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    const TARGET: &str = "export function target(): number {\n  return 1;\n}\n";
+    const PATHS: &str = r#"{"compilerOptions":{"paths":{"@/*":["./lib/*"]}}}"#;
+    let cases: [Case; 5] = [
+        ("tsconfig.json", Some("{}\n"), PATHS, &[("lib/b.ts", TARGET)], "app.ts", "@/b", "lib/b.ts"),
+        (
+            "tsconfig.base.json",
+            Some("{}\n"),
+            PATHS,
+            &[("tsconfig.json", r#"{"extends":"./tsconfig.base.json"}"#), ("lib/b.ts", TARGET)],
+            "app.ts",
+            "@/b",
+            "lib/b.ts",
+        ),
+        (
+            "jsconfig.json",
+            Some("{}\n"),
+            PATHS,
+            &[("lib/b.js", "export function target() {\n  return 1;\n}\n")],
+            "app.js",
+            "@/b",
+            "lib/b.js",
+        ),
+        (
+            "package.json",
+            Some(r#"{"name":"app"}"#),
+            r##"{"name":"app","imports":{"#b":"./lib/b.ts"}}"##,
+            &[("lib/b.ts", TARGET)],
+            "app.ts",
+            "#b",
+            "lib/b.ts",
+        ),
+        (
+            "pnpm-workspace.yaml",
+            None,
+            "packages:\n  - 'packages/*'\n",
+            &[
+                ("packages/math/package.json", r#"{"name":"@acme/math"}"#),
+                ("packages/math/src/index.ts", TARGET),
+            ],
+            "app.ts",
+            "@acme/math",
+            "packages/math/src/index.ts",
+        ),
+    ];
+    for (config, before, after, files, importer, specifier, resolved) in cases {
+        let importer_source =
+            format!("import {{ target }} from \"{specifier}\";\n\nexport const value = target();\n");
+        let mut all: Vec<(&str, &str)> = files.to_vec();
+        all.push((importer, &importer_source));
+        let at = |contents: Option<&str>| {
+            let mut tree = all.clone();
+            if let Some(contents) = contents {
+                tree.push((config, contents));
+            }
+            let fixture = common::Fixture::new(&tree);
+            resolve(&fixture.load(), specifier, &RelPath::new(importer)).map(|path| path.as_str().to_string())
+        };
+        assert_eq!(at(before), None, "{config}: nothing resolves before the edit");
+        assert_eq!(at(Some(after)).as_deref(), Some(resolved), "{config}: the edit resolves the import");
+    }
 }
 
 /// `plugin.toml`'s `plugin_version` is what core announces for this plugin

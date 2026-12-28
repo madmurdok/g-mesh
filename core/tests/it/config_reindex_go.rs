@@ -77,7 +77,7 @@ fn indexed() -> Harness {
     harness.route("go.mod");
     assert_eq!(marked("mark_v2", &harness), Vec::<String>::new());
     assert_eq!(marked("mark_v1", &harness).len(), FILES.len(), "the first save indexed every file");
-    let facts = harness.conn.with(|c| g_mesh::storage::schema::resolution_facts(c, "go")).unwrap();
+    let facts = harness.conn.with(|c| g_mesh::testkit::storage::schema::resolution_facts(c, "go")).unwrap();
     assert!(facts.is_some(), "the reindex's walk stored resolution facts");
 
     for (path, imports) in FILES {

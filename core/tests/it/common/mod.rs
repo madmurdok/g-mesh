@@ -38,13 +38,13 @@ use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::schema;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION;
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 /// Generous next to the sub-second walks these fixtures produce; it is a
@@ -184,7 +184,7 @@ pub fn trigger_activation(root: &Path) {
 /// ended, so the handler still reaches `prepare`'s `request_activation`.
 fn try_trigger_activation(root: &Path) -> Result<(), String> {
     let endpoint = StateDir::of(root)
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .map_err(|err| format!("no endpoint: {err:#}"))?;
     let stream = ipc::Stream::connect(&endpoint).map_err(|err| format!("connecting to {endpoint}: {err}"))?;
     let mut writer = stream.try_clone().map_err(|err| format!("cloning the connection: {err}"))?;
@@ -375,13 +375,13 @@ pub trait Lifeline {
 
 impl Lifeline for std::process::Command {
     fn lifeline(&mut self) -> &mut Self {
-        self.env(daemon::lifecycle::LIFELINE_PID_ENV, std::process::id().to_string())
+        self.env(daemon::LIFELINE_PID_ENV, std::process::id().to_string())
     }
 }
 
 impl Lifeline for tokio::process::Command {
     fn lifeline(&mut self) -> &mut Self {
-        self.env(daemon::lifecycle::LIFELINE_PID_ENV, std::process::id().to_string())
+        self.env(daemon::LIFELINE_PID_ENV, std::process::id().to_string())
     }
 }
 
@@ -488,14 +488,110 @@ pub fn add_real_rust_plugin(root: &Path) {
     .expect("failed to copy the real Rust manifest");
 }
 
-/// Two discovered plugins, one of them unusable: the real Rust plugin, and
-/// [`missing_workspace_binary_plugin_root`]'s Python plugin whose binary was
-/// never built - "one plugin binary removed" (ADR 0021). Returns the root and
+/// A plugin discovery root holding only the fake plugins a test installs, so
+/// no bundled plugin is discovered or started. Removed on drop.
+pub struct FakePlugins {
+    dir: tempfile::TempDir,
+}
+
+impl FakePlugins {
+    pub fn new() -> Self {
+        Self { dir: tempfile::tempdir().expect("failed to create a fake plugin discovery root") }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Installs a fake plugin for `language` that extracts the toy language
+    /// from files ending in `extension` (`g_mesh::testkit::test_plugin::install_toy`);
+    /// returns its plugin directory.
+    pub fn toy(&self, language: &str, extension: &str) -> PathBuf {
+        g_mesh::testkit::test_plugin::install_toy(self.root(), language, extension)
+    }
+
+    /// The variable that points a daemon, shim or CLI `Command` at this root
+    /// and nothing else.
+    pub fn env(&self) -> (&'static str, &Path) {
+        (g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, self.root())
+    }
+}
+
+/// A plugin discovery root holding the checked-in `plugin.toml` of each
+/// bundled plugin in `plugins` (directory names under `plugins/`), and no
+/// other plugin. Each `${G_MESH_BIN_DIR}` resolves as the bundled one does,
+/// and a `command = "./..."` (go's) is rewritten to the bundled directory's
+/// file, which the copy does not hold.
+pub fn real_plugin_root(plugins: &[&str]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("failed to create a plugin discovery root");
+    for plugin in plugins {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins").join(plugin);
+        let manifest = std::fs::read_to_string(source.join("plugin.toml"))
+            .unwrap_or_else(|err| panic!("failed to read plugins/{plugin}/plugin.toml: {err}"));
+        // TOML string: escape backslashes for a Windows path.
+        let bundled = format!("command = \"{}/", source.display().to_string().replace('\\', "\\\\"));
+        let dir = root.path().join(plugin);
+        std::fs::create_dir_all(&dir).expect("failed to create a plugin directory");
+        std::fs::write(dir.join("plugin.toml"), manifest.replace("command = \"./", &bundled))
+            .unwrap_or_else(|err| panic!("failed to write {plugin}'s plugin.toml: {err}"));
+    }
+    root
+}
+
+/// Installs a fake `python` plugin (`.py`, toy language) whose binary was
+/// never built - a plugin directory is discovered, its spawn fails. The
+/// missing name is this root's own, so a test may build the binary there
+/// ([`install_fake_plugin_binary`]) without touching any other test's.
+/// Returns the missing binary's path.
+///
+/// The name has no `.` in it: a command path with an extension never gets the
+/// platform's `.exe` appended when it is resolved, so on Windows the binary
+/// [`install_fake_plugin_binary`] copies in would not be found.
+pub fn add_fake_python_plugin_with_missing_binary(plugins: &FakePlugins) -> PathBuf {
+    let dir = plugins.toy("python", ".py");
+    let shared = g_mesh::testkit::test_plugin::point_at_a_missing_binary(&dir);
+    let root_name =
+        plugins.root().file_name().expect("a temp root has a name").to_string_lossy().replace('.', "");
+    let unique = format!("g-mesh-fake-plugin-never-built-{root_name}");
+    let binary = shared.with_file_name(unique.as_str());
+    assert_eq!(binary.extension(), None, "{} must have no extension", binary.display());
+    let manifest_path = dir.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).expect("failed to read the fake manifest");
+    std::fs::write(&manifest_path, manifest.replace("g-mesh-fake-plugin-never-built", &unique))
+        .expect("failed to rewrite the fake manifest");
+    binary
+}
+
+/// Two discovered plugins, one of them unusable: a working fake `rust`
+/// plugin (`.rs`, toy language), and [`add_fake_python_plugin_with_missing_binary`]'s
+/// `python` - "one plugin binary removed" (ADR 0021). Returns the root and
 /// the missing binary's path.
-pub fn rust_and_missing_python_plugin_root() -> (tempfile::TempDir, PathBuf) {
-    let (root, binary) = missing_workspace_binary_plugin_root();
-    add_real_rust_plugin(root.path());
-    (root, binary)
+pub fn fake_plugins_with_python_binary_missing() -> (FakePlugins, PathBuf) {
+    let plugins = FakePlugins::new();
+    plugins.toy("rust", ".rs");
+    let binary = add_fake_python_plugin_with_missing_binary(&plugins);
+    (plugins, binary)
+}
+
+/// Builds the fake plugin binary where a [`add_fake_python_plugin_with_missing_binary`]
+/// manifest expects its binary, so that language works from then on. The copy
+/// is removed when the returned guard drops.
+pub struct InstalledFakeBinary(PathBuf);
+
+impl Drop for InstalledFakeBinary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn install_fake_plugin_binary(binary: &Path) -> InstalledFakeBinary {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let built = binary.with_file_name(format!("g-mesh-fake-plugin{suffix}"));
+    let target = PathBuf::from(format!("{}{suffix}", binary.display()));
+    std::fs::copy(&built, &target).unwrap_or_else(|err| {
+        panic!("failed to copy {} (run `cargo build --workspace`): {err}", built.display())
+    });
+    InstalledFakeBinary(target)
 }
 
 /// `plugins/typescript/plugin.toml` as discovery reads it, with its
@@ -503,11 +599,11 @@ pub fn rust_and_missing_python_plugin_root() -> (tempfile::TempDir, PathBuf) {
 /// tiers the plugin turns on. `${G_MESH_BIN_DIR}` resolves to this test
 /// binary's `target/<profile>/`, where `cargo build --workspace` puts
 /// `g-mesh-plugin-typescript`.
-pub fn typescript_manifest() -> daemon::manifest::PluginManifest {
+pub fn typescript_manifest() -> g_mesh::testkit::plugin_manifest::PluginManifest {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript");
-    let manifest = daemon::manifest::read_manifest(&dir)
+    let manifest = g_mesh::testkit::plugin_manifest::read_manifest(&dir)
         .unwrap_or_else(|err| panic!("plugins/typescript/plugin.toml: {err:#}"));
-    daemon::manifest::PluginManifest { capabilities: Default::default(), ..manifest }
+    g_mesh::testkit::plugin_manifest::PluginManifest { capabilities: Default::default(), ..manifest }
 }
 
 /// A `G_MESH_HOME` belonging to one test and nothing else. Without it a test
@@ -516,7 +612,7 @@ pub fn typescript_manifest() -> daemon::manifest::PluginManifest {
 /// create and remove files in the very state directory the test is deleting,
 /// and a sweeping delete would take out someone else's fixtures.
 ///
-/// Set it on the `Command` ([`g_mesh::paths::HOME_ENV`]), not on this process:
+/// Set it on the `Command` ([`g_mesh::testkit::paths::HOME_ENV`]), not on this process:
 /// no `set_var`, so no race with the test threads cargo runs in parallel.
 pub struct IsolatedHome {
     pub dir: PathBuf,

@@ -396,9 +396,9 @@ fn a_managed_native_server_comes_first_and_the_quick_probe_ignores_a_tsc() {
     let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
     assert_eq!(typescript(&value)["found"], "missing", "a `tsc` is not run by the quick probe: {value}");
 
-    let Some(platform) = g_mesh::language_servers::ts_native_platform() else { return };
+    let Some(platform) = g_mesh::testkit::language_servers::ts_native_platform() else { return };
     let exe = if cfg!(windows) { "tsc.exe" } else { "tsc" };
-    let version = g_mesh::cli::servers::PINS.ts_native;
+    let version = g_mesh::testkit::cli::PINS.ts_native;
     let binary = machine
         .servers
         .join("tsgo")
@@ -582,7 +582,7 @@ fn python_plugin_dir(machine: &Machine) -> PathBuf {
         format!(
             "[plugin]\nlanguage = \"python\"\nprotocol_version = {}\nplugin_version = \"1.0.0\"\n\n\
              [plugin.spawn]\ncommand = \"node\"\n\n[plugin.languages]\nextensions = [\".py\"]\n",
-            g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION
+            g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION
         ),
     )
     .unwrap();
@@ -672,7 +672,7 @@ fn a_language_with_no_server_of_ours_prints_no_server_line() {
         format!(
             "[plugin]\nlanguage = \"toylang\"\nprotocol_version = {}\nplugin_version = \"1.0.0\"\n\n\
              [plugin.spawn]\ncommand = \"node\"\n\n[plugin.languages]\nextensions = [\".toy\"]\n",
-            g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION
+            g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION
         ),
     )
     .unwrap();

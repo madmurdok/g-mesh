@@ -1,0 +1,10 @@
+# The namespace-import caller sits beside a named-import caller of the same
+# function. The named one is structural and is the control: an answer
+# carrying only `callsByName` means the semantic pass never ran over the
+# index.
+
+[[callers]]
+symbol = "someExport"
+expect = ["src/app.ts:callsByName", "src/app.ts:callsThroughNamespace"]
+files = ["src/app.ts:2"]
+tier = "semantic"

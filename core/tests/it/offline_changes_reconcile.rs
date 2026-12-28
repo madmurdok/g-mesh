@@ -3,19 +3,17 @@
 //! next daemon starts (`PluginRegistry::reconcile_since_index`,
 //! docs/design/GM-524-worktree-daemon-lifecycle.md, D4).
 //!
-//! The whole stack - shim, daemon, the real TypeScript plugin - over a temp
-//! project, started, stopped with `g-mesh stop`, changed on disk, and started
-//! again. The daemon's "reconciled N files" log line (one per start) is the
+//! The whole stack - shim, daemon, a toy-language fake plugin (`.fk`) - over
+//! a temp project, started, stopped with `g-mesh stop`, changed on disk, and
+//! started again. The daemon's "reconciled N files" log line (one per start) is the
 //! completion signal and carries the counts; the index file is then polled for
 //! what the graph must show. No tool call touches a changed file after the
 //! restart, so nothing but the reconcile can have brought it up to date.
 //!
-//! The Rust plugin is linked beside the TypeScript one only so that `dist/`
-//! (excluded by TypeScript, not by Rust) is walked at all: a `.ts` file there
-//! is then kept out by the per-language filter alone.
-//!
-//! Requires the plugin binaries (`cargo build --workspace`) and the
-//! TypeScript plugin's `node_modules` (`npm ci` in plugins/typescript).
+//! A second fake plugin (`.zd`, excluding nothing) is installed beside the
+//! `.fk` one (which excludes `dist/` and `node_modules/`) only so that `dist/`
+//! is walked at all: a `.fk` file there is then kept out by the per-language
+//! filter alone.
 #![cfg(unix)]
 
 use std::fs;
@@ -23,9 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -39,7 +36,7 @@ use crate::common::Lifeline;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
 /// A hang guard for one start's reconcile and the reindex it triggers, well
-/// above a TypeScript reindex of a handful of files on a loaded machine.
+/// above a reindex of a handful of files on a loaded machine.
 const RECONCILE_DEADLINE: Duration = Duration::from_secs(180);
 
 /// The counts of one start's "reconciled N files" line.
@@ -52,23 +49,22 @@ struct Reconciled {
 
 struct Harness {
     project: tempfile::TempDir,
-    /// Outside the project, so nothing written here reaches the walk: the
-    /// plugin root and one daemon log per start.
+    /// Outside the project, so nothing written here reaches the walk: one
+    /// daemon log per start.
     aux: tempfile::TempDir,
+    plugins: common::FakePlugins,
     starts: usize,
 }
 
 impl Harness {
     fn new() -> Self {
-        let harness =
-            Self { project: tempfile::tempdir().unwrap(), aux: tempfile::tempdir().unwrap(), starts: 0 };
-        let plugins = harness.aux.path().join("plugins");
-        fs::create_dir_all(&plugins).unwrap();
-        for language in ["typescript", "rust"] {
-            let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins").join(language);
-            std::os::unix::fs::symlink(checkout.canonicalize().unwrap(), plugins.join(language)).unwrap();
-        }
-        harness
+        let plugins = common::FakePlugins::new();
+        // Semantic-pass capable: every start waits for its pass to complete.
+        let fake =
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        exclude_dirs(&fake, &["node_modules", "dist"]);
+        plugins.toy("other", ".zd");
+        Self { project: tempfile::tempdir().unwrap(), aux: tempfile::tempdir().unwrap(), plugins, starts: 0 }
     }
 
     fn root(&self) -> &Path {
@@ -114,16 +110,16 @@ impl Harness {
         self.starts += 1;
         let root = self.root().to_path_buf();
         let log = self.log(self.starts);
-        let plugins = self.aux.path().join("plugins");
+        let (plugins_key, plugins) = (self.plugins.env().0, self.plugins.env().1.to_path_buf());
         let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|cmd| {
             cmd.lifeline();
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
-                .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_key, &plugins)
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         }))
         .expect("failed to spawn the shim");
         ().serve(transport).await.expect("the shim must reach the daemon")
@@ -136,7 +132,7 @@ impl Harness {
         let path = project_dir(self.root()).unwrap().join("index.db");
         let conn = Connection::open(path).unwrap();
         conn.execute("UPDATE meta SET semanticPassAt = NULL WHERE id = 1", []).unwrap();
-        assert!(!g_mesh::storage::schema::semantic_pass_completed(&conn).unwrap());
+        assert!(!g_mesh::testkit::storage::schema::semantic_pass_completed(&conn).unwrap());
     }
 
     /// This start's daemon log so far.
@@ -224,7 +220,7 @@ impl Index {
     }
 
     fn semantic_pass_completed(&self) -> bool {
-        g_mesh::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
+        g_mesh::testkit::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
     }
 
     /// Paths of every `File` node. A failed read (a swap in flight) reads as
@@ -256,7 +252,16 @@ impl Index {
 }
 
 fn function(name: &str) -> String {
-    format!("export function {name}(): number {{\n  return 1;\n}}\n")
+    format!("fn {name}\n")
+}
+
+/// Adds `[plugin.workspace] exclude_dirs` to a fake plugin's manifest.
+fn exclude_dirs(plugin_dir: &Path, dirs: &[&str]) {
+    let manifest = plugin_dir.join("plugin.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(!text.contains("[plugin.workspace]"), "the toy manifest has no workspace table yet");
+    let dirs = dirs.iter().map(|dir| format!("\"{dir}\"")).collect::<Vec<_>>().join(", ");
+    fs::write(&manifest, format!("{text}\n[plugin.workspace]\nexclude_dirs = [{dirs}]\n")).unwrap();
 }
 
 fn mtime_millis(path: &Path) -> i64 {
@@ -277,30 +282,30 @@ fn mtime_millis(path: &Path) -> i64 {
 /// - drop the created chain (`announce_created` and `ensure_fresh` of
 ///   created files): `createdThing` never appears;
 /// - drop the `indexing_language` filter on the walk: `2 created`
-///   (`dist/excluded.ts` counted);
+///   (`dist/excluded.fk` counted);
 /// - route known files with `route_settled_path` instead of `ensure_fresh`:
 ///   the touched file's baseline keeps its old mtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changes_made_while_no_daemon_ran_are_reconciled_at_the_next_start() {
     let mut harness = Harness::new();
-    harness.write("src/edited.ts", &function("oldName"));
-    harness.write("src/deleted.ts", &function("goner"));
-    harness.write("src/touched.ts", &function("touched"));
+    harness.write("src/edited.fk", &function("oldName"));
+    harness.write("src/deleted.fk", &function("goner"));
+    harness.write("src/touched.fk", &function("touched"));
     let client = harness.start().await;
     harness
         .await_index("the first walk's graph", |index| {
-            index.defined_in("oldName") == ["src/edited.ts"]
-                && index.defined_in("goner") == ["src/deleted.ts"]
+            index.defined_in("oldName") == ["src/edited.fk"]
+                && index.defined_in("goner") == ["src/deleted.fk"]
         })
         .await;
     harness.stop(client).await;
 
-    harness.write("src/edited.ts", &function("newName"));
-    fs::remove_file(harness.root().join("src/deleted.ts")).unwrap();
-    harness.write("src/created.ts", &function("createdThing"));
-    harness.write("dist/excluded.ts", &function("excludedThing"));
-    harness.write("node_modules/pkg/index.ts", &function("nodeThing"));
-    let touched = harness.root().join("src/touched.ts");
+    harness.write("src/edited.fk", &function("newName"));
+    fs::remove_file(harness.root().join("src/deleted.fk")).unwrap();
+    harness.write("src/created.fk", &function("createdThing"));
+    harness.write("dist/excluded.fk", &function("excludedThing"));
+    harness.write("node_modules/pkg/index.fk", &function("nodeThing"));
+    let touched = harness.root().join("src/touched.fk");
     let later = SystemTime::now() + Duration::from_secs(5);
     fs::File::options().write(true).open(&touched).unwrap().set_modified(later).unwrap();
     let touched_mtime = mtime_millis(&touched);
@@ -309,20 +314,20 @@ async fn changes_made_while_no_daemon_ran_are_reconciled_at_the_next_start() {
     assert_eq!(harness.reconciled().await, Reconciled { deleted: 1, created: 1, reindexed: 2 });
     harness
         .await_index("the offline changes in the graph", |index| {
-            index.defined_in("newName") == ["src/edited.ts"]
+            index.defined_in("newName") == ["src/edited.fk"]
                 && index.defined_in("oldName").is_empty()
                 && index.defined_in("goner").is_empty()
-                && !index.files().contains(&"src/deleted.ts".to_string())
-                && index.defined_in("createdThing") == ["src/created.ts"]
+                && !index.files().contains(&"src/deleted.fk".to_string())
+                && index.defined_in("createdThing") == ["src/created.fk"]
                 && index
-                    .baseline_mtime_millis("src/touched.ts")
+                    .baseline_mtime_millis("src/touched.fk")
                     .is_some_and(|at| (at - touched_mtime).abs() <= 1)
         })
         .await;
     let index = Index::open(harness.root()).unwrap();
-    assert!(index.defined_in("excludedThing").is_empty(), "dist/ is excluded for TypeScript");
+    assert!(index.defined_in("excludedThing").is_empty(), "dist/ is excluded for the .fk language");
     assert!(index.defined_in("nodeThing").is_empty(), "node_modules/ is excluded");
-    assert_eq!(index.defined_in("touched"), ["src/touched.ts"], "a touched file keeps its graph");
+    assert_eq!(index.defined_in("touched"), ["src/touched.fk"], "a touched file keeps its graph");
     drop(index);
     harness.stop(client).await;
 
@@ -341,10 +346,10 @@ async fn changes_made_while_no_daemon_ran_are_reconciled_at_the_next_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unchanged_start_reindexes_nothing() {
     let mut harness = Harness::new();
-    harness.write("src/a.ts", &function("alpha"));
-    harness.write("src/b.ts", &function("beta"));
+    harness.write("src/a.fk", &function("alpha"));
+    harness.write("src/b.fk", &function("beta"));
     let client = harness.start().await;
-    harness.await_index("the first walk's graph", |index| index.defined_in("beta") == ["src/b.ts"]).await;
+    harness.await_index("the first walk's graph", |index| index.defined_in("beta") == ["src/b.fk"]).await;
     harness.stop(client).await;
 
     let client = harness.start().await;
@@ -377,22 +382,22 @@ async fn an_unchanged_start_reindexes_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_owes_its_semantic_pass_reconciles_at_the_first_tool_call() {
     let mut harness = Harness::new();
-    harness.write("src/stable.ts", &function("stable"));
-    harness.write("src/edited.ts", &function("oldName"));
-    harness.write("src/deleted.ts", &function("goner"));
+    harness.write("src/stable.fk", &function("stable"));
+    harness.write("src/edited.fk", &function("oldName"));
+    harness.write("src/deleted.fk", &function("goner"));
     let client = harness.start().await;
     harness
         .await_index("the first walk's graph", |index| {
-            index.defined_in("oldName") == ["src/edited.ts"]
-                && index.defined_in("goner") == ["src/deleted.ts"]
+            index.defined_in("oldName") == ["src/edited.fk"]
+                && index.defined_in("goner") == ["src/deleted.fk"]
         })
         .await;
     harness.stop(client).await;
 
     harness.forget_semantic_pass();
-    harness.write("src/edited.ts", &function("newName"));
-    fs::remove_file(harness.root().join("src/deleted.ts")).unwrap();
-    harness.write("src/created.ts", &function("createdThing"));
+    harness.write("src/edited.fk", &function("newName"));
+    fs::remove_file(harness.root().join("src/deleted.fk")).unwrap();
+    harness.write("src/created.fk", &function("createdThing"));
 
     let client = harness.connect().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -400,14 +405,14 @@ async fn a_start_that_owes_its_semantic_pass_reconciles_at_the_first_tool_call()
     assert!(!log.contains("files with the disk in"), "reconciled before any tool call; daemon log:\n{log}");
     let index = Index::open(harness.root()).unwrap();
     assert!(!index.semantic_pass_completed(), "the owed pass ran before any tool call");
-    assert_eq!(index.defined_in("oldName"), ["src/edited.ts"], "the index changed before any tool call");
+    assert_eq!(index.defined_in("oldName"), ["src/edited.fk"], "the index changed before any tool call");
     drop(index);
 
     // On a file no offline change touched, so only the reconcile can bring
     // the others up to date.
     let call =
         client.call_tool(CallToolRequestParams::new("get_file_outline").with_arguments(
-            serde_json::json!({ "file_path": "src/stable.ts" }).as_object().cloned().unwrap(),
+            serde_json::json!({ "file_path": "src/stable.fk" }).as_object().cloned().unwrap(),
         ));
     tokio::time::timeout(RECONCILE_DEADLINE, call)
         .await
@@ -417,18 +422,18 @@ async fn a_start_that_owes_its_semantic_pass_reconciles_at_the_first_tool_call()
     assert_eq!(harness.reconciled().await, Reconciled { deleted: 1, created: 1, reindexed: 2 });
     harness
         .await_index("the offline changes in the graph", |index| {
-            index.defined_in("newName") == ["src/edited.ts"]
+            index.defined_in("newName") == ["src/edited.fk"]
                 && index.defined_in("oldName").is_empty()
                 && index.defined_in("goner").is_empty()
-                && index.defined_in("createdThing") == ["src/created.ts"]
+                && index.defined_in("createdThing") == ["src/created.fk"]
         })
         .await;
     harness.await_index("the owed semantic pass to complete", Index::semantic_pass_completed).await;
 
-    harness.write("src/live.ts", &function("liveThing"));
+    harness.write("src/live.fk", &function("liveThing"));
     harness
         .await_index("a file created after the first call (the watcher consumer)", |index| {
-            index.defined_in("liveThing") == ["src/live.ts"]
+            index.defined_in("liveThing") == ["src/live.fk"]
         })
         .await;
     harness.stop(client).await;

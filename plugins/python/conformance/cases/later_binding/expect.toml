@@ -1,0 +1,59 @@
+# Python's later binding of a module-level name
+# (docs/architecture/gm-533-python-later-binding.md):
+#
+#   - `pkg_star`: `def f`, then `from .b import *` with `b` declaring `f`:
+#     an in-file `f()` and `from pkg_star import f` elsewhere link `b.f`;
+#   - `pkg_none`: the same, but `b` lacks `f`: both link the def;
+#   - `pkg_named`: `def f`, then `from .a import f`, no `__all__`: both link
+#     `a.f`;
+#   - `pkg_two`: `from .a import g`, then `from .c import g`: an in-file `g()`
+#     links `c.g`.
+#
+# Controls: `Bodies::resolve_bare` returning `Bound::Here` for
+# `ModuleBinding::DeclBeforeStar` makes `pkg_star`'s in-file call link the
+# def; dropping R1's rebinding check in `Resolver::walk_capped` makes both
+# `pkg_star` calls link the def; `module_binding` ignoring `decl_starts`
+# makes both `pkg_named` calls link the def.
+#
+# `excluded_references` counts the non-call usages a callers page leaves out
+# (the import bindings of the name).
+
+[[callers]]
+symbol = "f"
+file = "pkg_star/b.py"
+expect = ["pkg_star/__init__.py:run", "user.py:go_star"]
+excluded_references = { count = 1, files = [] }
+
+[[callers]]
+symbol = "f"
+file = "pkg_star/__init__.py"
+expect = []
+
+[[callers]]
+symbol = "f"
+file = "pkg_none/__init__.py"
+expect = ["pkg_none/__init__.py:run", "user.py:go_none"]
+excluded_references = { count = 1, files = [] }
+
+[[callers]]
+symbol = "f"
+file = "pkg_named/a.py"
+expect = ["pkg_named/__init__.py:run", "user.py:go_named"]
+excluded_references = { count = 2, files = [] }
+
+[[callers]]
+symbol = "f"
+file = "pkg_named/__init__.py"
+expect = []
+
+[[callers]]
+symbol = "g"
+file = "pkg_two/c.py"
+expect = ["pkg_two/__init__.py:run"]
+excluded_references = { count = 1, files = [] }
+
+[[callers]]
+symbol = "g"
+file = "pkg_two/a.py"
+expect = []
+excluded_references = { count = 1, files = ["pkg_two/__init__.py:1"] }

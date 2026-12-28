@@ -37,7 +37,7 @@ pub fn real_plugins(keep: &[&str]) -> DiscoveredPlugins {
 }
 
 /// Each discovered language's manifest capabilities, as
-/// `PluginRegistry::receiver_call_capabilities` hands them to the server.
+/// `LanguageRouter::receiver_call_capabilities` hands them to the server.
 pub fn real_capabilities(found: &DiscoveredPlugins) -> HashMap<String, Capabilities> {
     found.manifests.iter().map(|(language, manifest)| (language.clone(), manifest.capabilities)).collect()
 }
@@ -46,7 +46,7 @@ pub fn real_present(found: &DiscoveredPlugins, languages: &[&str]) -> Vec<Presen
     present_languages(languages.iter().map(|language| language.to_string()), &real_capabilities(found))
 }
 
-/// `languages::missing` over `found`, as `PluginRegistry::missing_languages`
+/// `languages::missing` over `found`, as `LanguageRouter::missing_languages`
 /// returns it.
 pub fn real_missing(found: &DiscoveredPlugins) -> Vec<String> {
     languages::missing(found).iter().map(|entry| entry.language.to_string()).collect()

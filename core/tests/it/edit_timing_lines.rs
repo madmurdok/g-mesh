@@ -20,11 +20,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::daemon::identity::project_hash;
-use g_mesh::log::{TIMING_ENV, TIMING_PREFIX};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::paths::HOME_ENV;
+use g_mesh::testkit::log::{TIMING_ENV, TIMING_PREFIX};
+use g_mesh::testkit::paths::state_dir::project_hash;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::paths::HOME_ENV;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -100,7 +99,7 @@ impl Harness {
     }
 
     fn daemon_log(&self) -> PathBuf {
-        self.state_dir().join(g_mesh::shim::DAEMON_LOG_FILE)
+        self.state_dir().join(g_mesh::testkit::shim::DAEMON_LOG_FILE)
     }
 
     fn methods(&self) -> Vec<String> {
@@ -120,12 +119,12 @@ impl Harness {
                 .arg("mcp-shim")
                 .current_dir(&root)
                 .env(HOME_ENV, &home)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env_remove(g_mesh::shim::DAEMON_LOG_ENV)
-                .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env_remove(g_mesh::testkit::shim::DAEMON_LOG_ENV)
+                .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
                 .env(METHOD_LOG_ENV, &methods)
                 // No real model: keeps the embedding layer a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             match &timing {
                 Some(value) => cmd.env(TIMING_ENV, value),
                 None => cmd.env_remove(TIMING_ENV),
@@ -190,7 +189,7 @@ impl Harness {
         let state = self.state_dir();
         for path in [
             StateDir::at(&state).pid_file(),
-            StateDir::at(&state).plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE),
+            StateDir::at(&state).plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE),
             state.join("plugin-typescript.pid"),
         ] {
             common::kill_pid_file(&path);

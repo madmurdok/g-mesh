@@ -16,8 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 use crate::common::Lifeline;
@@ -117,7 +117,9 @@ fn a_daemon_start_clears_what_a_dead_daemon_left_before_it_publishes_its_pid_fil
     project.start_daemon();
 
     assert!(
-        StateDir::of(project.root()).and_then(|sd| g_mesh::control::lock::is_listening(&sd)).unwrap(),
+        StateDir::of(project.root())
+            .and_then(|sd| g_mesh::testkit::control::lock::is_listening(&sd))
+            .unwrap(),
         "the new daemon must serve the endpoint"
     );
     assert!(!marker.exists(), "the dead daemon's suspension marker must be cleared");

@@ -1,0 +1,13 @@
+# A call through `import * as ns` has no bare name at the use site, so the
+# structural walk leaves no edge at all; the semantic pass supplies it, also
+# through a namespace import of a barrel that renames on re-export.
+
+[[callers]]
+symbol = "someExport"
+expect = ["src/app.ts:callsDirectly"]
+tier = "semantic"
+
+[[callers]]
+symbol = "realName"
+expect = ["src/app.ts:callsThroughBarrel"]
+tier = "semantic"

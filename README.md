@@ -238,26 +238,34 @@ from nowhere else in the codebase). Using the binary built in step 1
 ```bash
 g-mesh model fetch
 # -> ~/.g-mesh/models/jina-embeddings-v2-base-code/{model.onnx,tokenizer.json}
-# -> ~/.g-mesh/models/ms-marco-MiniLM-L6-v2/{model.onnx,tokenizer.json}   (the rerank model)
+# -> ~/.g-mesh/models/g-mesh-reranker-l6-qat/{model.onnx,tokenizer.json}   (the rerank model)
 
 g-mesh model status   # where the weights are expected, and whether they're there
 ```
 
 `model fetch` also downloads the cross-encoder `search_code` reranks with
 (see "Tools exposed"), the selected *variant* ([ADR 0044](docs/adr/0044-qat-reranker-variant.md)):
-`l6` (the default), `cross-encoder/ms-marco-MiniLM-L6-v2` at revision
-`233902d25c440f23af6f7d6e94d2946bac0bee0a`, its dynamic-int8 export
-(`onnx/model_quint8_avx2.onnx`, 23 MB, saved as `model.onnx`; an older fp32
-`model.onnx` is replaced), into `~/.g-mesh/models/ms-marco-MiniLM-L6-v2`,
-checked against a pinned SHA-256 like the embedding model, and again by the
-daemon when it loads it. The other variant, `qat` (the same model trained
-further on code search pairs), is not published yet: selecting it with
-`[rerank] model = "qat"` in `~/.g-mesh/config.toml` or
-`G_MESH_RERANK_MODEL=qat` keeps ranking with `l6` at `l6`'s own blend weight,
-and the daemon log and `g-mesh status` say so. `G_MESH_RERANK_BETA` replaces
-the blend weight of the variant actually loaded, never of a stand-in.
+`qat` (the default, for every language), `cross-encoder/ms-marco-MiniLM-L6-v2`
+trained further on code search pairs, published as
+`madmurdok/g-mesh-reranker-l6-qat` at revision
+`571bcbacd27c2999bb7b06bb765c6cd8a17bd8bc`, its int8 export
+(`onnx/model_quint8.onnx`, 23 MB, saved as `model.onnx`), into
+`~/.g-mesh/models/g-mesh-reranker-l6-qat`, checked against a pinned SHA-256
+like the embedding model, and again by the daemon when it loads it. The
+other variant, `l6`, is `cross-encoder/ms-marco-MiniLM-L6-v2` itself at
+revision `233902d25c440f23af6f7d6e94d2946bac0bee0a`
+(`onnx/model_quint8_avx2.onnx`), in `~/.g-mesh/models/ms-marco-MiniLM-L6-v2`;
+each variant ranks at its own blend weight. **To go back to `l6`**, set
+`[rerank] model = "l6"` in `~/.g-mesh/config.toml` or
+`G_MESH_RERANK_MODEL=l6`, run `g-mesh model fetch` if `l6` is not fetched
+yet, and restart the daemon (`g-mesh stop`). Until `qat` is fetched, a daemon
+that finds `l6` already fetched ranks with `l6` as the fallback, and the
+daemon log and `g-mesh status` say so; an explicit choice never falls back.
+`G_MESH_RERANK_BETA` replaces the blend weight of the variant actually
+loaded, never of a fallback.
 `--no-rerank` skips the rerank model; `G_MESH_RERANK_MODEL_DIR` puts the
-selected variant elsewhere
+selected variant elsewhere (with no variant set, that is `qat`, so a
+directory holding `l6`'s files needs `l6` selected)
 (`G_MESH_MODEL_DIR` names the embedding model's own directory, so it cannot
 also hold this one). Without it
 `search_code` keeps the embedding order, says so once in the daemon log, and
@@ -322,7 +330,8 @@ does not prevent.
 `G_MESH_MODEL_BASE_URL` points the download somewhere else — a mirror inside
 your network, or a GitHub release's assets, anything serving `model.onnx` and
 `tokenizer.json` side by side under one prefix (and the rerank model's two
-under `<prefix>/ms-marco-MiniLM-L6-v2/`). It is *prepended* to the
+under `<prefix>/<its directory>/`: `g-mesh-reranker-l6-qat` for the default
+`qat`, `ms-marco-MiniLM-L6-v2` for `l6`). It is *prepended* to the
 sources rather than replacing them, so an unreachable mirror costs a slower
 download instead of a failed one, and the output names every attempt: if you
 set this to keep traffic off the public internet, you will be told when it
@@ -816,9 +825,11 @@ the embedding model above — and the one whose top hit is a ranked guess
 rather than a resolved graph answer.
 
 **The rerank.** The embedding model's top 30 rows are reordered by a
-cross-encoder, `ms-marco-MiniLM-L6-v2`, which reads the query and each row's
-embedded text together: each row is ordered by the cross-encoder's logit plus
-80 × its cosine, ties keep the embedding order, and rows after the 30th keep
+cross-encoder (by default `qat`, `ms-marco-MiniLM-L6-v2` trained further on
+code search pairs; `l6` is the original, see the model section above), which
+reads the query and each row's embedded text together: each row is ordered by
+the cross-encoder's logit plus the variant's blend weight × its cosine (5 for
+`qat` over the default embedding's cosines), ties keep the embedding order, and rows after the 30th keep
 the embedding order. On the held-out natural-language eval queries this raised
 recall@10 by 3.7 points and MRR by 0.047 over the embedding order alone
 ([`docs/results/gm-443-recall-rerank.md`](docs/results/gm-443-recall-rerank.md),
@@ -831,7 +842,8 @@ continuation, is ranked as before; so is a first page whose top row's name
 is the query (`isMobileOrTablet` finding `isMobileOrTablet`). With `limit` under 30 the cursor carries
 the rest of the reranked top 30, so paging neither repeats nor skips a row.
 Design and trade-offs: [ADR 0016](docs/adr/0016-cross-encoder-rerank.md),
-[ADR 0043](docs/adr/0043-int8-rerank-one-pair-per-run.md).
+[ADR 0043](docs/adr/0043-int8-rerank-one-pair-per-run.md),
+[ADR 0044](docs/adr/0044-qat-reranker-variant.md) (the variants).
 
 *Cost:* the cross-encoder (23 MB on disk) loads on the first search
 that reranks and scores 30 pairs per first page on up to 4 CPU threads.
@@ -1309,7 +1321,9 @@ model directory that you fetch yourself (see "Embedding model" above —
 model, `jina-embeddings-v2-base-code`, is Apache-2.0, so redistributing it
 inside a machine image or container is permitted under its own terms; if you
 point g-mesh at a different model, check that model's license yourself. The
-rerank model, `cross-encoder/ms-marco-MiniLM-L6-v2`, is Apache-2.0 too; it was
+rerank models, `cross-encoder/ms-marco-MiniLM-L6-v2` and the default `qat`
+(`madmurdok/g-mesh-reranker-l6-qat`, trained further from it), are Apache-2.0
+too; the base was
 trained on the MS MARCO dataset, whose terms are for non-commercial research
 purposes. Those terms are on the training data, not a licence on the weights,
 but a cautious redistributor may want to read them.

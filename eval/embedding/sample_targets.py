@@ -24,6 +24,11 @@ symbol in the `expected` set of any of its authored queries. Both match on
 filePath plus qualifiedName. The dropped counts go into `meta`: `exclude` is
 one study's summary when a single study is named, a list of them otherwise.
 
+`--exclude-path <prefix>` (repeatable) drops every symbol whose filePath
+starts with the prefix (e.g. a vendored `addons/` tree) before any other
+check; the count goes into `dropped["excluded_path"]` and the prefixes into
+`meta["excludePath"]`. Without the flag the output is unchanged.
+
 `--expect-sha256` stops unless the frame database has exactly that sha256
 (the confirmatory study samples over the D4 snapshot GM-398 embedded).
 """
@@ -127,6 +132,18 @@ def main():
         default=[],
         help="eval dir of an earlier study whose targets and expected symbols are dropped (repeatable)",
     )
+    ap.add_argument(
+        "--exclude-path",
+        action="append",
+        default=[],
+        help="drop symbols whose filePath starts with this prefix, e.g. addons/ (repeatable)",
+    )
+    ap.add_argument(
+        "--skip-path",
+        action="append",
+        default=[],
+        help="regex on filePath; matching rows are dropped as test_or_fixture (repeatable; for demo/sample app dirs)",
+    )
     ap.add_argument("--expect-sha256", help="stop unless the frame database has this sha256")
     args = ap.parse_args()
 
@@ -134,6 +151,7 @@ def main():
         db_sha = hashlib.sha256(f.read()).hexdigest()
     if args.expect_sha256 and db_sha != args.expect_sha256:
         sys.exit(f"STOP: {args.index_db} has sha256 {db_sha}, expected {args.expect_sha256}")
+    skip_paths = [re.compile(p) for p in args.skip_path]
     excluded, summaries = set(), []
     for study in args.exclude:
         keys, summary = exclusion(study, args.corpus)
@@ -153,11 +171,20 @@ def main():
     dropped = {"not_embeddable": 0, "test_or_fixture": 0, "not_at_pin": 0, "duplicate": 0}
     if args.exclude:
         dropped["excluded"] = 0
+    if args.exclude_path:
+        dropped["excluded_path"] = 0
     for r in rows:
+        if any(r["filePath"].startswith(prefix) for prefix in args.exclude_path):
+            dropped["excluded_path"] += 1
+            continue
         if not embeddable(r["docComment"], r["signature"]):
             dropped["not_embeddable"] += 1
             continue
-        if TEST_PATH.search(r["filePath"]) or TEST_QNAME.search(r["qualifiedName"]):
+        if (
+            TEST_PATH.search(r["filePath"])
+            or TEST_QNAME.search(r["qualifiedName"])
+            or any(p.search(r["filePath"]) for p in skip_paths)
+        ):
             dropped["test_or_fixture"] += 1
             continue
         if (r["filePath"], r["qualifiedName"]) in excluded:
@@ -210,6 +237,8 @@ def main():
         "frameSizes": {s: len(frame[s]) for s in frame},
         "dropped": dropped,
     }
+    if args.exclude_path:
+        meta["excludePath"] = args.exclude_path
     if len(summaries) == 1:
         meta["exclude"] = summaries[0]
     elif summaries:

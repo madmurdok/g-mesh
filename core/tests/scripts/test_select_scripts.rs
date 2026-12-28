@@ -450,8 +450,9 @@ fn core_spawns_selectors_follow_the_plugin_list_of_build_targets() {
     );
 }
 
-const SCRIPTS_CLOSURE_PATHS: [&str; 10] = [
+const SCRIPTS_CLOSURE_PATHS: [&str; 11] = [
     "core/src/lib.rs",
+    "core/src/testkit.rs",
     "core/src/log.rs",
     "core-index/src/languages.rs",
     "core-index/src/languages/tests.rs",
@@ -534,7 +535,10 @@ fn every_core_module_the_scripts_tests_use_selects_core_scripts() {
             if !boundary {
                 continue;
             }
+            // Tests reach the library through `g_mesh::testkit`; the module it
+            // re-exports is the segment after it.
             let rest = &text[at + "g_mesh::".len()..];
+            let rest = rest.strip_prefix("testkit::").unwrap_or(rest);
             assert!(
                 !rest.starts_with('{'),
                 "{file}: `g_mesh::{{..}}` groups are not read by this guard; write each path in full"

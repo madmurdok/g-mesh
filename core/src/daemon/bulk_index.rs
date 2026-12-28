@@ -17,7 +17,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use crate::daemon::{path_case, plugin};
+use crate::daemon::path_case;
+use crate::daemon::plugin_host::process;
 use crate::indexing_status::IndexingStatus;
 use crate::ingest::convert::{to_edge_record, to_node_record, PathWarnings};
 use crate::ingest::staleness;
@@ -320,10 +321,10 @@ fn walk_one_language_in(
     store: &mut Writer<'_>,
     ctx: &mut WalkContext<'_>,
 ) -> Result<()> {
-    // The check `daemon::plugin::PluginState::spawn` makes too: an unbuilt
+    // The check `daemon::plugin_host::process::PluginState::spawn` makes too: an unbuilt
     // cargo-workspace plugin binary gets a message naming the build command
     // instead of a bare "No such file or directory".
-    if let Some(hint) = plugin::missing_plugin_binary_hint(&manifest.command) {
+    if let Some(hint) = process::missing_plugin_binary_hint(&manifest.command) {
         // The hint is the innermost cause, so the instructions show it rather
         // than the step (ADR 0022).
         return Err(

@@ -8,33 +8,32 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-const FILES: [(&str, &str); 2] = [
-    (
-        "src/index.ts",
-        r#"import { connect } from "./db/connection.js";
+/// The language of the fake plugin the projects discover.
+const FAKE_LANGUAGE: &str = "fake";
 
-export function start(): number {
-  return connect();
-}
-"#,
-    ),
-    ("src/db/connection.ts", "export function connect(): number {\n  return 1;\n}\n"),
+const FILES: [(&str, &str); 2] = [
+    ("src/index.fk", "import src/db/connection.fk\nfn start\nuse src/db/connection.fk connect\n"),
+    ("src/db/connection.fk", "fn connect\n"),
 ];
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project =
+            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
@@ -60,7 +59,12 @@ impl Project {
     }
 
     fn init(&self) -> Output {
-        Command::new(BIN).arg("init").current_dir(self.root()).output().expect("failed to run `g-mesh init`")
+        Command::new(BIN)
+            .arg("init")
+            .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
+            .output()
+            .expect("failed to run `g-mesh init`")
     }
 
     fn init_with_agents(&self, agents: &str) -> Output {
@@ -69,6 +73,7 @@ impl Project {
             .arg("--agent")
             .arg(agents)
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .output()
             .expect("failed to run `g-mesh init --agent`")
     }
@@ -88,6 +93,7 @@ impl Project {
             .arg("status")
             .args(flags)
             .current_dir(self.root())
+            .env(self.plugins.env().0, self.plugins.env().1)
             .output()
             .expect("failed to run `g-mesh status`");
         assert!(
@@ -104,9 +110,7 @@ impl Drop for Project {
     fn drop(&mut self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()).unwrap(),
-            StateDir::of(self.root())
-                .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
-                .unwrap(),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)).unwrap(),
         ] {
             common::kill_pid_file(&path);
         }
@@ -137,10 +141,8 @@ fn init_on_a_fresh_project_creates_state_and_a_subsequent_status_shows_it_indexe
     assert!(!stdout.contains("stopped so init could rebuild"), "{stdout}");
     assert_contains(&stdout, "wrote config.toml with defaults");
     // 2 File nodes + 2 Function nodes (`start`, `connect`) + resolution
-    // bookkeeping; 6 edges = 2 DEFINES + 2 EXPORTS (both functions are
-    // exported) + 1 IMPORTS + 1 CALLS (`start` calling `connect`) - the real
-    // count from this fixture, not a guess (verified live, not asserted
-    // blind).
+    // bookkeeping; 6 edges = 2 DEFINES + 1 IMPORTS + 1 symbol reference + the
+    // bookkeeping's own edges - the real count from this fixture.
     assert_contains(&stdout, "6 nodes, 6 edges (1 imports linked, 1 symbols linked)");
 
     // The expected directory/config: state dir, config.toml, and index.db all
@@ -156,6 +158,36 @@ fn init_on_a_fresh_project_creates_state_and_a_subsequent_status_shows_it_indexe
     assert!(!status.contains("never fully walked"), "{status}");
     assert_contains(&status, "index coverage:  100.0% (2/2 source files)");
     assert_contains(&status, "dirty files:     0 awaiting reindex");
+}
+
+/// `init` runs the semantic pass over what its walk could not resolve, so a
+/// project prepared with it serves the same index a daemon's cold start
+/// builds: every later daemon start reads `init`'s walk as done and owes no
+/// cold start, so a pass `init` skipped would never run. The toy plugin's
+/// pass upgrades the `use` placeholder to a resolved semantic reference.
+#[test]
+fn init_runs_the_semantic_pass_so_its_index_holds_the_semantic_edges() {
+    let project = Project::new();
+    let output = project.init();
+    assert!(
+        output.status.success(),
+        "`g-mesh init` failed with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("init output is not valid UTF-8");
+    assert_contains(&stdout, "semantic:   pass complete");
+
+    let conn = rusqlite::Connection::open(project.index_path()).expect("failed to open the index");
+    let semantic: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.toId \
+             WHERE e.kind = 'REFERENCES' AND e.source = 'semantic' AND e.resolved = 1 AND t.name = 'connect'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("failed to count the semantic edges");
+    assert_eq!(semantic, 1, "the reference only the semantic pass resolves must be in init's index");
 }
 
 /// Running `init` again on a project it already fully set up must not
@@ -206,7 +238,7 @@ fn init_with_agent_claude_writes_agents_md_and_a_claude_md_bridge_and_is_idempot
     assert_contains(&stdout, "CLAUDE.md:  wrote the @AGENTS.md bridge line");
 
     let agents_md = project.read("AGENTS.md");
-    assert!(agents_md.contains(g_mesh::cli::agent_instructions::AGENTS_MD_SNIPPET), "{agents_md}");
+    assert!(agents_md.contains(g_mesh::testkit::cli::AGENTS_MD_SNIPPET), "{agents_md}");
     let claude_md = project.read("CLAUDE.md");
     assert!(claude_md.starts_with("@AGENTS.md"), "{claude_md}");
 
@@ -249,7 +281,7 @@ fn init_without_agent_writes_no_agent_instruction_files() {
 #[test]
 fn init_refuses_a_project_whose_daemon_lock_is_held() {
     let project = Project::new();
-    let state = g_mesh::storage::connection::ensure_project_dir(project.root()).unwrap();
+    let state = g_mesh::testkit::storage::connection::ensure_project_dir(project.root()).unwrap();
     let lock = std::fs::File::options()
         .create(true)
         .write(true)

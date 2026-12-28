@@ -29,6 +29,10 @@
 //! The positive test guards the other direction: a lifeline must never stop
 //! an ordinary walk from finishing.
 //!
+//! Each daemon discovers only the real plugins its test needs
+//! (`common::real_plugin_root`): the held one, or all four for the positive
+//! test.
+//!
 //! # Cleanup
 //!
 //! [`Fixture`]'s `Drop` removes every hold file (releasing any held plugin)
@@ -40,10 +44,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::process;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::process;
+use g_mesh::testkit::storage::connection::project_dir;
 use rusqlite::Connection;
 
 use crate::common;
@@ -72,10 +76,13 @@ const SOURCES: &[(&str, &str)] = &[
 struct Fixture {
     project: tempfile::TempDir,
     hold_dir: tempfile::TempDir,
+    plugins: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    /// A project holding every [`SOURCES`] file, served by the plugins in
+    /// the discovery root `plugins`.
+    fn new(plugins: tempfile::TempDir) -> Self {
         let project = tempfile::tempdir().expect("failed to create a temp project root");
         for (rel, text) in SOURCES {
             let path = project.path().join(rel);
@@ -89,7 +96,7 @@ impl Fixture {
         )
         .unwrap();
         let hold_dir = tempfile::tempdir().expect("failed to create the hold dir");
-        Self { project, hold_dir }
+        Self { project, hold_dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -125,8 +132,9 @@ impl Fixture {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env(HOLD_DIR_ENV, self.hold_dir.path())
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, self.plugins.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -185,7 +193,7 @@ impl Drop for Fixture {
 /// Holds `language`'s plugin at `point`, kills the daemon, and asserts the
 /// plugin goes within [`DEATH_BUDGET`].
 fn plugin_dies_with_a_killed_daemon(point: &str, language: &str) {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(common::real_plugin_root(&[language]));
     fixture.hold(point, language);
     let core = fixture.bootstrap();
     let plugin = fixture.wait_for_hold(point, language);
@@ -249,7 +257,7 @@ dies_with_daemon! {
 /// kept a finished plugin from exiting, fails here.
 #[test]
 fn bulk_walk_still_completes_with_its_lifeline_open() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(common::real_plugin_root(&["typescript", "rust", "python", "go"]));
     fixture.bootstrap();
     common::wait_until_indexed(fixture.root());
 

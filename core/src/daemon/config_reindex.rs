@@ -43,10 +43,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::daemon::lifecycle::PluginSupervisor;
 use crate::daemon::path_case;
-use crate::daemon::plugin::PluginProcess;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginProcess;
+use crate::daemon::plugin_host::PluginRegistry;
+use crate::daemon::plugin_host::PluginSupervisor;
 use crate::daemon::workspace_reindex;
 use crate::embedding::EmbeddingPipeline;
 use crate::ingest::select::{select, Selection};
@@ -251,7 +251,7 @@ pub(crate) fn resume_owed_reextracts(registry: &PluginRegistry, store: &IndexSto
         }
     };
     for (language, trigger, files) in owed {
-        if !registry.has_manifest(&language) {
+        if !registry.router().has_manifest(&language) {
             if let Err(err) = store.with(|conn| schema::clear_owed_reextracts(conn, &language)) {
                 crate::log_role!("could not drop {language}'s owed re-extracts ({err:#})");
             }

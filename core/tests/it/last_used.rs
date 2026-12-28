@@ -13,11 +13,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use g_mesh::gc::last_used::{self, LastUsed};
-use g_mesh::ipc;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::gc::last_used::{self, LastUsed};
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use serde_json::{json, Value};
 
 use crate::common;
@@ -37,6 +37,7 @@ const TICK: Duration = Duration::from_millis(20);
 /// `shim_bootstrap.rs`'s helper.
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
@@ -44,9 +45,11 @@ impl Project {
     /// graph an outline query can actually be answered from.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
-        std::fs::write(dir.path().join("a.ts"), b"export function hello() { return 1; }\n")
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), "fake", ".fk");
+        std::fs::write(dir.path().join("a.fk"), b"fn hello\n")
             .expect("failed to seed the project with a source file");
-        Self { dir }
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -59,7 +62,7 @@ impl Project {
 
     fn endpoint(&self) -> ipc::Endpoint {
         StateDir::of(self.root())
-            .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+            .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
             .expect("failed to resolve the daemon endpoint")
     }
 
@@ -83,12 +86,13 @@ impl Drop for Project {
     }
 }
 
-fn spawn_daemon(root: &Path) -> Child {
+fn spawn_daemon(project: &Project) -> Child {
     Command::new(BIN)
         .lifeline()
         .arg("daemon")
         .arg("--project-root")
-        .arg(root)
+        .arg(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -132,7 +136,7 @@ fn call_a_tool(endpoint: &ipc::Endpoint) {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": { "name": "get_file_outline", "arguments": { "file_path": "a.ts" } },
+            "params": { "name": "get_file_outline", "arguments": { "file_path": "a.fk" } },
         }),
     );
     let called = receive(&mut reader);
@@ -155,7 +159,7 @@ fn receive<R: Read>(reader: &mut BufReader<R>) -> Value {
 #[test]
 fn a_daemon_start_and_every_handled_request_advance_last_used_on_disk() {
     let project = Project::new();
-    let mut daemon = spawn_daemon(project.root());
+    let mut daemon = spawn_daemon(&project);
     // Waited out in full rather than just to the bind: a call issued while
     // the walk is still running now waits for it rather than answering "still
     // indexing" (GM-394's `mcp::GMeshMcpServer::still_indexing`), and
@@ -202,7 +206,7 @@ fn a_daemon_start_and_every_handled_request_advance_last_used_on_disk() {
 #[test]
 fn last_used_survives_the_daemon_that_wrote_it() {
     let project = Project::new();
-    let mut daemon = spawn_daemon(project.root());
+    let mut daemon = spawn_daemon(&project);
     wait_until_indexed(project.root());
 
     thread::sleep(TICK);

@@ -1,0 +1,51 @@
+# Members reached through a re-export (docs/architecture/gm-472-reexport-links.md):
+# `T.f` and `T::m` used through a named `pub use`, its `as` alias, a glob and
+# a glob-over-named chain each land on the declaration, and the head itself
+# on its type.
+#
+# Control: make `Resolver::resolve` skip `through_head`: every member row
+# turns `unresolved:`.
+
+[[callers]]
+symbol = "a::T::m"
+expect = [
+    "src/user_glob.rs:user_glob::run",
+    "src/user_named.rs:user_named::run",
+    "src/user_outer.rs:user_outer::run",
+    "src/user_renamed.rs:user_renamed::run",
+]
+
+[[references]]
+symbol = "a::T.f"
+expect = [
+    "src/a.rs:a::T::m",
+    "src/user_glob.rs:user_glob::run",
+    "src/user_named.rs:user_named::run",
+    "src/user_outer.rs:user_outer::run",
+    "src/user_renamed.rs:user_renamed::run",
+]
+
+[[references]]
+symbol = "a::T"
+# Each user file's `use` line (a whole-file row) and its `run`; the
+# re-exporting `named.rs` and the `impl T` block of `a.rs`.
+expect = [
+    "src/a.rs:",
+    "src/named.rs:",
+    "src/user_glob.rs:",
+    "src/user_glob.rs:user_glob::run",
+    "src/user_named.rs:",
+    "src/user_named.rs:user_named::run",
+    "src/user_outer.rs:",
+    "src/user_outer.rs:user_outer::run",
+    "src/user_renamed.rs:",
+    "src/user_renamed.rs:user_renamed::run",
+]
+files = [
+    "src/a.rs:1",
+    "src/named.rs:1",
+    "src/user_glob.rs:2",
+    "src/user_named.rs:2",
+    "src/user_outer.rs:2",
+    "src/user_renamed.rs:2",
+]

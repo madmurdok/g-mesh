@@ -12,7 +12,19 @@
 //!     marker is a string literal that ends in one of `<p>`'s extensions (read
 //!     from `plugins/<p>/plugin.toml`), names `plugins/<p>` or
 //!     `g-mesh-plugin-<p>`; or, for a fixture dir, a file with such an
-//!     extension (for typescript, also `tsconfig.json` and `package.json`);
+//!     extension (for typescript, also `tsconfig.json` and `package.json`).
+//!     Two kinds of module are read differently:
+//!     1. a module whose source mentions `PLUGIN_ROOTS_OVERRIDE` or
+//!        `FakePlugins` starts only what its own plugin root holds, so its
+//!        extension literals are not markers; a plugin is named by
+//!        `plugins/<p>`, `g-mesh-plugin-<p>`, an argument of
+//!        `real_plugin_root(&[...])`, or a `common` helper that copies a real
+//!        manifest in (`add_real_rust_plugin`,
+//!        `rust_and_missing_python_plugin_root`, `typescript_manifest`);
+//!     2. a module in [`MARKERS_NOT_SPAWNS`] starts no plugin: its literals
+//!        are file names, so it has no markers and its row may be `none`.
+//!        Full CI's `scripts/test-plugin-spawns.sh check` fails if one of
+//!        them ever starts a plugin, because its row then lacks it;
 //! (c) a lib test module of core, `g-mesh-index` (`core-index/src`),
 //!     `g-mesh-embed` (`core-embed/src`) or `g-mesh-mcp` (`core-mcp/src`) reads
 //!     `../plugins` or uses `typescript_manifest`,
@@ -20,7 +32,7 @@
 //!     explicit `none` row says it only reads `plugin.toml`);
 //! (d) an `it` module whose source (comment lines removed) runs
 //!     `arg("init")` or `arg("reindex")` and does not mention
-//!     `PLUGIN_ROOTS_OVERRIDE` walks every bundled plugin, so its row lists
+//!     `PLUGIN_ROOTS_OVERRIDE` or `FakePlugins` walks every bundled plugin, so its row lists
 //!     every plugin that has a `plugins/<p>/plugin.toml`. Only that spelling
 //!     is matched: a walk started through a helper or `args([...])` is seen
 //!     by `scripts/test-plugin-spawns.sh check` only;
@@ -30,8 +42,8 @@
 //!
 //! Plain file reading: it runs in milliseconds, in `core-it`, so in CI and in
 //! every narrowed run that touches `core/tests/it/`. A literal such as
-//! `"main.rs"` is a rust marker, so the rows of this file and of `layout.rs`
-//! list rust though neither starts a plugin.
+//! `"main.rs"` is a rust marker, so a module that only names files belongs
+//! in [`MARKERS_NOT_SPAWNS`] (this file and `layout.rs` are there).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -144,6 +156,39 @@ fn extensions(root: &Path, plugin: &str) -> Vec<String> {
 /// The double quote, spelled so that this scanner's own source has balanced quotes.
 const QUOTE: char = '\u{22}';
 
+/// `it` modules that start no plugin though their source holds markers, each
+/// with what its literals are instead. Rule (b) reads no markers in them.
+const MARKERS_NOT_SPAWNS: &[(&str, &str)] = &[
+    ("cli_clean", "`.ts` file names; it runs no walk"),
+    ("cli_clean_sweeping", "`.ts` file names; it runs no walk"),
+    ("cli_model_fetch", "a `.rs` file name; a model fetch starts no plugin"),
+    ("cli_model_rerank_variant", "a `.rs` file name; model selection starts no plugin"),
+    ("cli_servers", "`.js` file names; it reads manifests and probes language servers"),
+    ("daemon_log_lines", "a `.ts` file name; its plugin is the fake stub"),
+    ("daemon_start_clears_dead_state", "a `.ts` file name; the daemon stops before any walk"),
+    ("edit_timing_lines", "a `.ts` file name; its plugin is the fake stub"),
+    ("embed_model_selection", "a `.rs` file name; model selection starts no plugin"),
+    ("layout", "`main.rs` and other test file names; it reads core/tests"),
+    ("log_line_atomic", "a `.rs` file name; it tests `log_line!`"),
+    ("module_boundaries", "`.rs` file names; it scans sources"),
+    ("plugin_install", "`.rs` file names; it installs and removes an archive"),
+    ("plugin_spawn_map", "`.rs` file names; it reads the map and core's tests"),
+    ("protocol_conformance", "`.ts` file names in NDJSON fixtures read into an in-memory index"),
+    ("semantic_pass_trigger", "`seed.ts`; its plugin is the fake stub"),
+    ("shim_handle_inheritance", "a `.ts` file name; it starts no walk"),
+    ("wedged_daemon", "a `.ts` file name; the wedged daemon serves nothing, so nothing walks"),
+];
+
+/// Spellings that mark a module as starting only what its own plugin root holds.
+const OWN_ROOT_SPELLINGS: [&str; 2] = ["PLUGIN_ROOTS_OVERRIDE", "FakePlugins"];
+
+/// `common` helpers that put a real plugin's manifest into a plugin root.
+const REAL_PLUGIN_HELPERS: [(&str, &str); 3] = [
+    ("add_real_rust_plugin", "rust"),
+    ("rust_and_missing_python_plugin_root", "rust"),
+    ("typescript_manifest", "typescript"),
+];
+
 /// Every double-quoted string literal in `text`, comments included.
 fn literals(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -176,16 +221,47 @@ fn literals(text: &str) -> Vec<String> {
 
 /// The plugins whose marker a source text holds.
 fn text_markers(text: &str, exts: &BTreeMap<&str, Vec<String>>) -> BTreeSet<String> {
+    let mut found = name_markers(text);
+    for lit in literals(text) {
+        for plugin in PLUGINS {
+            if exts[plugin].iter().any(|e| lit.ends_with(e.as_str())) {
+                found.insert(plugin.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// The plugins a source text names: by a literal holding `plugins/<p>` or
+/// `g-mesh-plugin-<p>`.
+fn name_markers(text: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for lit in literals(text) {
         for plugin in PLUGINS {
-            let by_extension = exts[plugin].iter().any(|e| lit.ends_with(e.as_str()));
-            if by_extension
-                || lit.contains(&format!("plugins/{plugin}"))
-                || lit.contains(&format!("g-mesh-plugin-{plugin}"))
+            if lit.contains(&format!("plugins/{plugin}")) || lit.contains(&format!("g-mesh-plugin-{plugin}"))
             {
                 found.insert(plugin.to_string());
             }
+        }
+    }
+    found
+}
+
+/// The markers of a module that starts only what its own plugin root holds:
+/// its [`name_markers`], each `real_plugin_root(&[...])` argument, and the
+/// plugin of each [`REAL_PLUGIN_HELPERS`] entry it calls.
+fn own_root_markers(text: &str) -> BTreeSet<String> {
+    let mut found = name_markers(text);
+    const CALL: &str = "real_plugin_root(&[";
+    let mut rest = text;
+    while let Some(at) = rest.find(CALL) {
+        rest = &rest[at + CALL.len()..];
+        let args = &rest[..rest.find(']').unwrap_or(rest.len())];
+        found.extend(literals(args).into_iter().filter(|lit| PLUGINS.contains(&lit.as_str())));
+    }
+    for (helper, plugin) in REAL_PLUGIN_HELPERS {
+        if text.contains(helper) {
+            found.insert(plugin.to_string());
         }
     }
     found
@@ -220,7 +296,7 @@ fn without_comments(text: &str) -> String {
     text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
 }
 
-/// A lib test file: its module path (`daemon::registry::tests`) and the text
+/// A lib test file: its module path (`daemon::plugin_host::registry::tests`) and the text
 /// that is test code. The file's module comes from its path, or from the
 /// `#[path = "x"]` attribute and `mod <name>;` that declare it.
 struct LibTest {
@@ -330,9 +406,14 @@ fn violations(root: &Path) -> Vec<String> {
         .unwrap_or_default();
     for module in &modules {
         let Some(listed) = rows.get(&format!("it:{module}")) else { continue };
+        if MARKERS_NOT_SPAWNS.iter().any(|(name, _)| name == module) {
+            continue;
+        }
         let source = module_source(&it_dir, module);
+        let own_root = OWN_ROOT_SPELLINGS.iter().any(|spelling| source.contains(spelling));
+        let markers = if own_root { own_root_markers(&source) } else { text_markers(&source, &exts) };
         let mut needed: BTreeMap<String, String> = BTreeMap::new();
-        for plugin in text_markers(&source, &exts) {
+        for plugin in markers {
             needed.insert(plugin, "its source".to_string());
         }
         for dir in &fixture_dirs {
@@ -401,7 +482,7 @@ fn violations(root: &Path) -> Vec<String> {
         let Some(listed) = rows.get(&format!("it:{module}")) else { continue };
         let source = without_comments(&module_source(&it_dir, module));
         let walks = source.contains("arg(\"init\")") || source.contains("arg(\"reindex\")");
-        if !walks || source.contains("PLUGIN_ROOTS_OVERRIDE") {
+        if !walks || OWN_ROOT_SPELLINGS.iter().any(|spelling| source.contains(spelling)) {
             continue;
         }
         let missing: Vec<&str> = bundled.iter().copied().filter(|p| !listed.contains(*p)).collect();
@@ -665,9 +746,84 @@ fn a_cli_walk_without_a_plugin_root_override_needs_every_plugin() {
         "fn f() { Command::new(BIN).arg(\"init\"); let _ = \"G_MESH_PLUGIN_ROOTS_OVERRIDE\"; }\n",
     );
     assert_eq!(tree.problems(), Vec::<String>::new());
+    tree.put(
+        "core/tests/it/probe.rs",
+        "fn f() { Command::new(BIN).arg(\"init\"); let _ = FakePlugins::new(); }\n",
+    );
+    assert_eq!(tree.problems(), Vec::<String>::new());
     tree.put("core/tests/it/probe.rs", "fn f() { Command::new(BIN).arg(\"init\"); }\n");
     tree.map("it:probe typescript rust\nit:quiet none\n");
     assert_eq!(tree.problems(), Vec::<String>::new());
+}
+
+#[test]
+fn a_module_with_its_own_plugin_root_reads_no_extension_literal_as_a_marker() {
+    let tree = Tree::new();
+    let literal = format!("let _ = \"a{FAKE_TS}\";");
+    for spelling in ["G_MESH_PLUGIN_ROOTS_OVERRIDE", "FakePlugins::toy"] {
+        tree.add_it_module("probe", &format!("fn f() {{ {literal} let _ = \"{spelling}\"; }}\n"));
+        tree.map("it:probe none\nit:quiet none\n");
+        assert_eq!(tree.problems(), Vec::<String>::new(), "{spelling}");
+        // Back to the clean tree for the next spelling.
+        fs::write(tree.dir.path().join("core/tests/it/main.rs"), "mod common;\nmod quiet;\n").unwrap();
+    }
+
+    // The same literal in a module with no own root is a marker.
+    tree.add_it_module("probe", &format!("fn f() {{ {literal} }}\n"));
+    tree.map("it:probe none\nit:quiet none\n");
+    assert!(mentions(&tree.problems(), &["it:probe", "typescript"]), "{:?}", tree.problems());
+}
+
+#[test]
+fn a_module_with_its_own_plugin_root_needs_the_plugins_it_names_or_copies_in() {
+    let tree = Tree::new();
+    tree.add_it_module("probe", "fn f() {}\n");
+    tree.map("it:probe none\nit:quiet none\n");
+    let cases = [
+        ("rust", "real_plugin_root(&[\"rust\"])"),
+        ("typescript", "real_plugin_root(&[\"go\", \"typescript\"])"),
+        ("typescript", "let _ = \"plugins/typescript\";"),
+        ("rust", "let _ = \"g-mesh-plugin-rust\";"),
+        ("rust", "add_real_rust_plugin(&root);"),
+        ("typescript", "typescript_manifest(&root);"),
+    ];
+    for (plugin, call) in cases {
+        let body = format!("fn f() {{ let _ = \"FakePlugins\"; {call} }}\n");
+        tree.put("core/tests/it/probe.rs", &body);
+        tree.map("it:probe none\nit:quiet none\n");
+        let problems = tree.problems();
+        assert!(mentions(&problems, &["it:probe", plugin]), "{call} -> {problems:?}");
+        tree.map(&format!("it:probe {plugin}\nit:quiet none\n"));
+        assert!(!mentions(&tree.problems(), &["it:probe", &format!("does not list {plugin}")]), "{call}");
+    }
+
+    // A fixture dir the module names still counts, own root or not.
+    tree.put(
+        "core/tests/it/probe.rs",
+        "fn f() { let _ = \"FakePlugins\"; let _ = \"fixtures/probe_dir\"; }\n",
+    );
+    tree.put("core/tests/fixtures/probe_dir/file.fakets", "");
+    tree.map("it:probe none\nit:quiet none\n");
+    let problems = tree.problems();
+    assert!(mentions(&problems, &["it:probe", "fixtures/probe_dir", "typescript"]), "{problems:?}");
+}
+
+#[test]
+fn a_module_listed_as_not_spawning_may_hold_markers_under_a_row_of_none() {
+    let tree = Tree::new();
+    let body = format!("fn f() {{ let _ = \"a{FAKE_TS}\"; let _ = \"fixtures/probe_dir\"; }}\n");
+    tree.put("core/tests/fixtures/probe_dir/file.fakets", "");
+    assert!(MARKERS_NOT_SPAWNS.iter().any(|(name, _)| *name == "layout"));
+    tree.add_it_module("layout", &body);
+    tree.map("it:layout none\nit:quiet none\n");
+    assert_eq!(tree.problems(), Vec::<String>::new());
+
+    // The control: the same source under a name that is not listed is named.
+    let main = tree.dir.path().join("core/tests/it/main.rs");
+    fs::write(&main, "mod common;\nmod quiet;\nmod probe;\n").unwrap();
+    tree.put("core/tests/it/probe.rs", &body);
+    tree.map("it:probe none\nit:quiet none\n");
+    assert!(mentions(&tree.problems(), &["it:probe", "typescript"]), "{:?}", tree.problems());
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::lifecycle::CoreActivity;
-use super::registry::PluginRegistry;
+use super::plugin_host::PluginRegistry;
 use crate::mcp::{Activity, McpHost, PathCoverage};
 use crate::plugin_manifest::{Capabilities, PluginManifest};
 use crate::storage::index_store::IndexStore;
@@ -48,19 +48,19 @@ impl McpHost for DaemonHost {
     }
 
     fn manifests(&self) -> Vec<&PluginManifest> {
-        self.registry.manifests().collect()
+        self.registry.router().manifests().collect()
     }
 
     fn receiver_call_capabilities(&self) -> HashMap<String, Capabilities> {
-        self.registry.receiver_call_capabilities()
+        self.registry.router().receiver_call_capabilities()
     }
 
     fn entry_points(&self) -> Vec<String> {
-        self.registry.entry_points()
+        self.registry.router().entry_points()
     }
 
     fn missing_languages(&self) -> Vec<&'static str> {
-        self.registry.missing_languages()
+        self.registry.router().missing_languages()
     }
 
     fn missing_servers(&self, languages: &[String]) -> crate::mcp::MissingServers {

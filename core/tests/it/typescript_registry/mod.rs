@@ -1,6 +1,7 @@
-//! A plugin registry over one real bundled plugin (TypeScript by default) and
-//! a live index in a temp project, driven the way the daemon's watcher loop
-//! drives it. Shared by the tests that route settled paths to that plugin.
+//! A plugin registry over one real bundled plugin (TypeScript by default), or
+//! one toy-language fake plugin, and a live index in a temp project, driven
+//! the way the daemon's watcher loop drives it. Shared by the tests that route
+//! settled paths to that plugin.
 //!
 //! Needs that plugin's binary built in this profile
 //! (`cargo build --workspace`).
@@ -10,12 +11,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use g_mesh::daemon::manifest;
-use g_mesh::daemon::registry::PluginRegistry;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::connection::{self, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::daemon::PluginRegistry;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::plugin_manifest as manifest;
+use g_mesh::testkit::storage::connection::{self, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 
 pub struct Harness {
     project: tempfile::TempDir,
@@ -55,6 +56,16 @@ impl Harness {
         let dir = plugins.path().join(language);
         std::fs::create_dir_all(&dir).expect("failed to create the plugin directory");
         std::fs::write(dir.join("plugin.toml"), edit(text)).expect("failed to write the manifest");
+        Self::over(plugins)
+    }
+
+    /// The harness over one toy-language fake plugin for `language`, reading
+    /// files ending in `extension` (`g_mesh::testkit::test_plugin::install_toy`), with
+    /// `files_created` declared so a batch's creations are announced to it.
+    pub fn with_toy_plugin(language: &str, extension: &str) -> Self {
+        let plugins = tempfile::tempdir().expect("failed to create a plugin root");
+        let dir = g_mesh::testkit::test_plugin::install_toy(plugins.path(), language, extension);
+        g_mesh::testkit::test_plugin::declare_files_created(&dir);
         Self::over(plugins)
     }
 

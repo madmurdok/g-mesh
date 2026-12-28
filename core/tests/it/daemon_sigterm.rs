@@ -1,4 +1,4 @@
-//! That a real daemon stops when it is *asked* to - `g_mesh::process
+//! That a real daemon stops when it is *asked* to - `g_mesh::testkit::process
 //! ::request_stop`, which is `SIGTERM` on Unix - and stops without anyone
 //! having to insist.
 //!
@@ -7,7 +7,7 @@
 //! Every other stop mechanism in this project is built on this one. `g-mesh
 //! stop` asks before it insists (`cli::stop::terminate`), `shim
 //! ::retire_outdated_daemon` and `shim::evict_wedged_daemon` both go through
-//! that same escalation, and `g_mesh::process`'s own header states as fact
+//! that same escalation, and `g_mesh::testkit::process`'s own header states as fact
 //! that this daemon "installs no signal handler anywhere" and that "`SIGTERM`
 //! kills it outright today". Until now nothing checked it. Two things hid
 //! that: the escalation to `SIGKILL` means `g-mesh stop` would go on *working*
@@ -47,23 +47,26 @@
 //! Cross-platform, but the claim is carried by Unix. `process::request_stop`
 //! is `TerminateProcess` on Windows, which cannot be caught, so the assertion
 //! there is about the teardown that follows rather than about the daemon
-//! choosing to honour anything - see `g_mesh::process`'s header on why that is
+//! choosing to honour anything - see `g_mesh::testkit::process`'s header on why that is
 //! an honest difference in what the platform offers rather than a gap here.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::process;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::process;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
 use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
+
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 /// How long the daemon gets to honour a `SIGTERM` before this test calls it a
 /// failure.
@@ -79,14 +82,17 @@ const TERMINATION_BUDGET: Duration = Duration::from_secs(5);
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("failed to create a temp project root");
-        std::fs::write(dir.path().join("a.ts"), b"export const a = 1;\n")
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), FAKE_LANGUAGE, ".fk");
+        std::fs::write(dir.path().join("a.fk"), b"fn a\n")
             .expect("failed to seed the project with a source file");
-        Self { dir }
+        Self { dir, plugins }
     }
 
     fn root(&self) -> &Path {
@@ -103,7 +109,7 @@ impl Project {
 
     fn plugin_pid_file(&self) -> PathBuf {
         StateDir::of(self.root())
-            .map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE))
+            .map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE))
             .expect("failed to resolve the plugin pid file path")
     }
 
@@ -116,7 +122,8 @@ impl Project {
             .lifeline()
             .arg("mcp-shim")
             .current_dir(self.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env(self.plugins.env().0, self.plugins.env().1)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -186,9 +193,9 @@ fn a_real_daemon_stops_when_it_is_asked_to_without_having_to_be_killed() {
 
     // The plugin is the daemon's child with the daemon holding the write end
     // of its stdin, so a core that really went away closes that pipe and the
-    // plugin exits on it (index.ts's `end` handler). A plugin still running
-    // here would be half a gigabyte of tsserver left behind by a stop that
-    // reported success - which is the shape GM-320 set out to end.
+    // plugin exits on it. A plugin still running here would be a language
+    // server left behind by a stop that reported success - which is the shape
+    // GM-320 set out to end.
     common::wait_for("the plugin to go with its core", common::startup_timeout(), || {
         !daemon::is_process_alive(plugin)
     });

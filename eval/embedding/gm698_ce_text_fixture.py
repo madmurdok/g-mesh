@@ -80,7 +80,7 @@ def last_read(row, lines, tok):
     start, end = row["startLine"], row["endLine"]
     if row["kind"] not in T.BODY_KINDS or not lines:
         return start
-    se = T.signature_end(lines, start, end, row["language"])
+    se = T.header_end(lines, start, end, row["kind"], row["language"])
     idx = list(range(se + 1, min(end, len(lines) - 1) + 1))
     if row["language"] == "python":
         skip = T._skip_docstring([lines[i] for i in idx])
@@ -181,6 +181,54 @@ def synthetic():
                                                      file_path="a.ts"), ["type X =", "  | A", "  | B"])
     add("start is honoured", node(language="python", start=2, end=3, file_path="a.py"),
         ["import x", "", "def f():", "    return 1"])
+    # gdscript: the Python header rule; a script class's header is its class_name/extends lines
+    def gd(kind="Function", native_kind="method", name="f", end=0, start=0):
+        return node(kind, native_kind, name, f"Enemy.{name}", "scenes/enemy.gd", start, end, "gdscript")
+
+    add("gdscript dict literal in the body", gd(end=3),
+        ["func _ready() -> void:", "\tvar roots := {}", "\tfor r in roots:", "\t\tprint(r)"])
+    add("gdscript brace in a body comment", gd(end=3),
+        ["func f(a: int) -> int:", "\t# keeps {a} as is", "\tvar b = a; b += 1", "\treturn b"])
+    add("gdscript semicolon in the body", gd(end=2), ["func f(a: int) -> int:", "\tvar b = a; b += 1", "\treturn b"])
+    add("gdscript annotation and multi-line static header", gd(native_kind="static_method", name="make", end=5),
+        ['@rpc("any_peer", "call_local")', "static func make(", "\t\tname: String,",
+         '\t\topts := {"k": 1}', ") -> Node:", "\treturn null"])
+    add("gdscript colon in a string or comment inside the header", gd(end=2),
+        ["func f(s := 'a:',  # c:", "\t\tt := 1):", "\treturn s"])
+    add("gdscript lambda in the body", gd(end=3),
+        ["func f():", "\tvar g := func(x):", "\t\treturn {x: 1}", "\treturn g"])
+    add("gdscript one-line function", gd(end=0), ["func f(): return {}"])
+    add("gdscript string statement is not a docstring", gd(end=2),
+        ["func f():", '\t"""Not a doc."""', "\treturn 1"])
+    add("gdscript inner class", gd("Type", "class", "Loot", end=3),
+        ["class Loot extends RefCounted:", "\tvar gold := {}", "\tfunc take():", "\t\treturn gold"])
+    add("gdscript indented extends is no script header", gd("Type", "class", "Loot", end=2),
+        ["class Loot:", "\textends Node", "\tvar v := {}"])
+    add("gdscript enum", gd("Type", "enum", "State", end=3), ["enum State {", "\tIDLE,  # {", "\tRUN,", "}"])
+    add("gdscript script class", node("Type", "class", "Enemy", "Enemy", "scenes/enemy.gd", 0, 10, "gdscript"),
+        ["@tool", "## An enemy.", "class_name Enemy", "extends Node2D", "", "signal hit(n: int)",
+         'const LOOT := {"a": 1}', "var hp := 3", "", "func _ready():", "\tpass"])
+    add("gdscript script class with inline extends",
+        node("Type", "class", "Foo", "Foo", "foo.gd", 0, 3, "gdscript"),
+        ["class_name Foo extends Node", "## Speed.", "@export var speed := 1.0", "var extends_count := {}"])
+    add("gdscript script class without a header",
+        node("Type", "script", "util", "res://util.gd", "util.gd", 0, 4, "gdscript"),
+        ["@tool", "var cache := {}", "func f():", "\treturn cache", "extends_x()"])
+    add("gdscript column-0 extends inside a function's string", gd(end=4),
+        ["func f():", '\tvar s = """', "extends Node", '"""', "\tprint(s)"])
+    add("gdscript script class with an annotation before extends",
+        node("Type", "script", "tool", "res://tool.gd", "tool.gd", 0, 2, "gdscript"),
+        ["@tool extends Node", "var a := {}", "func f():"])
+    add("gdscript script class with annotations before class_name",
+        node("Type", "class", "Foo", "Foo", "foo.gd", 0, 3, "gdscript"),
+        ['@tool @icon("res://x.svg") class_name Foo', "extends Node", "signal s", "var a := {}"])
+    add("gdscript script class after a bom", node("Type", "script", "b", "res://b.gd", "b.gd", 0, 2, "gdscript"),
+        data="\ufeffextends Node\nvar a := {}\nfunc f():\n".encode())
+    add("gdscript header with a trailing comment", gd(end=2),
+        ["func f() -> int:  # note: {x}", "\tvar d := {}", "\treturn 1"])
+    add("gdscript hash inside strings", gd(end=2),
+        ['func f(s := "#a:"):', '\tvar t = "# {not a comment"', "\treturn t"])
+    add("gdscript one-line enum", gd("Type", "enum", "State", end=0), ["enum State {A, B}"])
     # body budget and kinds
     many = ["fn f() {"] + ["    " + " ".join(f"w{i}_{j}" for j in range(7)) for i in range(10)] + ["}"]
     add("stops at the first line that does not fit", node(end=len(many) - 1), many)

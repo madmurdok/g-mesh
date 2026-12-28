@@ -358,6 +358,7 @@ CRATE_MAP = {
     "shim": "g-mesh",
     "cli": "g-mesh",
     "language_servers": "g-mesh",
+    "testkit": "g-mesh",
     "ingest": "g-mesh",
     "watcher": "g-mesh",
 }

@@ -144,14 +144,15 @@ pub fn path_words(file_path: Option<&str>) -> String {
 }
 
 /// Index of the signature's last line, scanning from `start` (0-based): for
-/// Python the first line that ends in `:` at bracket depth 0 (past
-/// decorators and a multi-line header); for the other languages the first
-/// line holding a `{`, `;` or `=>` at bracket depth 0. `start` when no such
-/// line exists up to `end`. String contents and line comments are skipped;
-/// outside Python only `"` and `` ` `` open a string (`'` is a Rust
-/// lifetime).
+/// Python and GDScript the first line that ends in `:` at bracket depth 0
+/// (past decorators or annotations and a multi-line header); for the other
+/// languages the first line holding a `{`, `;` or `=>` at bracket depth 0.
+/// `start` when no such line exists up to `end`. String contents and line
+/// comments (`#` in Python and GDScript, `//` elsewhere) are skipped;
+/// outside Python and GDScript only `"` and `` ` `` open a string (`'` is a
+/// Rust lifetime).
 pub fn signature_end(lines: &[String], start: usize, end: usize, language: Option<&str>) -> usize {
-    let py = language == Some("python");
+    let py = language == Some("python") || language == Some("gdscript");
     let quotes: [char; 2] = if py { ['"', '\''] } else { ['"', '`'] };
     let Some(last) = lines.len().checked_sub(1).map(|last| last.min(end)) else { return start };
     let mut depth = 0usize;
@@ -186,7 +187,7 @@ pub fn signature_end(lines: &[String], start: usize, end: usize, language: Optio
             j += 1;
         }
         if py {
-            // A Python string does not continue past its line.
+            // A Python or GDScript string does not continue past its line.
             quote = None;
             if depth == 0 && tail == Some(':') {
                 return i;
@@ -194,6 +195,52 @@ pub fn signature_end(lines: &[String], start: usize, end: usize, language: Optio
         }
     }
     start
+}
+
+/// Index of the header's last line: for a GDScript `Type` whose span holds
+/// a script header line ([`is_script_header`]) the last such line (a script
+/// class spans its whole file, and its body is its members); otherwise
+/// [`signature_end`].
+pub fn header_end(
+    lines: &[String],
+    start: usize,
+    end: usize,
+    kind: Option<&str>,
+    language: Option<&str>,
+) -> usize {
+    let script = kind == Some("Type") && language == Some("gdscript");
+    let last = lines.len().checked_sub(1).map(|last| last.min(end));
+    let found =
+        last.filter(|_| script).and_then(|last| (start..=last).rev().find(|&i| is_script_header(&lines[i])));
+    found.unwrap_or_else(|| signature_end(lines, start, end, language))
+}
+
+/// Whether `line` is a GDScript script header statement: at column 0, after
+/// an optional BOM and any annotations (`@name` or `@name(...)`, spaces or
+/// tabs between), the word `class_name` or `extends`. Words and names are
+/// ASCII. Only a script's own header sits at column 0 like this: an inner
+/// class writes `extends` on its `class` line or indented.
+fn is_script_header(line: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut rest = line.strip_prefix('\u{feff}').unwrap_or(line);
+    loop {
+        let keyword = ["class_name", "extends"]
+            .iter()
+            .any(|word| rest.strip_prefix(word).is_some_and(|after| !after.starts_with(is_word)));
+        if keyword {
+            return true;
+        }
+        let Some(annotation) = rest.strip_prefix('@') else { return false };
+        if !annotation.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return false;
+        }
+        let mut after = annotation.trim_start_matches(is_word);
+        if let Some(args) = after.strip_prefix('(') {
+            let Some(close) = args.find(')') else { return false };
+            after = &args[close + 1..];
+        }
+        rest = after.trim_start_matches([' ', '\t']);
+    }
 }
 
 /// Index of the first line after a leading Python docstring in `lines`
@@ -219,12 +266,18 @@ fn punctuation_only(line: &str) -> bool {
     line.chars().all(|c| is_py_space(c) || "{}()[];,".contains(c))
 }
 
-/// Source lines after the signature ([`signature_end`]) up to `end`
+/// Source lines after the header ([`header_end`]) up to `end`
 /// (0-based, inclusive, clipped to the file), a leading Python docstring
 /// skipped, lines of only whitespace and `{}()[];,` dropped, whitespace runs
 /// collapsed to one space, each line cut at [`LINE_CHARS`] characters.
-pub fn body_lines(lines: &[String], start: usize, end: usize, language: Option<&str>) -> Vec<String> {
-    let from = signature_end(lines, start, end, language).saturating_add(1);
+pub fn body_lines(
+    lines: &[String],
+    start: usize,
+    end: usize,
+    kind: Option<&str>,
+    language: Option<&str>,
+) -> Vec<String> {
+    let from = header_end(lines, start, end, kind, language).saturating_add(1);
     let to = end.saturating_add(1).min(lines.len());
     let mut span = if from < to { &lines[from..to] } else { &[][..] };
     if language == Some("python") {
@@ -256,7 +309,7 @@ pub fn body(
     }
     let mut out: Vec<String> = Vec::new();
     let mut tokens = 0usize;
-    for line in body_lines(lines, start, end, language) {
+    for line in body_lines(lines, start, end, kind, language) {
         tokens = tokens.saturating_add(tok(&line));
         if tokens > BODY_BUDGET {
             break;
@@ -326,6 +379,112 @@ mod tests {
     /// Python's `len(s.split())`.
     fn whitespace_words(s: &str) -> usize {
         s.split(is_py_space).filter(|w| !w.is_empty()).count()
+    }
+
+    fn src(text: &str) -> Vec<String> {
+        text.lines().map(String::from).collect()
+    }
+
+    /// Body lines of the whole of `text` as a node of `kind` in `language`.
+    fn body_of(text: &str, kind: &str, language: &str) -> Vec<String> {
+        let lines = src(text);
+        body_lines(&lines, 0, lines.len() - 1, Some(kind), Some(language))
+    }
+
+    fn gd_fn(text: &str) -> Vec<String> {
+        body_of(text, "Function", "gdscript")
+    }
+
+    #[test]
+    fn gdscript_dict_literal_in_the_first_body_line_stays_in_the_body() {
+        assert_eq!(gd_fn("func f():\n\tvar d = {\"a\": 1}\n\treturn d"), ["var d = {\"a\": 1}", "return d"]);
+    }
+
+    #[test]
+    fn gdscript_semicolon_in_a_body_line_stays_in_the_body() {
+        assert_eq!(
+            gd_fn("func f(a: int) -> int:\n\tvar b = a; b += 1\n\treturn b"),
+            ["var b = a; b += 1", "return b"]
+        );
+    }
+
+    #[test]
+    fn gdscript_brace_in_a_body_comment_does_not_end_the_header() {
+        assert_eq!(gd_fn("func f():\n\t# open {\n\treturn 1"), ["# open {", "return 1"]);
+    }
+
+    #[test]
+    fn gdscript_multi_line_header_with_colons_in_defaults_ends_at_the_colon_line() {
+        let text =
+            "static func make(\n\ta: String = \"x:\",  # c:\n\tb: Dictionary = {}\n) -> Node:\n\treturn null";
+        assert_eq!(gd_fn(text), ["return null"]);
+    }
+
+    #[test]
+    fn gdscript_one_line_function_has_no_body() {
+        assert!(gd_fn("func f(): return {}").is_empty());
+    }
+
+    #[test]
+    fn gdscript_triple_quoted_first_statement_is_not_a_docstring() {
+        assert_eq!(gd_fn("func f():\n\t\"\"\"note\"\"\"\n\treturn 1"), ["\"\"\"note\"\"\"", "return 1"]);
+    }
+
+    #[test]
+    fn gdscript_script_class_body_starts_after_class_name_and_extends() {
+        let text = "@tool\nclass_name Foo\nextends Node\n\nsignal hit\nconst N = 3\nfunc f():\n\treturn 1";
+        assert_eq!(body_of(text, "Type", "gdscript"), ["signal hit", "const N = 3", "func f():", "return 1"]);
+    }
+
+    #[test]
+    fn gdscript_annotation_before_extends_on_the_same_line_is_a_script_header() {
+        assert_eq!(
+            body_of("@tool extends Node\nvar a := {}\nfunc f():", "Type", "gdscript"),
+            ["var a := {}", "func f():"]
+        );
+        assert_eq!(
+            body_of("@icon(\"x.svg\") @tool\tclass_name Foo\nvar a = 1", "Type", "gdscript"),
+            ["var a = 1"]
+        );
+    }
+
+    #[test]
+    fn gdscript_script_class_after_a_bom_is_a_script_header() {
+        assert_eq!(
+            body_of("\u{feff}extends Node\nvar a := {}\nfunc f():", "Type", "gdscript"),
+            ["var a := {}", "func f():"]
+        );
+    }
+
+    #[test]
+    fn gdscript_script_header_word_needs_a_word_boundary_and_column_zero() {
+        // No header line: the Python rule skips to the first `:` line.
+        assert_eq!(body_of("extends_x()\nfunc f():\n\treturn 1", "Type", "gdscript"), ["return 1"]);
+        assert_eq!(
+            body_of("class Loot extends Node:\n\textends Foo\n\tvar a", "Type", "gdscript"),
+            ["extends Foo", "var a"]
+        );
+    }
+
+    #[test]
+    fn gdscript_function_with_a_column_zero_extends_in_a_string_uses_the_python_rule() {
+        let text = "func f():\n\tvar s = \"\"\"\nextends Node\n\"\"\"\n\treturn s";
+        assert_eq!(gd_fn(text), ["var s = \"\"\"", "extends Node", "\"\"\"", "return s"]);
+        assert_eq!(body_of(text, "Type", "gdscript"), ["\"\"\"", "return s"]);
+    }
+
+    #[test]
+    fn python_function_still_skips_its_docstring() {
+        let text = "def f(a):\n    \"\"\"Doc {x}; y\n    more\n    \"\"\"\n    return {1: a}";
+        assert_eq!(body_of(text, "Function", "python"), ["return {1: a}"]);
+    }
+
+    #[test]
+    fn brace_language_header_still_ends_at_the_first_brace() {
+        assert_eq!(
+            body_of("fn f(a: u8) -> u8 {\n    let d = {1};\n    a\n}", "Function", "rust"),
+            ["let d = {1};", "a"]
+        );
     }
 
     /// Every fixture case, built here with a whitespace-word counter,

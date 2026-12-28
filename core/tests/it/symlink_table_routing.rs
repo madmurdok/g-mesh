@@ -24,9 +24,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::{RoleClient, ServiceExt};
@@ -61,9 +60,9 @@ impl Harness {
                 "[plugin]\nlanguage = \"toy\"\nprotocol_version = {}\nplugin_version = \"{}\"\n\n\
                  [plugin.spawn]\ncommand = \"{}/g-mesh-plugin-toy\"\n\n\
                  [plugin.languages]\nextensions = [\".toy\"]\n",
-                g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION,
+                g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION,
                 env!("CARGO_PKG_VERSION"),
-                daemon::manifest::BIN_DIR_PLACEHOLDER,
+                g_mesh::testkit::plugin_manifest::BIN_DIR_PLACEHOLDER,
             ),
         )
         .unwrap();
@@ -112,11 +111,11 @@ impl Harness {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
-                .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
                 // No real model: keeps the embedding backfill pass a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         }))
         .expect("failed to spawn the shim");
         let client = ().serve(transport).await.expect("the shim must reach the daemon");
@@ -150,7 +149,7 @@ impl Harness {
     fn stop_daemon(&self) {
         let mut pid_files: Vec<PathBuf> = [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::testkit::daemon::BUNDLED_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
@@ -167,7 +166,9 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.stop_daemon();
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {

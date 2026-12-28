@@ -1,7 +1,7 @@
 //! GM-291's own acceptance test: `[plugin] memoryLimitMb` (GM-274) enforced
 //! against a REAL rust-analyzer, not GM-274's synthetic "memory-hungry" Node
 //! fixture (`test_plugin::install_memory_hungry`,
-//! `core/src/daemon/lifecycle.rs`'s own
+//! `core/src/daemon/plugin_host/supervisor.rs`'s own
 //! `a_plugin_over_its_memory_limit_is_put_to_sleep_and_its_language_suspended`).
 //! Same shape as that test - a real [`PluginSupervisor`] driven directly, not
 //! through a spawned `g-mesh daemon` subprocess or the supervise-loop tick -
@@ -19,7 +19,7 @@
 //! differently is use the real plugin binary and a real language server
 //! behind it, both of which need the heavier `core/tests/` treatment (a real
 //! `cargo build`, `rust-analyzer` on `PATH`) rather than living in
-//! `core/src/daemon/lifecycle.rs`'s fast `#[cfg(test)]` suite. Driving the
+//! `core/src/daemon/plugin_host/supervisor.rs`'s fast `#[cfg(test)]` suite. Driving the
 //! real `g-mesh daemon` binary and its supervise-loop tick was tried first
 //! and rejected: `IdleTimeouts::tick` and `check_memory_limit` fight over the
 //! very same `PluginSupervisor::inner` mutex a real `semanticPass` round trip
@@ -101,16 +101,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g_mesh::config::{self, PluginConfig, ProjectConfig};
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::lifecycle::PluginSupervisor;
-use g_mesh::daemon::manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
-use g_mesh::daemon::memory::process_tree_sample;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::config::{self, PluginConfig, ProjectConfig};
+use g_mesh::testkit::daemon::process_tree_sample;
+use g_mesh::testkit::daemon::PluginSupervisor;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins, PluginManifest};
+use g_mesh::testkit::storage::connection::project_dir;
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
 use rusqlite::Connection;
@@ -247,7 +247,7 @@ fn semantic_pass_done_for_rust(conn: &IndexStore) -> bool {
 
 /// Spawns the real plugin with `idle_timeout: None` (idle sleep off
 /// entirely) so nothing but `check_memory_limit` can ever put it to sleep -
-/// the same isolation GM-274's own lifecycle.rs tests rely on, and load-
+/// the same isolation GM-274's own supervisor.rs tests rely on, and load-
 /// bearing here specifically: an ordinary idle timeout racing the same lock
 /// would make "suspended because of memoryLimitMb" ambiguous.
 ///
@@ -494,7 +494,7 @@ fn assert_over_its_memory_limit_is_suspended_and_structural_work_continues(manif
 
     // Suspension persists across the wake - it is not an idle-sleep artifact
     // that clears once the plugin wakes back up (same assertion GM-274's own
-    // lifecycle.rs test makes for its synthetic fixture).
+    // supervisor.rs test makes for its synthetic fixture).
     assert!(supervisor.is_semantic_suspended(), "suspension must survive the structural wake");
     assert!(
         supervisor.semantic_pass(&conn, Vec::new(), file_count).expect("must not error, just skip").is_none(),
@@ -576,6 +576,7 @@ fn with_a_memory_limit_far_above_real_usage_a_real_rust_analyzer_is_left_alone()
 /// same way `mcp_e2e.rs`'s and `plugin_bridge.rs`'s own `Project` helpers do.
 struct DaemonProject {
     dir: tempfile::TempDir,
+    plugins: tempfile::TempDir,
     daemon: Child,
 }
 
@@ -584,11 +585,9 @@ impl DaemonProject {
     /// with `[plugin] memoryLimitMb` set in the project's *real*
     /// `~/.g-mesh/projects/<hash>/config.toml` before the daemon ever reads
     /// it (`daemon::run` reads config exactly once, at startup - see
-    /// `core/src/daemon/mod.rs`). No `G_MESH_PLUGIN_ROOTS_OVERRIDE`: the
-    /// default checkout-layout discovery (`daemon::manifest::bundled_roots`,
-    /// `CARGO_MANIFEST_DIR/../plugins`) already finds the real
-    /// `plugins/rust/plugin.toml` in this repository, which is the whole
-    /// point - this test needs the plugin exactly as a user gets it.
+    /// `core/src/daemon/mod.rs`). The daemon discovers only the checked-in
+    /// `plugins/rust/plugin.toml` (`common::real_plugin_root`), unchanged, so
+    /// it starts the Rust plugin and rust-analyzer exactly as a user gets them.
     fn spawn(memory_limit_mb: Option<u64>) -> Self {
         let dir = tempfile::tempdir().expect("failed to create a project root");
         copy_dir(Path::new(FIXTURE), dir.path());
@@ -602,18 +601,20 @@ impl DaemonProject {
         )
         .expect("failed to write the project's config.toml");
 
+        let plugins = common::real_plugin_root(&["rust"]);
         let daemon = std::process::Command::new(BIN)
             .lifeline()
             .arg("daemon")
             .arg("--project-root")
             .arg(dir.path())
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, plugins.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("failed to spawn the daemon");
 
-        Self { dir, daemon }
+        Self { dir, plugins, daemon }
     }
 
     fn root(&self) -> &Path {
@@ -705,7 +706,8 @@ async fn the_generated_mcp_instructions_reflect_a_real_suspended_rust() {
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+            .env(g_mesh::testkit::plugin_manifest::PLUGIN_ROOTS_OVERRIDE_ENV, project.plugins.path());
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");

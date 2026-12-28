@@ -2,15 +2,13 @@
 //! checkout's and reconciles it with the worktree's files before any tool
 //! call answers (`daemon::seed`, docs/design/GM-564-seed-worktree-index.md).
 //!
-//! The whole stack - shim, daemon, the real TypeScript plugin - over a temp
-//! git repository: the main checkout is indexed by its own daemon and
+//! The whole stack - shim, daemon, a toy-language fake plugin (`.fk`, with
+//! `package.json` and `tsconfig*.json` as its watch files) - over a temp git
+//! repository: the main checkout is indexed by its own daemon and
 //! stopped, `git worktree add` makes the worktree, the worktree is changed,
 //! and the worktree's daemon starts. Lookups are by symbol name only, so no
 //! query-time freshness check (file-anchored calls only) can stand in for
 //! the reconcile.
-//!
-//! Requires the plugin binaries (`cargo build --workspace`) and the
-//! TypeScript plugin's `node_modules` (`npm ci` in plugins/typescript).
 #![cfg(unix)]
 
 use std::fs;
@@ -18,9 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -35,14 +32,19 @@ use crate::common::Lifeline;
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
 /// A hang guard for one start's reconcile, its semantic pass and a
-/// TypeScript reindex of a handful of files on a loaded machine.
+/// reindex of a handful of files on a loaded machine.
 const DEADLINE: Duration = Duration::from_secs(180);
 
 /// The test-only hold of `daemon::seed::hold_the_seeded_reconcile_for_tests`.
 const HOLD_ENV: &str = "G_MESH_SEED_HOLD_RECONCILE_FILE";
 
+/// The fake plugin's language, as the daemon's log lines and the index name it.
+const LANGUAGE: &str = "fake";
+
+/// `name` declared on line `value - 1`: the line a definition answers is what
+/// tells one version of the file from another.
 fn function(name: &str, value: u32) -> String {
-    format!("export function {name}(): number {{\n  return {value};\n}}\n")
+    format!("{}fn {name}\n", "\n".repeat(value as usize - 1))
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -92,35 +94,53 @@ struct Harness {
     _dir: tempfile::TempDir,
     main: PathBuf,
     worktree: PathBuf,
-    /// Outside both checkouts: the plugin root and one daemon log per start.
+    /// Outside both checkouts: one daemon log per start.
     aux: tempfile::TempDir,
+    plugins: common::FakePlugins,
+    /// The fake plugin's directory, for its scripted answers.
+    plugin_dir: PathBuf,
     starts: usize,
 }
 
 impl Harness {
-    /// The main checkout, committed (`src/kept.ts`, `src/changed.ts`,
-    /// `src/deleted.ts`, `generated/gen.ts`, `package.json`,
+    /// The main checkout, committed (`src/kept.fk`, `src/changed.fk`,
+    /// `src/deleted.fk`, `generated/gen.fk`, `package.json`,
     /// `tsconfig.json`, `.gitignore`) plus one untracked file
-    /// (`src/untracked.ts`), every file an hour old as a real project's are.
+    /// (`src/untracked.fk`), every file an hour old as a real project's are.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let aux = tempfile::tempdir().unwrap();
-        let plugins = aux.path().join("plugins");
-        fs::create_dir_all(&plugins).unwrap();
-        let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript");
-        std::os::unix::fs::symlink(checkout.canonicalize().unwrap(), plugins.join("typescript")).unwrap();
-        let harness = Self { main: base.join("main"), worktree: base.join("wt"), _dir: dir, aux, starts: 0 };
+        let plugins = common::FakePlugins::new();
+        let plugin_dir =
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
+        let manifest = plugin_dir.join("plugin.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(!text.contains("[plugin.workspace]"), "the toy manifest has no workspace table yet");
+        fs::write(
+            &manifest,
+            format!("{text}\n[plugin.workspace]\nwatch_files = [\"package.json\", \"tsconfig*.json\"]\n"),
+        )
+        .unwrap();
+        let harness = Self {
+            main: base.join("main"),
+            worktree: base.join("wt"),
+            _dir: dir,
+            aux,
+            plugins,
+            plugin_dir,
+            starts: 0,
+        };
 
         let main = &harness.main;
         let files = [
             ("package.json", "{ \"name\": \"seed-fixture\", \"private\": true }\n".to_string()),
             ("tsconfig.json", "{ \"compilerOptions\": { \"strict\": true } }\n".to_string()),
             (".gitignore", "node_modules/\n".to_string()),
-            ("src/kept.ts", function("keptThing", 1)),
-            ("src/changed.ts", function("changedThing", 1)),
-            ("src/deleted.ts", function("goner", 1)),
-            ("generated/gen.ts", function("genThing", 1)),
+            ("src/kept.fk", function("keptThing", 1)),
+            ("src/changed.fk", function("changedThing", 1)),
+            ("src/deleted.fk", function("goner", 1)),
+            ("generated/gen.fk", function("genThing", 1)),
         ];
         for (relative, contents) in &files {
             write(main, relative, contents);
@@ -128,11 +148,11 @@ impl Harness {
         git(main, &["init", "-q"]);
         git(main, &["add", "."]);
         git(main, &["commit", "-q", "-m", "init"]);
-        write(main, "src/untracked.ts", &function("untrackedThing", 1));
+        write(main, "src/untracked.fk", &function("untrackedThing", 1));
         for (relative, _) in &files {
             common::backdate_an_hour(&main.join(relative));
         }
-        common::backdate_an_hour(&main.join("src/untracked.ts"));
+        common::backdate_an_hour(&main.join("src/untracked.fk"));
         harness
     }
 
@@ -151,16 +171,16 @@ impl Harness {
     }
 
     /// `git worktree add`, then the worktree's own changes: `changedThing`
-    /// edited and moved down, `src/deleted.ts` deleted, `src/created.ts`
+    /// edited and moved down, `src/deleted.fk` deleted, `src/created.fk`
     /// created, and `generated/` gitignored (still on disk).
     fn add_worktree(&self) {
         git(&self.main, &["worktree", "add", "-q", "-b", "wt-branch", self.worktree.to_str().unwrap()]);
         let wt = &self.worktree;
-        write(wt, "src/changed.ts", &format!("// moved\n// down\n\n{}", function("changedThing", 2)));
-        fs::remove_file(wt.join("src/deleted.ts")).unwrap();
-        write(wt, "src/created.ts", &function("createdThing", 3));
+        write(wt, "src/changed.fk", &format!("// moved\n// down\n\n{}", function("changedThing", 2)));
+        fs::remove_file(wt.join("src/deleted.fk")).unwrap();
+        write(wt, "src/created.fk", &function("createdThing", 3));
         write(wt, ".gitignore", "node_modules/\ngenerated/\n");
-        assert!(wt.join("generated/gen.ts").is_file());
+        assert!(wt.join("generated/gen.fk").is_file());
     }
 
     fn log(&self, start: usize) -> PathBuf {
@@ -177,7 +197,7 @@ impl Harness {
     async fn connect(&mut self, root: &Path, env: &[(&str, &Path)]) -> RunningService<RoleClient, ()> {
         self.starts += 1;
         let log = self.log(self.starts);
-        let plugins = self.aux.path().join("plugins");
+        let (plugins_key, plugins) = (self.plugins.env().0, self.plugins.env().1.to_path_buf());
         let root = root.to_path_buf();
         let env: Vec<(String, PathBuf)> = env.iter().map(|(k, v)| (k.to_string(), v.to_path_buf())).collect();
         let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|cmd| {
@@ -185,11 +205,11 @@ impl Harness {
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
                 .env_remove("G_MESH_SEED")
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
-                .env(daemon::manifest::PLUGIN_ROOTS_OVERRIDE_ENV, &plugins)
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_key, &plugins)
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             for (key, value) in &env {
                 cmd.env(key, value);
             }
@@ -285,7 +305,7 @@ impl Index {
     }
 
     fn semantic_pass_completed(&self) -> bool {
-        g_mesh::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
+        g_mesh::testkit::storage::schema::semantic_pass_completed(&self.0).unwrap_or(false)
     }
 
     /// Whether the seed's first-start reconcile is stamped; a failed read
@@ -370,7 +390,7 @@ async fn definition(client: &RunningService<RoleClient, ()>, name: &str) -> Valu
 /// - skip `reconcile_since_index` in `spawn_watch_consumer`'s `Seeded` arm
 ///   (seed only): `changedThing` answers main's source;
 /// - seeded mode with the plain deleted rule (`unwalked` empty, `deleted` =
-///   live and absent on disk): `generated/gen.ts` stays, `2 deleted`;
+///   live and absent on disk): `generated/gen.fk` stays, `2 deleted`;
 /// - drop the `owed_semantic_file_passes` call in `spawn_watch_consumer`:
 ///   the reparsed files stay semantic-pending.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -387,30 +407,29 @@ async fn a_seeded_worktree_answers_like_main_and_with_its_own_changes() {
 
     assert!(harness.log_text().contains("index seeded from"), "daemon log:\n{}", harness.log_text());
     assert_eq!(kept, main_kept, "an unchanged file answers as the main checkout's index does");
-    let changed_text = changed.to_string();
     assert!(
-        changed_text.contains("return 2") && !changed_text.contains("return 1"),
-        "the changed symbol answers the worktree's source: {changed}"
+        changed["startLine"] == 4 && main_kept["startLine"] == 0,
+        "the changed symbol answers the worktree's source (moved down to line 4): {changed}"
     );
-    assert!(created.to_string().contains("src/created.ts"), "{created}");
+    assert!(created.to_string().contains("src/created.fk"), "{created}");
     assert_eq!(
         harness.reconciled().await,
         Reconciled { seeded: true, deleted: 3, created: 1, reindexed: 2 },
-        "src/deleted.ts, src/untracked.ts and generated/gen.ts retired; src/created.ts and src/changed.ts \
+        "src/deleted.fk, src/untracked.fk and generated/gen.fk retired; src/created.fk and src/changed.fk \
          reparsed"
     );
     harness.await_seed_settled().await;
     let index = Index::open(&worktree).unwrap();
     let files = index.files();
-    for gone in ["src/deleted.ts", "src/untracked.ts", "generated/gen.ts"] {
+    for gone in ["src/deleted.fk", "src/untracked.fk", "generated/gen.fk"] {
         assert!(!files.contains(&gone.to_string()), "{gone} must be gone: {files:?}");
     }
     assert!(index.defined_in("genThing").is_empty() && index.defined_in("untrackedThing").is_empty());
-    assert_eq!(index.defined_in("changedThing"), ["src/changed.ts"]);
+    assert_eq!(index.defined_in("changedThing"), ["src/changed.fk"]);
     drop(index);
     let log = harness.log_text();
     assert!(
-        !log.contains("reindexing typescript"),
+        !log.contains(&format!("reindexing {LANGUAGE}")),
         "identical watch files reindex nothing; daemon log:\n{log}"
     );
     harness.stop(&worktree, client).await;
@@ -446,7 +465,7 @@ async fn a_tool_call_waits_for_the_seeded_reconcile() {
     assert!(!call.is_finished(), "the call answered while the seeded reconcile was held");
     fs::remove_file(&hold).unwrap();
     let created = call.await.unwrap();
-    assert!(created.to_string().contains("src/created.ts"), "{created}");
+    assert!(created.to_string().contains("src/created.fk"), "{created}");
     harness.await_seed_settled().await;
     let client = std::sync::Arc::into_inner(client).expect("the call is done with the client");
     harness.stop(&worktree, client).await;
@@ -455,7 +474,7 @@ async fn a_tool_call_waits_for_the_seeded_reconcile() {
 /// A start that died before stamping its seeded reconcile (`reconciledAt`
 /// cleared with no daemon running: the state it leaves) runs the seeded
 /// reconcile again, and compares the watch files again: a differing
-/// `tsconfig.json` reindexes TypeScript. Once stamped, the next start is a
+/// `tsconfig.json` reindexes the fake language. Once stamped, the next start is a
 /// plain one, and retries the per-file semantic pass a semantic-pending file
 /// is still owed.
 ///
@@ -483,13 +502,15 @@ async fn an_unstamped_seed_is_reconciled_again_and_a_stamped_one_starts_plain() 
     assert!(reconciled.seeded, "{reconciled:?}");
     assert!(harness.log_text().contains("the index is a seed"));
     assert!(!harness.log_text().contains("index seeded from"), "the existing index is not copied again");
-    harness.await_log_line("tsconfig.json differs from the seed's source - reindexing typescript").await;
+    harness
+        .await_log_line(&format!("tsconfig.json differs from the seed's source - reindexing {LANGUAGE}"))
+        .await;
     harness.await_seed_settled().await;
     harness.stop(&worktree, client).await;
 
-    harness.edit_worktree_index(
-        "INSERT INTO semantic_pending_files (language, filePath) VALUES ('typescript', 'src/kept.ts');",
-    );
+    harness.edit_worktree_index(&format!(
+        "INSERT INTO semantic_pending_files (language, filePath) VALUES ('{LANGUAGE}', 'src/kept.fk');"
+    ));
     let client = harness.connect(&worktree, &[]).await;
     let reconciled = harness.reconciled().await;
     assert!(!reconciled.seeded, "{reconciled:?}");
@@ -499,46 +520,56 @@ async fn an_unstamped_seed_is_reconciled_again_and_a_stamped_one_starts_plain() 
             index.semantic_pending_files().is_empty()
         })
         .await;
-    harness.await_log_line("semantic pass over 1 semantic-pending typescript file(s)").await;
+    harness.await_log_line(&format!("semantic pass over 1 semantic-pending {LANGUAGE} file(s)")).await;
     harness.stop(&worktree, client).await;
 }
 
-/// A file the worktree does not have (`src/m.ts`, deleted there) is retired
-/// by the seeded reconcile, and its unchanged importer `src/a.ts` (not
+/// A file the worktree does not have (`src/m.fk`, deleted there) is retired
+/// by the seeded reconcile, and its unchanged importer `src/a.fk` (not
 /// reparsed) is re-extracted in the same start, once its first tool call
-/// activates it: `./m` falls back to
-/// `src/m/index.ts`, no edge is left pointing at the retired file, nothing
-/// stays owed. The reconcile is held so the activation's first read of the
+/// activates it: its import falls back to `src/m/index.fk`, no edge is left
+/// pointing at the retired file, nothing stays owed. The toy resolves an
+/// import to its one named file, so the plugin's answer for `src/a.fk` is
+/// scripted as a resolver with a second candidate answers it
+/// ([`fallback_answer`]); the main checkout's walk is the toy's own. The reconcile is held so the activation's first read of the
 /// owed re-extracts runs before the reconcile records any.
 ///
 /// Control: drop the second `resume_owed_reextracts` call in
 /// `ActivationCtx::activate` (after `seed_reconciled.recv()`): `./m` stays
-/// on the retired `src/m.ts` and its row stays owed.
+/// on the retired `src/m.fk` and its row stays owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_the_seeded_reconcile_retires_has_its_importer_re_extracted_in_the_same_start() {
     let mut harness = Harness::new();
     let main = harness.main.clone();
     for (relative, contents) in [
-        ("src/m.ts", function("mThing", 1)),
-        ("src/m/index.ts", function("mThing", 2)),
-        ("src/a.ts", format!("import {{ mThing }} from \"./m\";\n{}", function("aThing", 1))),
+        ("src/m.fk", function("mThing", 1)),
+        ("src/m/index.fk", function("mThing", 2)),
+        ("src/a.fk", format!("import src/m.fk\n{}", function("aThing", 1))),
     ] {
         write(&main, relative, &contents);
     }
     git(&main, &["add", "src"]);
     git(&main, &["commit", "-q", "-m", "m"]);
-    for relative in ["src/m.ts", "src/m/index.ts", "src/a.ts"] {
+    for relative in ["src/m.fk", "src/m/index.fk", "src/a.fk"] {
         common::backdate_an_hour(&main.join(relative));
     }
+    // Before any daemon: a changed file in the plugin directory reads as a
+    // rebuilt plugin, whose index the worktree would not seed from. The main
+    // checkout's daemon never asks for src/a.fk (its walk answers it).
+    g_mesh::testkit::test_plugin::set_file_changed_answers(
+        &harness.plugin_dir,
+        "src/a.fk",
+        &[&fallback_answer()],
+    );
     harness.index_main().await;
     assert_eq!(
-        Index::open(&main).unwrap().imports_of("src/a.ts"),
-        ["src/m.ts"],
-        "main links ./m to src/m.ts"
+        Index::open(&main).unwrap().imports_of("src/a.fk"),
+        ["src/m.fk"],
+        "main links ./m to src/m.fk"
     );
     harness.add_worktree();
     let worktree = harness.worktree.clone();
-    fs::remove_file(worktree.join("src/m.ts")).unwrap();
+    fs::remove_file(worktree.join("src/m.fk")).unwrap();
     let hold = harness.aux.path().join("hold-the-seeded-reconcile");
     fs::write(&hold, "").unwrap();
 
@@ -557,15 +588,15 @@ async fn a_file_the_seeded_reconcile_retires_has_its_importer_re_extracted_in_th
     call.await.unwrap();
     harness.await_seed_settled().await;
     harness
-        .await_index(&worktree, "the owed re-extract of src/a.ts", |index| index.owed_reextracts().is_empty())
+        .await_index(&worktree, "the owed re-extract of src/a.fk", |index| index.owed_reextracts().is_empty())
         .await;
 
     let index = Index::open(&worktree).unwrap();
-    assert!(!index.files().contains(&"src/m.ts".to_string()), "src/m.ts retired");
+    assert!(!index.files().contains(&"src/m.fk".to_string()), "src/m.fk retired");
     assert_eq!(
-        index.imports_of("src/a.ts"),
-        ["src/m/index.ts"],
-        "./m falls back (dangling: {:?}); daemon log:\n{}",
+        index.imports_of("src/a.fk"),
+        ["src/m/index.fk"],
+        "the import falls back (dangling: {:?}); daemon log:\n{}",
         index.dangling(),
         harness.log_text()
     );
@@ -574,4 +605,49 @@ async fn a_file_the_seeded_reconcile_retires_has_its_importer_re_extracted_in_th
     drop(index);
     let client = std::sync::Arc::into_inner(client).expect("the call is done with the client");
     harness.stop(&worktree, client).await;
+}
+
+/// The complete `fileChanged` answer for `src/a.fk` (`import src/m.fk`, then
+/// `fn aThing`) of a plugin whose resolver, with `src/m.fk` gone, falls back
+/// to `src/m/index.fk`: the toy's own rows, with the import's placeholder
+/// addressed at the fallback. Its id names the new target, as an SDK
+/// plugin's `placeholder_id` does, so the placeholder and its `IMPORTS` edge
+/// are new rows rather than the old ids retargeted.
+fn fallback_answer() -> String {
+    let node = |id: &str, kind: &str, name: &str, range: [u32; 4]| {
+        json!({
+            "id": id, "kind": kind, "name": name, "qualifiedName": name, "filePath": "src/a.fk",
+            "range": { "start": { "line": range[0], "col": range[1] }, "end": { "line": range[2], "col": range[3] } },
+            "visibility": "public", "language": LANGUAGE,
+        })
+    };
+    let edge = |from: &str, to: &str, kind: &str, resolved: bool| {
+        json!({
+            "id": format!("{from} -{kind}-> {to}"), "fromId": from, "toId": to, "kind": kind,
+            "source": "syntactic", "engine": "fake-parser", "resolved": resolved,
+        })
+    };
+    let (file, import, function) = ("src/a.fk#file", "src/a.fk#import:src/m/index.fk", "src/a.fk#fn:aThing");
+    let mut file_node = node(file, "File", "a.fk", [0, 0, 1, 9]);
+    file_node["qualifiedName"] = json!("src/a.fk");
+    file_node["visibility"] = json!("file");
+    let mut import_node = node(import, "Module", "src/m.fk", [0, 0, 0, 15]);
+    import_node["visibility"] = json!("file");
+    import_node["signature"] = json!("import src/m.fk");
+    import_node["nativeKind"] = json!("resolved_module");
+    import_node["target"] = json!({ "scope": { "file": "src/m/index.fk" }, "key": { "name": "*" } });
+    let mut function_node = node(function, "Function", "aThing", [1, 0, 1, 9]);
+    function_node["signature"] = json!("fn aThing");
+    json!({
+        "upsertNodes": [file_node, import_node, function_node],
+        "deleteNodeIds": [],
+        "upsertEdges": [
+            edge(file, function, "DEFINES", true),
+            edge(file, function, "EXPORTS", true),
+            edge(file, import, "IMPORTS", false),
+        ],
+        "deleteEdgeIds": [],
+        "complete": true,
+    })
+    .to_string()
 }

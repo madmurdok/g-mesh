@@ -4,9 +4,8 @@
 //! daemon itself decides on), this exercises the daemon finding its plugin
 //! gone the hard way - mid request - and recovering from it on its own.
 //!
-//! Exercises `daemon::plugin::PluginProcess` directly (the real TypeScript
-//! plugin binary, built by `cargo build --workspace`)
-//! rather than the full daemon binary + filesystem watcher: the acceptance
+//! Exercises `daemon::plugin_host::process::PluginProcess` directly (the fake
+//! plugin, extracting the toy language) rather than the full daemon binary + filesystem watcher: the acceptance
 //! criterion only cares that "a request that needs [the plugin]" recovers
 //! transparently, and driving `apply_file_change` calls directly is a
 //! deterministic way to control exactly when the crash happens relative to
@@ -16,11 +15,13 @@ use crate::common;
 
 use std::fs;
 
-use g_mesh::daemon::is_process_alive;
-use g_mesh::daemon::plugin::PluginProcess;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::plugin_manifest::read_manifest;
+
+use g_mesh::testkit::daemon::is_process_alive;
+use g_mesh::testkit::daemon::PluginProcess;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rusqlite::Connection;
 
 fn setup_conn() -> IndexStore {
@@ -54,7 +55,7 @@ fn kill_out_of_band(pid: u32) {
     // `force_stop` is `SIGKILL` on Unix and `TerminateProcess` on Windows -
     // the same "no chance to clean up, no chance to be ignored" this test
     // needs, on either platform.
-    let _ = g_mesh::process::force_stop(pid);
+    let _ = g_mesh::testkit::process::force_stop(pid);
 }
 
 #[test]
@@ -62,19 +63,22 @@ fn a_killed_plugin_process_is_transparently_relaunched_and_its_pending_queue_rep
     let project = tempfile::tempdir().expect("failed to create a temp project root");
     let root = project.path();
 
-    fs::write(root.join("alpha.ts"), "export function alpha() {}\n").expect("failed to write alpha.ts");
-    fs::write(root.join("beta.ts"), "export function beta() {}\n").expect("failed to write beta.ts");
+    fs::write(root.join("alpha.fk"), "fn alpha\n").expect("failed to write alpha.fk");
+    fs::write(root.join("beta.fk"), "fn beta\n").expect("failed to write beta.fk");
 
-    let plugin = PluginProcess::spawn(root, &common::typescript_manifest(), root.join("plugin.pid"))
-        .expect("failed to spawn the JS/TS plugin");
+    let plugins = common::FakePlugins::new();
+    let plugin_dir = plugins.toy("fake", ".fk");
+    let manifest = read_manifest(&plugin_dir).expect("the fake plugin's manifest must load");
+    let plugin = PluginProcess::spawn(root, &manifest, root.join("plugin.pid"))
+        .expect("failed to spawn the fake plugin");
     let conn = setup_conn();
 
     // Establish the happy path first, so a failure below can only be about
     // crash recovery, not about the plugin bridge in general.
     plugin
-        .apply_file_change(&conn, "alpha.ts", &EmbeddingPipeline::disabled(), false)
+        .apply_file_change(&conn, "alpha.fk", &EmbeddingPipeline::disabled(), false)
         .expect("the first, uneventful file change must apply cleanly");
-    assert_eq!(node_named(&conn, "alpha"), 1, "alpha.ts's diff must be committed before anything is killed");
+    assert_eq!(node_named(&conn, "alpha"), 1, "alpha.fk's diff must be committed before anything is killed");
 
     let original_pid = plugin.pid();
     kill_out_of_band(original_pid);
@@ -84,7 +88,7 @@ fn a_killed_plugin_process_is_transparently_relaunched_and_its_pending_queue_rep
     // (which is exactly what was left in the pending queue when the old
     // process died) replayed against it.
     plugin
-        .apply_file_change(&conn, "beta.ts", &EmbeddingPipeline::disabled(), false)
+        .apply_file_change(&conn, "beta.fk", &EmbeddingPipeline::disabled(), false)
         .expect("apply_file_change must transparently recover from a plugin killed out-of-band");
 
     assert_eq!(
@@ -99,9 +103,9 @@ fn a_killed_plugin_process_is_transparently_relaunched_and_its_pending_queue_rep
 
     // The daemon must keep working normally afterwards, not just survive one
     // more call - a third, ordinary change against the recovered process.
-    fs::write(root.join("gamma.ts"), "export function gamma() {}\n").expect("failed to write gamma.ts");
+    fs::write(root.join("gamma.fk"), "fn gamma\n").expect("failed to write gamma.fk");
     plugin
-        .apply_file_change(&conn, "gamma.ts", &EmbeddingPipeline::disabled(), false)
+        .apply_file_change(&conn, "gamma.fk", &EmbeddingPipeline::disabled(), false)
         .expect("the recovered plugin process must keep serving ordinary requests");
     assert_eq!(node_named(&conn, "gamma"), 1);
 }

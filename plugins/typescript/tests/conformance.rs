@@ -16,6 +16,11 @@
 //!   arm, that incomplete whole-project pass fails `session` and skips the
 //!   expectations, so the arm asserts the shape of the degradation instead.
 //!
+//! Small projects of their own, each a `project/` beside its `expect.toml`,
+//! run through the same kit: `conformance/cases/` under [`semantic`] (and
+//! under [`structural`], where exactly their semantic entries fail), and
+//! `conformance/cases-structural/` under [`structural`] alone.
+//!
 //! vtsls is a test dependency of this crate, installed by
 //! `scripts/test-deps.sh typescript` into `plugins/typescript/node_modules`
 //! (not into the fixture, whose copy would drop npm's `.bin` symlinks). When
@@ -30,6 +35,8 @@ use g_mesh_plugin_sdk::testing::{CheckOutcome, PluginCheck, Verdict};
 
 const EXPECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/expect.toml");
 const MANIFEST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml");
+const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/cases");
+const STRUCTURAL_CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/cases-structural");
 
 /// Every check `g-mesh plugins check` reports outside `expectations.*`.
 const ALL_CHECKS: [&str; 17] = [
@@ -211,11 +218,18 @@ fn native_tsc() -> PathBuf {
 /// `(entries, entries tagged tier = "semantic")` in [`EXPECT`], parsed rather
 /// than grepped: the tag also appears in the file's comments.
 fn count_expectations() -> (usize, usize) {
-    let text = std::fs::read_to_string(EXPECT).expect("conformance/expect.toml is readable");
-    let parsed: toml::Value = toml::from_str(&text).expect("conformance/expect.toml parses");
+    count_entries(Path::new(EXPECT))
+}
+
+/// How many entries an expectations file carries, and how many of them are
+/// tagged `tier = "semantic"`.
+fn count_entries(expect: &Path) -> (usize, usize) {
+    let text = std::fs::read_to_string(expect).unwrap_or_else(|err| panic!("{}: {err}", expect.display()));
+    let parsed: toml::Value =
+        toml::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", expect.display()));
     let mut total = 0;
     let mut semantic = 0;
-    for value in parsed.as_table().expect("expect.toml is a table").values() {
+    for value in parsed.as_table().expect("an expectations file is a table").values() {
         let Some(entries) = value.as_array() else { continue };
         for entry in entries {
             total += 1;
@@ -314,9 +328,23 @@ fn the_linked_index_answers_every_expectation_with_vtsls() {
 
     let judged = expectation_verdicts(&outcome);
     assert_eq!(judged.len(), EXPECTATIONS + 1, "every expectation must be reported:\n{}", outcome.stdout);
+    // Every category the kit supports is exercised. The `[` is load-bearing:
+    // `expectations.importers[0]` also starts with `expectations.imports`.
+    for category in
+        ["callers", "references", "implementations", "imports", "importers", "definition", "refusal"]
+    {
+        let prefix = format!("expectations.{category}[");
+        assert!(
+            judged.iter().any(|(id, _)| id.starts_with(&prefix)),
+            "no {prefix}..] entry:\n{}",
+            outcome.stdout
+        );
+    }
     for (id, verdict) in judged {
         assert_eq!(verdict, Verdict::Pass, "{id} was not judged and passed:\n{}", outcome.stdout);
     }
+    // The plugin speaks the current wire shape, so nothing is left to warn about.
+    assert!(!outcome.stdout.contains("WARN"), "{}", outcome.stdout);
 }
 
 /// **GM-518.** The same acceptance run with TypeScript 7's native server:
@@ -439,9 +467,72 @@ fn the_semantic_tier_is_what_the_semantic_entries_need() {
          src/inherit/derived.ts:Other#viaSuper",
         // the overloaded `format`: one row either way, two edges only bound
         "the response carries no files tally at all",
+        // ... and its row set is structural, so it still matches
+        "the set itself matched: {src/main.ts:useOverloads}",
+        // `run` reaches `double` through the named re-export with no
+        // semantic pass, so it is that entry's whole actual set here
+        "- actual:   {src/main.ts:run}\n",
     ] {
         assert!(outcome.stdout.contains(row), "the report must say `{row}`:\n{}", outcome.stdout);
     }
+}
+
+/// Each case of `conformance/cases/` (its own `project/` and `expect.toml`)
+/// answers every entry of its file with the shipped manifest and a real vtsls.
+#[test]
+fn every_case_answers_its_own_expectations_with_vtsls() {
+    semantic().assert_cases_pass(CASES);
+}
+
+/// Each case of `conformance/cases/` needs the semantic tier for exactly its
+/// `tier = "semantic"` entries: against the structural manifest, without the
+/// skip flag, each of those fails and every other entry passes. That is how a
+/// case says its edges are the checker's and no name match's.
+#[test]
+fn every_case_needs_the_semantic_tier_for_its_semantic_entries_only() {
+    let mut failures = Vec::new();
+    for dir in case_dirs(CASES) {
+        let expect = dir.join("expect.toml");
+        let (entries, semantic) = count_entries(&expect);
+        let outcome = structural()
+            .fixture(dir.join("project"))
+            .expect(&expect)
+            .run()
+            .expect("the conformance kit could not be run");
+        let judged = expectation_verdicts(&outcome);
+        let failed = verdicts_of(&judged, Verdict::Fail);
+        let passed = verdicts_of(&judged, Verdict::Pass);
+        if judged.len() != entries + 1 || failed != semantic || passed != entries + 1 - semantic {
+            failures.push(format!(
+                "{}: {entries} entries ({semantic} semantic), {failed} failed, {passed} passed of {}\n{}",
+                dir.display(),
+                judged.len(),
+                outcome.stdout
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Each case of `conformance/cases-structural/` answers every entry with no
+/// semantic tier: these are the structural tier's and the linker's answers,
+/// which a semantic pass would add rows to (a receiver call such as
+/// `t.y()`), so they run without one.
+#[test]
+fn every_structural_case_answers_its_own_expectations_without_a_semantic_tier() {
+    structural().assert_cases_pass(STRUCTURAL_CASES);
+}
+
+/// The case directories under `cases`, sorted.
+fn case_dirs(cases: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(cases)
+        .unwrap_or_else(|err| panic!("failed to read {cases}: {err}"))
+        .map(|entry| entry.expect("a readable directory entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    assert!(!dirs.is_empty(), "{cases} holds no case");
+    dirs
 }
 
 /// A missing server degrades to structural and says so once, with an empty

@@ -32,10 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use g_mesh::ingest::apply::HOLD_COMPUTE_FILE_ENV;
-use g_mesh::mcp::{PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::ingest::HOLD_COMPUTE_FILE_ENV;
+use g_mesh::testkit::mcp::{PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ProgressNotificationParam};
 use rmcp::service::{NotificationContext, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -50,16 +50,16 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
 /// Last written an hour before the test: firmly before any walk's start, so
 /// the walk baselines it.
-const OLD: [(&str, &str); 2] = [
-    ("src/index.ts", "export function connect(): number {\n  return 1;\n}\n\nexport class Pool {}\n"),
-    ("src/other.ts", "export const size = 3;\n"),
-];
+const OLD: [(&str, &str); 2] = [("src/index.fk", "fn connect\n\nfn Pool\n"), ("src/other.fk", "fn size\n")];
 
 /// Stamped an hour in the *future*: never before a walk's start, so the walk
 /// must leave it without a baseline, and its first query must reindex it.
-const LATE: (&str, &str) = ("src/late.ts", "export function late(): void {}\n");
+const LATE: (&str, &str) = ("src/late.fk", "fn late\n");
 
 /// What `ingest::apply`'s test-only hold logs once a round trip is parked.
 const HOLDING_LINE: &str = "holding a reparse's lock-free embedding window open";
@@ -72,13 +72,17 @@ struct Project {
     dir: tempfile::TempDir,
     /// Outside the project root, so writing to it cannot feed the watcher.
     side: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             side: tempfile::tempdir().expect("failed to create a temp side directory"),
+            plugins,
         };
         let now = SystemTime::now();
         let hour = Duration::from_secs(3600);
@@ -147,18 +151,20 @@ impl Project {
     async fn connect<H: ClientHandler>(&self, handler: H) -> RunningService<RoleClient, H> {
         let root = self.root().to_path_buf();
         let (log, hold) = (self.log(), self.hold());
+        let plugins_env = (self.plugins.env().0, self.plugins.env().1.as_os_str().to_os_string());
         let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
             cmd.lifeline();
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_env.0, &plugins_env.1)
                 .env(HOLD_COMPUTE_FILE_ENV, &hold)
                 .env(TRACE_CALLS_ENV, "1")
                 .env(PROGRESS_INTERVAL_ENV, "200")
                 // No real model: keeps the embedding backfill pass a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
         }))
         .expect("failed to spawn the shim");
         let client = handler.serve(transport).await.expect("the shim must reach the daemon");
@@ -175,14 +181,16 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -240,9 +248,9 @@ fn names(result: &CallToolResult) -> Vec<String> {
 }
 
 /// Test 1: the walk leaves a baseline for each file whose bytes predate it -
-/// including `src/other.ts`, which nothing below ever queries, so its row can
-/// only have come from the walk - and none for `src/late.ts`, stamped after
-/// the walk's start. The first outline of `src/index.ts` is then answered off
+/// including `src/other.fk`, which nothing below ever queries, so its row can
+/// only have come from the walk - and none for `src/late.fk`, stamped after
+/// the walk's start. The first outline of `src/index.fk` is then answered off
 /// the fast path: the daemon traces `outcome=AlreadyFresh`, i.e. no
 /// `fileChanged` round trip and no semantic pass.
 ///
@@ -257,12 +265,12 @@ async fn the_first_query_after_a_walk_takes_the_fast_path() {
 
     assert_eq!(
         project.baselines(),
-        ["src/index.ts", "src/other.ts"],
+        ["src/index.fk", "src/other.fk"],
         "the walk must baseline exactly the files whose bytes predate it"
     );
 
-    assert_eq!(outline(&client, "src/index.ts").await, ["connect", "Pool"]);
-    let lines = project.ensure_fresh_lines("src/index.ts");
+    assert_eq!(outline(&client, "src/index.fk").await, ["connect", "Pool"]);
+    let lines = project.ensure_fresh_lines("src/index.fk");
     assert_eq!(lines.len(), 1, "one outline, one staleness check:\n{}", project.log_text());
     assert!(
         lines[0].contains("outcome=AlreadyFresh"),
@@ -286,16 +294,12 @@ async fn the_first_query_after_a_walk_takes_the_fast_path() {
 async fn a_file_edited_after_the_walk_is_still_reindexed() {
     let project = Project::new();
     let client = project.connect(()).await;
-    assert!(project.baselines().contains(&"src/other.ts".to_string()), "precondition: other.ts is baselined");
+    assert!(project.baselines().contains(&"src/other.fk".to_string()), "precondition: other.fk is baselined");
 
-    project.write(
-        "src/other.ts",
-        "export const size = 3;\n\nexport function grown(): void {}\n",
-        SystemTime::now(),
-    );
-    assert_eq!(outline(&client, "src/other.ts").await, ["size", "grown"]);
+    project.write("src/other.fk", "fn size\n\nfn grown\n", SystemTime::now());
+    assert_eq!(outline(&client, "src/other.fk").await, ["size", "grown"]);
 
-    let lines = project.ensure_fresh_lines("src/other.ts");
+    let lines = project.ensure_fresh_lines("src/other.fk");
     assert_eq!(lines.len(), 1, "one outline, one staleness check:\n{}", project.log_text());
     assert!(
         lines[0].contains("outcome=ReindexedViaHashMismatch"),

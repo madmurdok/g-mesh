@@ -1,0 +1,14 @@
+# A free `fn y` beside a trait-impl method `y`: the free fn is the one
+# non-member, and `crate::m::y()` lands on it.
+#
+# Control: drop the alias-suffix loop from `Resolver::is_type_member`
+# (`link::symbol_links`): both count as non-members and the call stays
+# unresolved.
+
+[[callers]]
+symbol = "m::y"
+expect = ["src/user.rs:user::call"]
+
+[[callers]]
+symbol = "m::<S as Tr>::y"
+expect = []

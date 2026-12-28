@@ -77,10 +77,10 @@ use std::path::Path;
 use std::process::{Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon;
-use g_mesh::daemon::bulk_index::HOLD_LOCK_FILE_ENV;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::bulk_index::HOLD_LOCK_FILE_ENV;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -96,7 +96,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
 /// One file, one symbol - enough for `find_definition` to have a real,
 /// checkable answer once the walk finishes.
-const FILES: [(&str, &str); 1] = [("src/index.ts", "export function connect(): number {\n  return 1;\n}\n")];
+const FILES: [(&str, &str); 1] = [("src/index.fk", "fn connect\n")];
+
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 /// Generous next to the cost of a plain socket connect and one JSON-RPC round
 /// trip - all `attach` does, since by the time it is called the daemon this
@@ -128,12 +131,18 @@ struct Project {
     /// this file would otherwise wait on *this* `Child`, which is what
     /// `clippy::zombie_processes` rightly flags.
     daemon: Option<std::process::Child>,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        let project =
-            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), daemon: None };
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project = Self {
+            dir: tempfile::tempdir().expect("failed to create a temp project root"),
+            daemon: None,
+            plugins,
+        };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
@@ -179,14 +188,16 @@ impl Project {
     fn stop(&self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
                 common::kill_and_wait(pid);
             }
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
     }
@@ -229,13 +240,14 @@ fn spawn_daemon_holding_the_lock(project: &mut Project, hold_file: &Path) {
         .arg("daemon")
         .arg("--project-root")
         .arg(project.root())
+        .env(project.plugins.env().0, project.plugins.env().1)
         .env(HOLD_LOCK_FILE_ENV, hold_file)
         // This file is about lock contention, not embeddings - pointing at a
         // nonexistent model directory keeps `EmbeddingModel::load` failing
         // its own `Path::exists()` check immediately, so no real (and
         // machine-dependent) model load competes with the timing assertions
         // below.
-        .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
+        .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -254,11 +266,16 @@ fn spawn_daemon_holding_the_lock(project: &mut Project, hold_file: &Path) {
 /// handshake over it.
 async fn attach(project: &Project) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
     let root = project.root().to_path_buf();
+    let plugins_env = (project.plugins.env().0, project.plugins.env().1.as_os_str().to_os_string());
     let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
         // `kill_on_drop`, because a shim that outlives the test wedges the
         // whole process on Windows (GM-249 - see `common::kill_and_wait`).
-        cmd.kill_on_drop(true).arg("mcp-shim").current_dir(&root).env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+        cmd.kill_on_drop(true)
+            .arg("mcp-shim")
+            .current_dir(&root)
+            .env(plugins_env.0, &plugins_env.1)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
 
@@ -388,7 +405,7 @@ async fn a_tool_call_issued_while_the_lock_is_held_waits_and_then_answers_in_ful
     );
     let node = body(&result);
     assert_eq!(node["name"], "connect");
-    assert_eq!(node["filePath"], "src/index.ts");
+    assert_eq!(node["filePath"], "src/index.fk");
 
     assert!(
         call_elapsed >= Duration::from_millis(150),

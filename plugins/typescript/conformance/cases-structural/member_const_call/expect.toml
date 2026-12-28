@@ -1,0 +1,6 @@
+# A call of an imported `const handler` never lands on the same-named method
+# `Router#handler` of the exporting file.
+
+[[callers]]
+symbol = "Router#handler"
+expect = []

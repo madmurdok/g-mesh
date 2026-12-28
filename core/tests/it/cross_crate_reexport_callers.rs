@@ -1,35 +1,30 @@
-//! A call through a module or a crate another crate re-exports is a `CALLS`
-//! edge (GM-774), built by the real Rust plugin and linked by core.
+//! A call through a module or a crate another crate re-exports stays the
+//! edge a full walk builds when the re-exports, or the declaration behind
+//! them, change through the Rust plugin's file-change path: core's
+//! `link_diff` relinks the calls (GM-774). That a bulk walk links them is the
+//! Rust plugin's conformance case `cross_crate_reexport_callers`.
 //!
 //! The fixture is a four-crate workspace: `idx` declares
 //! `storage::schema::record_failure` (the schema module globs
 //! `storage::state`, where the function lives); `wirec` declares
 //! `make_edge`; `core1` re-exports both, `pub use idx::{storage};` and
 //! `pub use wirec as wire;`, and calls `crate::storage::schema::record_failure()`
-//! itself; `user` calls both through `core1`. Each of the three calls must be a
-//! resolved edge onto the declaration, in a bulk walk and after the re-exports
-//! are removed and put back through the plugin's file-change path.
+//! itself; `user` calls both through `core1`.
 //!
 //! No semantic pass runs, so an edge that resolves is the structural linker's:
 //! rust-analyzer cannot repair a missed one here.
-//!
-//! Controls (each fails the first test): in the Rust plugin, make
-//! `Declarer::bind_crate_alias` bind nothing (the `wire` call is no
-//! placeholder), make `Declarer::republish_crate` emit nothing (`core1::wire`
-//! is no module), or have `container_target` send no `scope_path`; in core, make
-//! `Resolver::resolve` skip its `rebase` step.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use g_mesh::daemon::bulk_index;
-use g_mesh::daemon::manifest::{read_manifest, DiscoveredPlugins};
-use g_mesh::daemon::plugin::PluginProcess;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::storage::connection::{open, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::bulk_index;
+use g_mesh::testkit::daemon::PluginProcess;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::plugin_manifest::{read_manifest, DiscoveredPlugins};
+use g_mesh::testkit::storage::connection::{open, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 
 const PACKAGE: &str = "[package]\nname = \"NAME\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
 
@@ -87,7 +82,7 @@ impl Project {
         std::fs::write(path, text).unwrap();
     }
 
-    fn manifest() -> g_mesh::daemon::manifest::PluginManifest {
+    fn manifest() -> g_mesh::testkit::plugin_manifest::PluginManifest {
         let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
         read_manifest(&plugins.join("rust")).unwrap_or_else(|err| panic!("rust manifest: {err:#}"))
     }
@@ -177,15 +172,6 @@ fn assert_all_linked(calls: &BTreeSet<Call>) {
     for (from, to) in LINKED {
         assert!(resolved(calls, from, to), "{from} -> {to} is not a resolved CALLS edge in {calls:#?}");
     }
-}
-
-/// Both reproductions of the task end to end, in a bulk walk: the call
-/// through `pub use idx::{storage};` and a glob, and the call through `pub
-/// use wirec as wire;`, from the re-exporting crate and from another one.
-#[test]
-fn a_call_through_a_cross_crate_reexport_is_a_resolved_calls_edge() {
-    let project = Project::new();
-    assert_all_linked(&calls(project.walk()));
 }
 
 /// Applies each text of `lib` as `core1/src/lib.rs` through the plugin's

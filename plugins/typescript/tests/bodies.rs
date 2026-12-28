@@ -385,6 +385,39 @@ fn jsx_names_and_generic_heads_are_references() {
     assert_edge!(generic, References, "g", "Box");
 }
 
+/// A generic head is a supertype edge from a heritage clause and a reference
+/// from a type annotation, bare or instantiated; a type argument is a
+/// reference wherever it is written; a declaration's own type parameter
+/// shadows a file-level type of the same name.
+#[test]
+fn generic_heads_and_type_arguments_reference_with_their_edge_kind() {
+    let graph = extract(
+        PATH,
+        "export interface Widget {}\nexport interface T { tag: string }\n\
+         export class Box<T> {\n  get(): T {\n    return null!;\n  }\n}\n\
+         export class WidgetBox extends Box<Widget> {}\n\
+         export const plain: Box = null!;\nexport const held: Box<Widget> = null!;\n\
+         export class Holder<T> {\n  item: T;\n  wrap<T>(value: T): T {\n    return value;\n  }\n}\n\
+         export const real: T = { tag: \"\" };\n",
+    );
+    let onto = |kind: EdgeKind, to: &str| -> Vec<String> {
+        let mut from: Vec<String> = graph
+            .pairs(kind)
+            .into_iter()
+            .filter(|(_, target)| target == to)
+            .map(|(source, _)| source)
+            .collect();
+        from.sort();
+        from
+    };
+    assert_eq!(onto(SupertypeOf, "Box"), ["WidgetBox"]);
+    assert_eq!(onto(References, "Box"), ["held", "plain"]);
+    assert_eq!(onto(References, "Widget"), ["WidgetBox", "held"]);
+    assert!(onto(SupertypeOf, "Widget").is_empty(), "{:?}", graph.pairs(SupertypeOf));
+    assert_eq!(onto(References, "T"), ["real"]);
+    assert!(onto(SupertypeOf, "T").is_empty(), "{:?}", graph.pairs(SupertypeOf));
+}
+
 // --- heritage ----------------------------------------------------------------
 
 #[test]

@@ -1,0 +1,16 @@
+# Imports resolve to the real files they name, in both directions: a `.js`
+# specifier to its `.ts` source. An import of a file that is not there
+# survives as a module placeholder rather than vanishing. The kit compares
+# only a walk that ends within one hop, so each entry looks at a hop whose far
+# side imports nothing (or is imported by nothing); `import_resolution_entry`
+# holds the first hop from `src/index.ts`.
+
+# `src/db/connection.ts`'s importer, addressed by its own path (a file, not a
+# specifier-shaped placeholder).
+[[importers]]
+file = "src/db/connection.ts"
+expect = ["src/index.ts"]
+
+[[imports]]
+file = "src/db/connection.ts"
+expect = ["container:./deleted.js", "src/db/pool.ts"]

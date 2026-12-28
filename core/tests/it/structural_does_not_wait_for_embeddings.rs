@@ -4,7 +4,7 @@
 //! still make `search_code` wait for it, within its bound -
 //! `daemon::indexing_status::Need`'s whole reason to distinguish the two.
 //!
-//! [`g_mesh::embedding::backfill::HOLD_FILE_ENV`] parks the backfill pass
+//! [`g_mesh::testkit::embedding::backfill::HOLD_FILE_ENV`] parks the backfill pass
 //! open, with the structural walk and its `bulkIndexedAt` marker already
 //! committed, at exactly the point a real pass would start its first batch -
 //! independent of whether a model is actually available (see that constant's
@@ -22,10 +22,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use g_mesh::daemon;
-use g_mesh::embedding::backfill::HOLD_FILE_ENV;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::embedding::backfill::HOLD_FILE_ENV;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -39,16 +39,23 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-const FIXTURE: &str = "export function connect(): number {\n  return 1;\n}\n";
+const FIXTURE: &str = "fn connect\n";
+
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
 
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
-        let project = Self { dir: tempfile::tempdir().expect("failed to create a temp project root") };
-        let path = project.root().join("src/index.ts");
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
+        let project =
+            Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins };
+        let path = project.root().join("src/index.fk");
         std::fs::create_dir_all(path.parent().unwrap()).expect("failed to create a fixture directory");
         std::fs::write(&path, FIXTURE).expect("failed to write a fixture file");
         project
@@ -65,14 +72,16 @@ impl Project {
     fn stop(&self) {
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ] {
             let Ok(path) = path else { continue };
             if let Some(pid) = daemon::read_pid_file(&path) {
                 common::kill_and_wait(pid);
             }
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
     }
@@ -97,6 +106,7 @@ async fn connect_with_hold(
     hold_file: &Path,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
     let root = project.root().to_path_buf();
+    let plugins_env = (project.plugins.env().0, project.plugins.env().1.as_os_str().to_os_string());
     let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
         // `kill_on_drop`, because a shim that outlives the test wedges the
@@ -104,9 +114,10 @@ async fn connect_with_hold(
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(&root)
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+            .env(plugins_env.0, &plugins_env.1)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
             .env(HOLD_FILE_ENV, hold_file)
-            .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+            .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
     }))
     .expect("failed to spawn the shim");
 
@@ -193,7 +204,7 @@ async fn structural_tools_answer_while_the_embedding_backfill_pass_is_held_open(
 
     let node = body(&result);
     assert_eq!(node["name"], "connect");
-    assert_eq!(node["filePath"], "src/index.ts");
+    assert_eq!(node["filePath"], "src/index.fk");
 
     std::fs::remove_file(&hold_file).expect("failed to release the embedding-pass hold");
     client.cancel().await.expect("failed to shut the client down");

@@ -381,6 +381,91 @@ export function parse(a: any): number {
     assert_eq!(parse.visibility, Visibility::Public);
 }
 
+/// Two call signatures beside their implementation, and `plain` once, in one
+/// file.
+const OVERLOADS: &str = "\
+/** Parses a value. */
+export function parse(input: string): string[];
+export function parse(input: number, radix?: number): number;
+export function parse(input: string | number, radix?: number): any {
+  return typeof input === \"string\" ? [input] : input;
+}
+
+export function plain(a: number): number {
+  return a + 1;
+}
+";
+
+/// One declaration as `(ordinal, start line, start col, end line, end col,
+/// signature, has body)`.
+type DeclarationRow<'a> = (u32, u32, u32, u32, u32, Option<&'a str>, bool);
+
+/// Every declaration of `parse`, in source order with its own span and
+/// signature, only the implementation with a body; the node takes its range
+/// from the implementation and its signature from the first call signature.
+/// No other node of the file, `plain` included, carries a list.
+#[test]
+fn an_overloaded_function_lists_every_declaration_and_no_other_node_has_one() {
+    let graph = extract("src/overloads.ts", OVERLOADS);
+    let parse = graph.node("parse");
+    let declarations: Vec<DeclarationRow> = parse
+        .declarations
+        .as_ref()
+        .expect("three declarations")
+        .iter()
+        .map(|d| {
+            (d.ordinal, d.start_line, d.start_col, d.end_line, d.end_col, d.signature.as_deref(), d.has_body)
+        })
+        .collect();
+    assert_eq!(
+        declarations,
+        vec![
+            (0, 1, 7, 1, 47, Some("parse(input: string): string[]"), false),
+            (1, 2, 7, 2, 61, Some("parse(input: number, radix?: number): number"), false),
+            (2, 3, 7, 5, 1, Some("parse(input: string | number, radix?: number): any"), true),
+        ]
+    );
+    assert_eq!(parse.signature.as_deref(), Some("parse(input: string): string[]"));
+    assert_eq!((parse.range.start.line, parse.range.end.line), (3, 5));
+
+    let listed: Vec<&str> = graph
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| node.declarations.is_some())
+        .map(|node| node.qualified_name.as_str())
+        .collect();
+    assert_eq!(listed, ["parse"]);
+    assert_eq!(graph.node("plain").declarations, None);
+}
+
+/// The binary's own `--bulk-index` stream: the line of a node with one
+/// declaration has no `declarations` key in any spelling (not an empty list,
+/// not a null); only `parse`'s line mentions it.
+#[test]
+fn the_bulk_stream_mentions_declarations_only_on_the_overloaded_node() {
+    let root = std::env::temp_dir().join(format!("g-mesh-ts-overloads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/overloads.ts"), OVERLOADS).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_g-mesh-plugin-typescript"))
+        .arg("--bulk-index")
+        .arg(&root)
+        .output()
+        .expect("the plugin binary runs");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let stdout = String::from_utf8(output.stdout).expect("the stream is UTF-8");
+    let mentioning: Vec<&str> = stdout.lines().filter(|line| line.contains("declarations")).collect();
+    assert_eq!(mentioning.len(), 1, "{mentioning:#?}");
+    assert!(mentioning[0].contains("\"name\":\"parse\""), "{}", mentioning[0]);
+    assert!(
+        stdout.lines().any(|line| line.contains("\"name\":\"plain\"")),
+        "the control node is in the stream"
+    );
+}
+
 #[test]
 fn ambient_overloads_in_a_declaration_file_are_one_node() {
     let source = "declare function g(a: string): void;\ndeclare function g(a: number): void;\n";
@@ -455,6 +540,42 @@ export type Alias = { k: string };
     assert_eq!(graph.symbols(), vec!["n", "id", "Base", "Base#run", "E", "Alias"]);
     assert_eq!(graph.node("Base").native_kind.as_deref(), Some("abstract_class"));
     assert_eq!(graph.node("Base#run").native_kind.as_deref(), Some("abstract_method"));
+}
+
+/// The grammar follows the extension whatever its case, and a `.d.ts` file
+/// is TypeScript. A type assertion (`<number>value`) is TypeScript only: TSX
+/// reads it as an unclosed element and loses every declaration after it. A
+/// JSX expression is TSX only: TypeScript loses the declaration after it.
+#[test]
+fn declaration_files_and_uppercase_extensions_reach_their_grammar() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "types.d.ts",
+            "export declare function declared_only(): number;\n\
+             export interface Shape {\n  side: number;\n}\n\
+             declare const value: unknown;\nexport const cast = <number>value;\n\
+             export declare function after_cast(): number;\n",
+            &["Shape", "after_cast", "cast", "declared_only", "value"],
+        ),
+        (
+            "Cast.TS",
+            "declare const value: unknown;\nconst n = <number>value;\n\n\
+             export function after_cast(): number {\n  return n;\n}\n",
+            &["after_cast", "n", "value"],
+        ),
+        (
+            "View.TSX",
+            "export const View = () => <div>{1}</div>;\n\n\
+             export function after_jsx(): number {\n  return 1;\n}\n",
+            &["View", "after_jsx"],
+        ),
+    ];
+    for (path, source, expected) in cases {
+        let graph = extract(path, source);
+        let mut symbols = graph.symbols();
+        symbols.sort_unstable();
+        assert_eq!(symbols, expected, "{path}");
+    }
 }
 
 #[test]

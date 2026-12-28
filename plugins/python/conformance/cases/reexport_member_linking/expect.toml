@@ -1,0 +1,10 @@
+# A member reached through a re-export (docs/architecture/gm-472-reexport-links.md):
+# `Cls.method()` with `Cls` imported from a package whose `__init__` does
+# `from .mod import *` lands on the declaration.
+#
+# Control: make `Resolver::resolve` skip `through_head`: the row turns
+# `unresolved:`.
+
+[[callers]]
+symbol = "Cls.method"
+expect = ["user.py:run"]

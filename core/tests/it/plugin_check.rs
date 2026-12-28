@@ -28,16 +28,10 @@
 //!
 //! # And the real plugin
 //!
-//! `the_typescript_plugin_passes_on_a_small_typescript_fixture` runs the
-//! bundled TS plugin (built by `cargo build --workspace`) over
-//! `../plugins/typescript/conformance/project/` - a cross-file import, both
-//! re-export forms, a namespace member use (so its semantic pass actually
-//! starts tsserver and the lazy-engine check has a marker to judge), an
-//! overloaded function and an interface implementation. This is the same
-//! fixture CI's per-plugin conformance job runs (GM-277's own module doc,
-//! `plugins/typescript/conformance/expect.toml`) - one fixture rather than
-//! two diverging copies, since `core/tests/fixtures/plugin_check/typescript/`
-//! used to exist purely for this test and CI had nothing to iterate.
+//! The bundled TypeScript plugin's conformance run (the whole check list over
+//! `plugins/typescript/conformance/project`, and its `expect.toml` with and
+//! without the semantic tier) lives in `plugins/typescript/tests/
+//! conformance.rs`, which runs it through the same `g-mesh plugins check`.
 //!
 //! `the_go_plugin_passes_on_its_own_fixture` and
 //! `the_go_plugin_satisfies_its_own_expectations_file` do the same for the
@@ -56,25 +50,19 @@
 //!
 //! # `--expect` (GM-277)
 //!
-//! `the_typescript_plugin_satisfies_its_own_expectations_file` runs the same
-//! fixture with `--expect plugins/typescript/conformance/expect.toml` and
-//! asserts every expectation passes - the acceptance criterion "the TS
-//! fixture passes". The rest of GM-277's own tests
+//! The tests of GM-277's own that exercise `expectations.rs`'s logic
 //! (`a_wrong_expectation_reports_a_readable_diff`,
 //! `an_ambiguous_symbol_fails_with_its_candidates_and_file_disambiguates_it`,
-//! `an_unknown_expectation_key_is_a_hard_parse_error`,
-//! `a_namespace_import_caller_needs_the_semantic_pass_to_resolve`) use small,
-//! purpose-built fixtures of their own - the toy `fake` language for the
-//! three that only exercise `expectations.rs`'s own logic (fast, no tsserver),
-//! and the real TS plugin with a `semantic_pass = false` copy of its manifest
-//! for the one that has to prove a real semantic-only fact.
+//! `an_unknown_expectation_key_is_a_hard_parse_error`) use small,
+//! purpose-built fixtures of their own: the toy `fake` language (fast, no
+//! tsserver).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use g_mesh::daemon::manifest::ReceiverCallResolution;
+use g_mesh::testkit::plugin_manifest::ReceiverCallResolution;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
@@ -116,28 +104,9 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugin_check")
 }
 
-/// The bundled TS plugin's own directory - `plugins/typescript`, a sibling of
-/// `core/`, named after its manifest's `language` as `read_manifest`
-/// requires.
-fn ts_plugin_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/typescript")
-}
-
-/// The TS plugin's own conformance fixture and expectations file (GM-277) -
-/// `plugins/typescript/conformance/{project,expect.toml}`, the same pair
-/// CI's per-plugin job runs. See this file's module doc for why this is the
-/// one TS fixture rather than a second copy under `tests/fixtures/`.
-fn ts_conformance_project() -> PathBuf {
-    ts_plugin_dir().join("conformance/project")
-}
-
-fn ts_conformance_expect() -> PathBuf {
-    ts_plugin_dir().join("conformance/expect.toml")
-}
-
 /// The bundled Go plugin (GM-279's scaffold, GM-280's real extractor) and its
-/// own conformance pair, laid out exactly like the TS plugin's: the binary
-/// `core/build.rs` builds, the fixture, and the expectations file.
+/// own conformance pair: the binary `core/build.rs` builds, the fixture, and
+/// the expectations file.
 fn go_plugin_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/go")
 }
@@ -180,7 +149,7 @@ fn install_fake_with(defect: &str, semantic_pass: bool, files_created: bool) -> 
     let root = tempfile::tempdir().expect("failed to create a temp dir for the fake plugin");
     let dir = root.path().join("fake");
     fs::create_dir_all(&dir).unwrap();
-    let protocol = g_mesh::protocol::types::CURRENT_PROTOCOL_VERSION;
+    let protocol = g_mesh::testkit::protocol::types::CURRENT_PROTOCOL_VERSION;
     fs::write(
         dir.join("plugin.toml"),
         format!(
@@ -303,7 +272,7 @@ fn the_conformant_fake_passes_every_check() {
     assert!(!run.stdout.contains("WARN"), "a v2-speaking plugin gets no legacy warning:\n{}", run.stdout);
     // The emptied-file step really deleted something, so `deletes-known`
     // passed on evidence rather than on an empty list.
-    assert!(run.stdout.contains("(a.fk emptied) -> fileChanged: +1 / -3 node(s)"), "{}", run.stdout);
+    assert!(run.stdout.contains("(a.fk emptied) -> fileChanged: +1 / -4 node(s)"), "{}", run.stdout);
     // Likewise the declaration edit really moved something - `alpha` is the
     // first declaration, on line 1, so the break goes before it and every
     // node of a.fk moves - so `declaration-edit-applies` compared real ranges.
@@ -314,7 +283,7 @@ fn the_conformant_fake_passes_every_check() {
         run.stdout
     );
     assert!(
-        run.stdout.contains("the last line of \"alpha\") -> fileChanged: +4 / -0 node(s)"),
+        run.stdout.contains("the last line of \"alpha\") -> fileChanged: +4 / -4 node(s)"),
         "{}",
         run.stdout
     );
@@ -593,22 +562,6 @@ fn a_bulk_index_that_dies_silently_says_that_it_said_nothing() {
     assert!(!run.stdout.contains("its stderr, last"), "nothing to quote, so nothing quoted:\n{}", run.stdout);
 }
 
-#[test]
-fn the_typescript_plugin_passes_on_a_small_typescript_fixture() {
-    let run = run_check(&ts_plugin_dir(), &ts_conformance_project(), &[]);
-    assert!(run.success, "{}", run.stdout);
-    for id in ALL_CHECKS {
-        // The shipped manifest declares `semantic_pass = true`, so the
-        // undeclared-pass check is the one that does not apply.
-        let expected = if SKIPPED_WITHOUT_PAIR.contains(&id) { "SKIP" } else { "PASS" };
-        assert_eq!(run.outcome(id), expected, "{id}:\n{}", run.stdout);
-    }
-    // GM-275: the TS plugin speaks wire v2 now, so there is nothing left for
-    // `shape` to warn about (that WARN existed only while the plugin still
-    // sent the v1 shape core's normalizing deserializer accepted).
-    assert!(!run.stdout.contains("WARN"), "{}", run.stdout);
-}
-
 /// The bundled Go plugin against its own fixture - a multi-file package, a
 /// second package reached through an import, an external `_test` package and
 /// a `go.work` naming two modules.
@@ -754,54 +707,6 @@ fn write_expect_file(dir: &Path, contents: &str) -> PathBuf {
     let path = dir.join("expect.toml");
     fs::write(&path, contents).unwrap();
     path
-}
-
-/// The TS fixture's own `expect.toml` (`plugins/typescript/conformance/
-/// expect.toml`) passes end to end through the real plugin, tsserver's
-/// semantic pass included - the acceptance criterion "the TS fixture
-/// passes".
-#[test]
-fn the_typescript_plugin_satisfies_its_own_expectations_file() {
-    let run = run_check_with_expect(&ts_plugin_dir(), &ts_conformance_project(), &ts_conformance_expect());
-    assert!(run.success, "{}", run.stdout);
-    assert_eq!(run.outcome("expectations.file"), "PASS", "{}", run.stdout);
-    let expectation_results: Vec<&String> = run
-        .outcomes
-        .keys()
-        .filter(|id| id.starts_with("expectations.") && *id != "expectations.file")
-        .collect();
-    // Every kind in expect.toml is exercised, and none of them silently
-    // vanished from the report.
-    assert!(expectation_results.iter().any(|id| id.starts_with("expectations.callers[")), "{}", run.stdout);
-    assert!(
-        expectation_results.iter().any(|id| id.starts_with("expectations.references[")),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        expectation_results.iter().any(|id| id.starts_with("expectations.implementations[")),
-        "{}",
-        run.stdout
-    );
-    assert!(expectation_results.iter().any(|id| id.starts_with("expectations.imports[")), "{}", run.stdout);
-    // GM-365's incoming direction. The `[` above and here is load-bearing:
-    // `expectations.importers[0]` starts with `expectations.imports` too, so
-    // without it one category could stand in for the other and a fixture that
-    // lost its outgoing entry would still look covered.
-    assert!(expectation_results.iter().any(|id| id.starts_with("expectations.importers[")), "{}", run.stdout);
-    assert!(
-        expectation_results.iter().any(|id| id.starts_with("expectations.definition[")),
-        "{}",
-        run.stdout
-    );
-    // GM-371's category: what a name is NOT. Asserted present for the same
-    // reason as the two above - a fixture that quietly dropped it would still
-    // look complete, and this is the one category whose whole history is that
-    // nothing exercised it.
-    assert!(expectation_results.iter().any(|id| id.starts_with("expectations.refusal[")), "{}", run.stdout);
-    for id in expectation_results {
-        assert_eq!(run.outcome(id), "PASS", "{id}:\n{}", run.stdout);
-    }
 }
 
 /// The Go plugin's own expectations, through the real linker and the real
@@ -969,7 +874,7 @@ fn the_go_plugin_without_a_toolchain_fails_the_session_check_with_an_incomplete_
 /// read this same file rather than a transcription of it.
 #[test]
 fn the_go_manifest_declares_a_semantic_tier_that_resolves_receiver_calls() {
-    let manifest = g_mesh::daemon::manifest::read_manifest(&go_plugin_dir())
+    let manifest = g_mesh::testkit::plugin_manifest::read_manifest(&go_plugin_dir())
         .expect("the bundled Go plugin's manifest must be readable");
     assert_eq!(manifest.language, "go");
     assert!(manifest.capabilities.semantic_pass, "core must keep sending semanticPass to the Go plugin");
@@ -1265,155 +1170,6 @@ fn a_whole_project_pass_that_leaves_files_unfinished_fails_the_session_with_its_
     );
 }
 
-/// The discrimination case: `[[callers]] symbol = "double"` in the TS
-/// fixture's own `expect.toml` expects a caller reached only through a
-/// namespace import (`import * as m from "./math"; m.double(4)` in
-/// main.ts's `useNamespaceImport`), which the structural pass cannot see at
-/// all - only the semantic pass (tsserver) upgrades it to a real edge. This
-/// test proves that dependency is real, not assumed: it runs the identical
-/// fixture and `expect.toml` against a copy of the TS plugin whose manifest
-/// declares `semantic_pass = false`, so `session::run_session` never sends
-/// `semanticPass` at all, and shows that this expectation now fails, missing
-/// exactly `useNamespaceImport`. Every other `[[callers]]` entry (the
-/// same-file call, the cross-file import, both barrel re-export forms - all
-/// structural) keeps passing, which is what proves the failure is specific to
-/// the semantic-only case and not a blanket breakage from disabling the
-/// capability.
-///
-/// GM-386 added one more entry to the specific side of that line rather than
-/// to the unaffected side: the overloaded `format`, whose row set is
-/// structural but whose `files` tally is not. It is asserted below by name,
-/// with the finding that must accompany it, so "two entries fail here, for
-/// two stated reasons" stays a claim this test makes rather than a fact it
-/// tolerates.
-#[test]
-fn a_namespace_import_caller_needs_the_semantic_pass_to_resolve() {
-    let plugin = ts_plugin_dir();
-    let scratch = tempfile::tempdir().expect("failed to create a temp dir for the no-semantic-pass plugin");
-    let dir = scratch.path().join("typescript");
-    fs::create_dir_all(&dir).unwrap();
-    // Only `plugin.toml` is copied: its `command` names the plugin binary by
-    // `${G_MESH_BIN_DIR}`, which does not depend on the manifest's directory.
-    // The copy declares `semantic_pass = false` whatever the shipped one says.
-    let manifest = fs::read_to_string(plugin.join("plugin.toml")).unwrap();
-    let manifest = manifest.replace("semantic_pass = true", "semantic_pass = false");
-    assert!(manifest.contains("semantic_pass = false"), "the copy must declare it off: {manifest}");
-    fs::write(dir.join("plugin.toml"), manifest).unwrap();
-
-    let run = run_check_with_expect(&dir, &ts_conformance_project(), &ts_conformance_expect());
-    assert!(!run.success, "{}", run.stdout);
-    assert_eq!(run.outcome("expectations.callers[1]"), "FAIL", "{}", run.stdout);
-    // The entry's structural half: `run` reaches `double` through the named
-    // re-export with no semantic pass, so it is the whole actual set here.
-    assert!(
-        run.stdout.contains("- actual:   {src/main.ts:run}\n"),
-        "callers[1] must still find run through the named re-export:\n{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains("missing (expected, not found): src/main.ts:useNamespaceImport"),
-        "{}",
-        run.stdout
-    );
-
-    // GM-386 gave this arm a second, differently-shaped failure, and it is
-    // asserted by name rather than dropped from the list below - a list that
-    // quietly lost an entry would stop saying anything about it.
-    // `expectations.callers[2]` is the overloaded `format`, whose caller SET
-    // is structural (one row either way) but whose `files` tally is not: the
-    // two overload call sites are two CALLS edges only once tsserver has
-    // bound them, and with one edge the tally is not worth sending at all.
-    // So that entry asserts the tally, carries `tier = "semantic"` for it,
-    // and fails here on the tally alone - with its row set still matching,
-    // which is exactly what the finding has to say for this to be evidence
-    // rather than noise. See `plugins/typescript/conformance/expect.toml`'s
-    // own comment on why no single spelling of that entry is true in both
-    // arms.
-    assert_eq!(run.outcome("expectations.callers[2]"), "FAIL", "{}", run.stdout);
-    assert!(
-        run.stdout.contains("the response carries no files tally at all"),
-        "callers[2] must fail on the tally, not on its rows:\n{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains("the set itself matched: {src/main.ts:useOverloads}"),
-        "callers[2]'s row set is structural and must still match:\n{}",
-        run.stdout
-    );
-
-    // The other `tier = "semantic"` entries, each missing exactly the rows
-    // only tsserver binds: a receiver call on an interface-typed parameter
-    // (`Greetable#greet`), a default import under another local name
-    // (`MenuGroup`), the branch an ambiguous `export *` barrel picks
-    // (`mutate` in src/amb/a.ts), an inherited method reached through `this`
-    // and `super` (`Base#hello`), and a non-call namespace member read
-    // (`target`).
-    for (id, missing) in [
-        ("expectations.callers[3]", "src/shapes.ts:viaGreetable"),
-        ("expectations.callers[8]", "src/defaults/use.ts:renderGroup"),
-        ("expectations.callers[9]", "src/amb/use.ts:useMutate"),
-        (
-            "expectations.callers[13]",
-            "src/inherit/derived.ts:Child#viaThis, src/inherit/derived.ts:Other#viaSuper",
-        ),
-        ("expectations.references[2]", "src/nsref/use.ts:keep"),
-    ] {
-        assert_eq!(run.outcome(id), "FAIL", "{id}:\n{}", run.stdout);
-        assert!(
-            run.stdout.contains(&format!("missing (expected, not found): {missing}")),
-            "{id} must fail on {missing}:\n{}",
-            run.stdout
-        );
-    }
-
-    // Every other expectation - the structural ones - is unaffected.
-    for id in [
-        "expectations.callers[0]",
-        "expectations.references[0]",
-        "expectations.implementations[0]",
-        "expectations.imports[0]",
-        // GM-365: the incoming direction is structural too - an `IMPORTS`
-        // edge needs no toolchain in any of these languages - so it belongs
-        // among the entries a missing semantic tier must not disturb.
-        "expectations.importers[0]",
-        "expectations.definition[0]",
-        "expectations.definition[1]",
-        // GM-371: a name the index does not carry is refused whether or not
-        // tsserver ran, so this one is structural too.
-        "expectations.refusal[0]",
-        // Structural behaviours the TypeScript plugin must keep: workspace,
-        // `dist/` fallback and `extends`-inherited `paths` resolution
-        // (`pointOf`, the two `packages/` imports/importers entries), `.js`
-        // and directory specifiers, `Owner.member()`, member spelling,
-        // generic heritage, callback/arrow attribution, parameter
-        // shadowing, folded dynamic imports, package.json `imports`, and
-        // one node per merged or overloaded declaration.
-        "expectations.callers[4]",
-        "expectations.callers[5]",
-        "expectations.callers[6]",
-        "expectations.callers[7]",
-        "expectations.callers[11]",
-        "expectations.callers[12]",
-        "expectations.references[1]",
-        "expectations.implementations[1]",
-        "expectations.imports[1]",
-        "expectations.imports[2]",
-        "expectations.imports[3]",
-        "expectations.imports[4]",
-        "expectations.importers[1]",
-        "expectations.definition[3]",
-        "expectations.definition[4]",
-        "expectations.definition[5]",
-        "expectations.definition[6]",
-        // `mutate` in src/amb/b.ts is empty in both arms: the semantic tier
-        // binds the ambiguous import to src/amb/a.ts, the structural pass to
-        // neither branch.
-        "expectations.callers[10]",
-    ] {
-        assert_eq!(run.outcome(id), "PASS", "{id}:\n{}", run.stdout);
-    }
-}
-
 // --- capabilities.files-created-resolves (GM-516) ---------------------------
 
 const FILES_CREATED: &str = "capabilities.files-created-resolves";
@@ -1651,72 +1407,6 @@ fn an_unknown_files_created_key_is_a_parse_error() {
     assert!(run.stdout.contains("bogus_field") && run.stdout.contains("unknown field"), "{}", run.stdout);
     assert_eq!(run.outcome(FILES_CREATED), "SKIP", "{}", run.stdout);
     assert_no_files_created_session(&run);
-}
-
-/// The TS plugin's manifest as shipped (`resolution_delta = true`) but with
-/// `semantic_pass` off, so no language server is involved, in a directory
-/// named after its language.
-fn ts_plugin_without_semantic_pass() -> tempfile::TempDir {
-    let root = tempfile::tempdir().expect("failed to create a temp dir for the plugin");
-    let dir = root.path().join("typescript");
-    fs::create_dir_all(&dir).unwrap();
-    let shipped = fs::read_to_string(ts_plugin_dir().join("plugin.toml")).unwrap();
-    assert!(shipped.contains("resolution_delta = true"), "the shipped manifest declares resolution_delta");
-    assert!(shipped.contains("semantic_pass = true"), "the shipped manifest's capability line moved");
-    fs::write(dir.join("plugin.toml"), shipped.replace("semantic_pass = true", "semantic_pass = false"))
-        .unwrap();
-    root
-}
-
-/// A pnpm workspace whose one member, `packages/geom`, has a package.json
-/// with an entry point and no `version`. The workspace is declared by
-/// `pnpm-workspace.yaml`, not by a root package.json, so the shallowest
-/// watched file a version bump can edit is the member's package.json: the
-/// check bumps a manifest the plugin projects into its facts. (On the
-/// conformance fixture it bumps the root package.json, which is not a
-/// member, and the answer is `unchanged` whatever the projection.)
-fn ts_workspace_member_fixture() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("failed to create a temp fixture dir");
-    let files = [
-        ("pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n"),
-        ("packages/geom/package.json", "{\n  \"name\": \"@fx/geom\",\n  \"main\": \"./src/index.ts\"\n}\n"),
-        ("packages/geom/src/index.ts", "export const origin = 0;\n"),
-        ("src/main.ts", "import { origin } from \"@fx/geom\";\nexport const here = origin;\n"),
-    ];
-    for (name, contents) in files {
-        let path = dir.path().join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    }
-    dir
-}
-
-/// The TS plugin answers `unchanged` to a version-only edit of a workspace
-/// member's `package.json`, and the report names the bumped file and the
-/// answer. The fixture itself is never modified.
-///
-/// Control: project the whole manifest in the TS plugin's
-/// `facts::package_facts` (the bump answers `affected`: FAIL).
-#[test]
-fn the_typescript_plugin_answers_unchanged_to_a_version_bump() {
-    let fixture = ts_workspace_member_fixture();
-    let package_json = fixture.path().join("packages/geom/package.json");
-    let before = fs::read(&package_json).unwrap();
-
-    let plugins = ts_plugin_without_semantic_pass();
-    let run = run_check(&plugins.path().join("typescript"), fixture.path(), &[]);
-    assert_eq!(run.outcome(RESOLUTION_DELTA), "PASS", "{}", run.stdout);
-    assert!(
-        run.stdout.contains("resolution-delta: version bump of packages/geom/package.json"),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains(r#"resolution-delta: resolutionChanged -> {"kind":"unchanged"}"#),
-        "{}",
-        run.stdout
-    );
-    assert_eq!(fs::read(&package_json).unwrap(), before, "the kit must never modify the fixture");
 }
 
 /// A plugin declaring `resolution_delta` whose bulk walk writes no

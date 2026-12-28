@@ -223,7 +223,7 @@ fn stale_query(harness: &Harness, text: &str) -> std::time::Duration {
     let started = std::time::Instant::now();
     let outcome = harness.registry.ensure_fresh(&harness.conn, "src/lib.rs").unwrap();
     let elapsed = started.elapsed();
-    use g_mesh::ingest::staleness::StalenessOutcome::{ReindexedNoPriorRecord, ReindexedViaHashMismatch};
+    use g_mesh::testkit::ingest::StalenessOutcome::{ReindexedNoPriorRecord, ReindexedViaHashMismatch};
     assert!(matches!(outcome, Some(ReindexedViaHashMismatch | ReindexedNoPriorRecord)), "{outcome:?}");
     elapsed
 }

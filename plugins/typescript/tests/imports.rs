@@ -2,6 +2,8 @@
 //! an injected resolver: source text in, placeholders and `IMPORTS` edges
 //! out.
 
+mod common;
+
 use g_mesh_plugin_sdk::ids::node_id;
 use g_mesh_plugin_sdk::wire::{
     EdgeKind, NodeKind, PlaceholderTarget, Position, Range, TargetKey, TargetScope, WireNode,
@@ -430,6 +432,40 @@ fn path_call_on_a_receiver_not_bound_to_the_path_module_does_not_fold() {
     let mutable =
         extract("src/a.js", "let p = require(\"path\");\nimport(p.join(__dirname, \"boot.js\"));\n", &[]);
     assert_eq!(mutable.imported(), ["path"]);
+}
+
+/// Through the project model: a template over a same-file constant folds and
+/// its `.js` specifier resolves to the `.ts` file it names; an import of a
+/// function's return value records nothing at all, neither an edge nor a
+/// placeholder to carry one.
+#[test]
+fn a_folded_specifier_resolves_through_the_project_and_a_call_result_records_nothing() {
+    let fixture = common::Fixture::new(&[
+        (
+            "src/index.ts",
+            "const NAME = \"alpha\";\n\n\
+             export async function boot(id: string): Promise<void> {\n\
+             \x20 await import(`./plugins/${NAME}/index.js`);\n\
+             \x20 await import(getSpecifier(id));\n\
+             }\n\n\
+             function getSpecifier(id: string): string {\n\
+             \x20 return `./plugins/${id}/index.js`;\n\
+             }\n",
+        ),
+        ("src/plugins/alpha/index.ts", "export const value = \"alpha\";\n"),
+    ]);
+    let project = fixture.load();
+    let graph = fixture.extract(&project, "src/index.ts");
+
+    let modules: Vec<&WireNode> =
+        graph.graph.nodes.iter().filter(|node| node.kind == NodeKind::Module).collect();
+    let [module] = modules.as_slice() else { panic!("one module node: {modules:#?}") };
+    assert_eq!(module.native_kind.as_deref(), Some("resolved_module"));
+    assert_eq!(module.target, Some(target("src/plugins/alpha/index.ts", "*")));
+    assert_eq!(
+        graph.pairs(EdgeKind::Imports),
+        vec![("<file>".to_string(), "resolved_module:src/plugins/alpha/index.ts".to_string())]
+    );
 }
 
 // --- order ---------------------------------------------------------------------

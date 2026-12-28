@@ -1,0 +1,22 @@
+# `get_dependencies` Incoming on a module file lists the files that reach it
+# by a block-scoped `use` (`closure.rs`, inside a closure), an inline path
+# with no `use` (`inline.rs`), a path from its parent module (`cli.rs`) and a
+# module-level `use` (`stop.rs`); `unrelated.rs` names nothing of `clean`.
+# Outgoing on `crate_inline.rs`, whose only mention of `serde_json` is
+# `serde_json::to_string(..)`, lists that crate.
+#
+# Controls: make `Bodies::visit` skip `block_use_imports` and
+# `Bodies::path_import` return at once (only `stop.rs` is left); restore the
+# `Container`-only `let ... else { return }` in `Bodies::path_import` (no
+# `serde_json` row).
+
+[[importers]]
+file = "src/cli/clean.rs"
+# The walk runs from the module the file defines: an import points at a
+# module, never at a file.
+via_module = "krate::cli::clean"
+expect = ["src/cli.rs", "src/closure.rs", "src/inline.rs", "src/stop.rs"]
+
+[[imports]]
+file = "src/crate_inline.rs"
+expect = ["container:serde_json"]

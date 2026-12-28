@@ -28,9 +28,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use g_mesh::daemon;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::daemon;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::project_dir;
 
 use crate::common;
 
@@ -70,7 +70,7 @@ fn a_daemon_the_shim_leaves_behind_does_not_hold_the_client_s_pipe() {
         .lifeline()
         .arg("mcp-shim")
         .current_dir(project.path())
-        .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
+        .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

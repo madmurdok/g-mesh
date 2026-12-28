@@ -1,6 +1,6 @@
 //! The per-language reindex a settled edit to one of a manifest's
 //! `[plugin.workspace] watch_files` triggers (`go.mod`, `Cargo.toml`,
-//! `*.csproj`...). `daemon::registry::PluginRegistry::
+//! `*.csproj`...). `daemon::plugin_host::registry::PluginRegistry::
 //! workspace_language_matches` decides *whether* a settled path triggers
 //! this; this module runs it.
 //!
@@ -83,9 +83,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::daemon::bulk_index::{self, WalkContext};
-use crate::daemon::lifecycle::PluginSupervisor;
-use crate::daemon::plugin::PluginProcess;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginProcess;
+use crate::daemon::plugin_host::PluginRegistry;
+use crate::daemon::plugin_host::PluginSupervisor;
 use crate::daemon::semantic;
 use crate::embedding::pipeline::ComputedBatch;
 use crate::embedding::EmbedStats;
@@ -304,7 +304,7 @@ fn semantic_pass_after_swap(
             }
         }
 
-        let capable: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
+        let capable: HashSet<String> = registry.router().semantic_pass_languages().into_iter().collect();
         if let Err(err) = store.with(|conn| schema::reconcile_semantic_pass_rollup(conn, &capable)) {
             crate::log_role!("failed to update the project-wide semantic-pass roll-up ({err:#})");
         }
@@ -440,7 +440,8 @@ fn rebuild(
     };
     at(Stage::Planned);
 
-    let semantic_pass_languages: HashSet<String> = registry.semantic_pass_languages().into_iter().collect();
+    let semantic_pass_languages: HashSet<String> =
+        registry.router().semantic_pass_languages().into_iter().collect();
     let fingerprint = crate::plugin_manifest::fingerprint::fingerprint(manifest);
     let write = embedding.vector_write(&computed);
     let vectors = match kind {

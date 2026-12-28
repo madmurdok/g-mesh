@@ -9,6 +9,10 @@
 //! longer body, a moved range, a new signature - as a delete plus an upsert of
 //! the same id, while the edges into it that did not change (the file's
 //! `DEFINES`, a caller's `CALLS` from another file) are not re-sent. The
+//! plugin here is a toy-language fake: the in-file edits get exactly that
+//! answer from its scripted `fileChanged` diffs ([`greet_answers`]); a renamed
+//! or deleted symbol is the toy's own delete of a node another file's
+//! semantic edge points at. The
 //! delete tripped the foreign key, the whole diff rolled back, and
 //! `PluginProcess::apply_file_change` then "replayed" the file against a
 //! plugin whose cache already held the new text: an empty diff, reported as
@@ -36,19 +40,18 @@
 //!    user actually saw, and the layer where the failure used to be
 //!    swallowed.
 //!
-//! Requires the TypeScript plugin binary, which `cargo build --workspace`
-//! builds.
+//! Requires the fake plugin binary, which `cargo build --workspace` builds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon::plugin::PluginProcess;
-use g_mesh::embedding::EmbeddingPipeline;
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::storage::connection::{self, project_dir};
-use g_mesh::storage::index_store::IndexStore;
-use g_mesh::storage::schema;
+use g_mesh::testkit::daemon::PluginProcess;
+use g_mesh::testkit::embedding::EmbeddingPipeline;
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::storage::connection::{self, project_dir};
+use g_mesh::testkit::storage::index_store::IndexStore;
+use g_mesh::testkit::storage::schema;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
@@ -63,15 +66,23 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
+/// The fake plugin's language.
+const LANGUAGE: &str = "fake";
+
 /// A temp project root whose state directory (and anything still running
-/// against it) is torn down with it.
+/// against it) is torn down with it, and the plugin root it is indexed with.
 struct Project {
     dir: tempfile::TempDir,
+    plugins: common::FakePlugins,
+    plugin_dir: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().expect("failed to create a temp project root") }
+        let plugins = common::FakePlugins::new();
+        let plugin_dir =
+            g_mesh::testkit::test_plugin::install_toy_semantic_pass_capable(plugins.root(), LANGUAGE, ".fk");
+        Self { dir: tempfile::tempdir().expect("failed to create a temp project root"), plugins, plugin_dir }
     }
 
     fn root(&self) -> &Path {
@@ -90,23 +101,21 @@ impl Project {
 
     /// Kills the daemon and its plugin, if this project has them - only ever
     /// the processes this test's own state directory names: the daemon's pid
-    /// file, the legacy single plugin pid file, and the registry's
-    /// per-language one for the bundled plugin.
+    /// file and the registry's per-language one for the fake plugin.
     fn stop(&self) {
-        let mut pid_files: Vec<PathBuf> = [
+        let pid_files: Vec<PathBuf> = [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         .collect();
-        if let Ok(state) = project_dir(self.root()) {
-            pid_files.push(state.join("plugin-typescript.pid"));
-        }
         for path in pid_files {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
     }
@@ -155,21 +164,64 @@ fn orphans(conn: &Connection) -> Vec<(&'static str, i64)> {
 
 // --- PluginProcess over the production connection --------------------------
 
-const LIB: &str = "lib.ts";
+const LIB: &str = "lib.fk";
 
-const GREET: &str = "export function greet(): string {\n  return \"hello\";\n}\n";
+const GREET: &str = "fn greet\n";
 
-/// [`GREET`] with two more lines in its body: `greet`'s own range changes, so
-/// the plugin reports it as a delete plus an upsert - while the file's
-/// `DEFINES` edge into it, whose id has no position in it, is not re-sent.
-const GREET_GROWN: &str =
-    "export function greet(): string {\n  const a = 1;\n  const b = 2;\n  return \"hello\";\n}\n";
+/// [`GREET`] grown: `greet`'s own range changes, so the plugin reports it as
+/// a delete plus an upsert - while the file's `DEFINES` edge into it, whose id
+/// has no position in it, is not re-sent.
+const GREET_GROWN: &str = "fn greet\n\n";
 
 /// [`GREET_GROWN`] with three lines above it and a new function after it:
 /// every range in the file moves, and something new has to appear.
-const GREET_SHIFTED_WITH_FAREWELL: &str = "// one\n// two\n// three\n\
-     export function greet(): string {\n  const a = 1;\n  const b = 2;\n  return \"hello\";\n}\n\
-     \nexport function farewell(): string {\n  return \"bye\";\n}\n";
+const GREET_SHIFTED_WITH_FAREWELL: &str = "// one\n// two\n// three\nfn greet\n\nfn farewell\n";
+
+/// The plugin's three answers for `file_path` holding [`GREET`],
+/// [`GREET_GROWN`] and [`GREET_SHIFTED_WITH_FAREWELL`] in turn, as a plugin
+/// that sends a changed symbol as a delete plus an upsert answers them:
+/// `greet` on lines 0-2, then 0-4 (the body grew by two lines), then 3-7
+/// beside a new `farewell` on 9-11. Only the first answer carries the file's
+/// `DEFINES` edge into `greet`.
+fn greet_answers(file_path: &str) -> [String; 3] {
+    let file = format!("{file_path}#file");
+    let function = |name: &str, start: u32, end: u32| {
+        json!({
+            "id": format!("{file_path}#fn:{name}"), "kind": "Function", "name": name, "qualifiedName": name,
+            "filePath": file_path, "visibility": "public", "language": LANGUAGE,
+            "range": { "start": { "line": start, "col": 0 }, "end": { "line": end, "col": 1 } },
+        })
+    };
+    let defines = |name: &str| {
+        let to = format!("{file_path}#fn:{name}");
+        json!({
+            "id": format!("{file} -DEFINES-> {to}"), "fromId": file, "toId": to, "kind": "DEFINES",
+            "source": "syntactic", "engine": "fake-parser", "resolved": true,
+        })
+    };
+    let file_node = json!({
+        "id": file, "kind": "File", "name": file_path.rsplit('/').next().unwrap(), "qualifiedName": file_path,
+        "filePath": file_path, "visibility": "file", "language": LANGUAGE,
+        "range": { "start": { "line": 0, "col": 0 }, "end": { "line": 12, "col": 0 } },
+    });
+    let greet = format!("{file_path}#fn:greet");
+    let diff = |upsert_nodes: Value, delete_node_ids: Value, upsert_edges: Value| {
+        json!({
+            "upsertNodes": upsert_nodes, "deleteNodeIds": delete_node_ids,
+            "upsertEdges": upsert_edges, "deleteEdgeIds": [],
+        })
+        .to_string()
+    };
+    [
+        diff(json!([file_node, function("greet", 0, 2)]), json!([]), json!([defines("greet")])),
+        diff(json!([function("greet", 0, 4)]), json!([greet]), json!([])),
+        diff(
+            json!([function("greet", 3, 7), function("farewell", 9, 11)]),
+            json!([greet]),
+            json!([defines("farewell")]),
+        ),
+    ]
+}
 
 fn open_production_index(project: &Project) -> IndexStore {
     let conn = connection::open(project.root()).expect("failed to open the project's index");
@@ -178,8 +230,17 @@ fn open_production_index(project: &Project) -> IndexStore {
 }
 
 fn spawn_plugin(project: &Project) -> PluginProcess {
-    PluginProcess::spawn(project.root(), &common::typescript_manifest(), project.root().join("plugin.pid"))
-        .expect("failed to spawn the JS/TS plugin")
+    let manifest = g_mesh::testkit::plugin_manifest::read_manifest(&project.plugin_dir)
+        .unwrap_or_else(|err| panic!("the fake plugin's manifest: {err:#}"));
+    PluginProcess::spawn(project.root(), &manifest, project.root().join("plugin.pid"))
+        .expect("failed to spawn the fake plugin")
+}
+
+/// Scripts [`greet_answers`] for `file_path`.
+fn script_greet(project: &Project, file_path: &str) {
+    let answers = greet_answers(file_path);
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    g_mesh::testkit::test_plugin::set_file_changed_answers(&project.plugin_dir, file_path, &answers);
 }
 
 /// One reparse, gated the way `PluginSupervisor::file_changed` gates it for a
@@ -194,6 +255,7 @@ fn apply(plugin: &PluginProcess, conn: &IndexStore, file_path: &str) {
 fn a_declaration_edited_twice_through_a_warm_plugin_cache_is_updated_both_times() {
     let project = Project::new();
     project.write(LIB, GREET);
+    script_greet(&project, LIB);
     let conn = open_production_index(&project);
     let plugin = spawn_plugin(&project);
 
@@ -228,18 +290,15 @@ fn a_declaration_edited_twice_through_a_warm_plugin_cache_is_updated_both_times(
     assert_eq!(orphans(&conn), vec![], "no child row may outlive the nodes these edits deleted");
 }
 
-const HELPERS: &str = "helpers.ts";
-const HELPERS_ORIGINAL: &str = "export function helper(): number {\n  return 1;\n}\n\n\
-     export function doomed(): number {\n  return 2;\n}\n";
-const HELPERS_RENAMED: &str = "export function renamedHelper(): number {\n  return 1;\n}\n\n\
-     export function doomed(): number {\n  return 2;\n}\n";
-const HELPERS_WITHOUT_DOOMED: &str = "export function renamedHelper(): number {\n  return 1;\n}\n";
+const HELPERS: &str = "helpers.fk";
+const HELPERS_ORIGINAL: &str = "fn helper\n\nfn doomed\n";
+const HELPERS_RENAMED: &str = "fn renamedHelper\n\nfn doomed\n";
+const HELPERS_WITHOUT_DOOMED: &str = "fn renamedHelper\n";
 
-const CALLER: &str = "caller.ts";
-const CALLER_SOURCE: &str = "import { helper, doomed } from \"./helpers\";\n\n\
-     export function run(): number {\n  return helper() + doomed();\n}\n";
+const CALLER: &str = "caller.fk";
+const CALLER_SOURCE: &str = "fn run\nuse helpers.fk helper\nuse helpers.fk doomed\n";
 
-/// How many edges from `caller.ts`'s symbols land on a node named `name`.
+/// How many edges from `caller.fk`'s symbols land on a node named `name`.
 fn cross_file_edges_into(conn: &Connection, name: &str) -> i64 {
     conn.query_row(
         "SELECT COUNT(*) FROM edges e
@@ -257,7 +316,7 @@ fn cross_file_edges_into(conn: &Connection, name: &str) -> i64 {
 /// references - which with enforcement on rolled the whole diff back.
 ///
 /// With it off, the edit applies and the caller's edge is left dangling until
-/// `caller.ts` is itself reindexed, which is the lazy cross-file semantics
+/// `caller.fk` is itself reindexed, which is the lazy cross-file semantics
 /// `link::imports::link_diff` documents. That edge is not asserted on here:
 /// it is a consequence this test tolerates, not a guarantee it pins.
 #[test]
@@ -274,8 +333,8 @@ fn renaming_then_deleting_a_symbol_another_file_calls_is_applied() {
         let conn = conn.lock().unwrap();
         assert!(
             cross_file_edges_into(&conn, "helper") > 0 && cross_file_edges_into(&conn, "doomed") > 0,
-            "the precondition that makes this a cross-file case: caller.ts's calls must be linked \
-             onto helpers.ts's nodes"
+            "the precondition that makes this a cross-file case: caller.fk's calls must be linked \
+             onto helpers.fk's nodes"
         );
     }
 
@@ -297,7 +356,7 @@ fn renaming_then_deleting_a_symbol_another_file_calls_is_applied() {
 
 // --- The whole stack, answered over MCP ------------------------------------
 
-const OUTLINED: &str = "src/lib.ts";
+const OUTLINED: &str = "src/lib.fk";
 
 /// How long an edit gets to show up in an MCP answer. A deadlock guard rather
 /// than a timing claim: on a healthy daemon each poll's own staleness check
@@ -361,6 +420,15 @@ async fn await_outline(
 async fn get_file_outline_answers_from_a_declaration_edited_twice_under_a_running_daemon() {
     let project = Project::new();
     project.write(OUTLINED, GREET);
+    // Stamped an hour ahead: the walk leaves it without a baseline, so the
+    // first query below is always its first reparse (and first answer).
+    std::fs::File::options()
+        .write(true)
+        .open(project.root().join(OUTLINED))
+        .and_then(|file| file.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600)))
+        .expect("failed to stamp the fixture ahead");
+    script_greet(&project, OUTLINED);
+    let plugins_env = (project.plugins.env().0, project.plugins.env().1.to_path_buf());
 
     let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
         cmd.lifeline();
@@ -369,7 +437,8 @@ async fn get_file_outline_answers_from_a_declaration_edited_twice_under_a_runnin
         cmd.kill_on_drop(true)
             .arg("mcp-shim")
             .current_dir(project.root())
-            .env_remove(g_mesh::shim::PROJECT_DIR_ENV);
+            .env(plugins_env.0, &plugins_env.1)
+            .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV);
     }))
     .expect("failed to spawn the shim");
     let client = ().serve(transport).await.expect("MCP initialization failed");

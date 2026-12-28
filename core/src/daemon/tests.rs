@@ -34,9 +34,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+use super::plugin_host::GITIGNORE_REINDEX_GUARD;
 use super::watch_loop::{
     watch_and_route_once, Rescans, WatcherClock, DEBOUNCE_WINDOW, WATCHER_QUIET_HINT_AFTER,
 };
+use crate::indexing_status;
 use crate::paths::state_dir::{project_dir, DAEMON_LOCK_FILE, DAEMON_SERVING_FILE};
 use crate::storage::index_store::IndexStore;
 use crate::storage::schema;
@@ -1338,7 +1340,7 @@ fn rescans_after_an_over_guard_unignore_index_none_of_the_unignored_files() {
     indexed_file(&root, &conn, "src/a.python-src");
     let generated = root.join("generated");
     fs::create_dir_all(&generated).unwrap();
-    for index in 0..=registry::GITIGNORE_REINDEX_GUARD {
+    for index in 0..=GITIGNORE_REINDEX_GUARD {
         fs::File::create(generated.join(format!("f{index}.python-src"))).unwrap();
     }
     fs::write(root.join(GITIGNORE_FILE_NAME), "").unwrap();

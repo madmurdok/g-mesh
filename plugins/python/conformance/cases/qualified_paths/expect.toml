@@ -1,0 +1,12 @@
+# Partial-path lookup over the plugin's `qualifiedPath`s (find_definition's
+# qualifiedName-suffix rung): a nested class's method by a boundary-anchored
+# tail, and not by a tail spelled with another language's separator.
+
+[[definition]]
+symbol = "Inner.m"
+expect = ["py/shapes.py:Outer.Inner.m"]
+
+[[refusal]]
+tool = "definition"
+symbol = "Inner::m"
+contains = ["Inner::m"]

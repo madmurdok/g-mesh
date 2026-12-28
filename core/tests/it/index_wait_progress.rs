@@ -13,7 +13,7 @@
 //! The walk is held open with `bulk_index::WALK_HOLD_FILE_ENV`, which parks
 //! the finished-and-linked walk (still `Phase::Walking`) until the file is
 //! removed, so every wait below is as long as the test says rather than as
-//! long as Node happens to take. The heartbeat and the cap are shrunk from
+//! long as the plugin happens to take. The heartbeat and the cap are shrunk from
 //! 5 s / 25 min to 200 ms / 500 ms through their env overrides.
 //!
 //! Everything is real: the real binary, a real shim bootstrapping a real
@@ -27,12 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use g_mesh::daemon::bulk_index::WALK_HOLD_FILE_ENV;
-use g_mesh::ipc;
-use g_mesh::mcp::{INDEX_WAIT_CAP_ENV, PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
-use g_mesh::paths::state_dir::StateDir;
-use g_mesh::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
-use g_mesh::storage::connection::project_dir;
+use g_mesh::testkit::bulk_index::WALK_HOLD_FILE_ENV;
+use g_mesh::testkit::ipc;
+use g_mesh::testkit::mcp::{INDEX_WAIT_CAP_ENV, PROGRESS_INTERVAL_ENV, TRACE_CALLS_ENV};
+use g_mesh::testkit::paths::state_dir::StateDir;
+use g_mesh::testkit::protocol::ndjson_frame::{read_ndjson_frame, write_ndjson_frame};
+use g_mesh::testkit::storage::connection::project_dir;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock,
     ProgressNotificationParam,
@@ -49,12 +49,12 @@ use crate::common::Lifeline;
 
 const BIN: &str = env!("CARGO_BIN_EXE_g-mesh");
 
-/// One TS file with three top-level declarations, so "the full outline" is a
+/// The language of the fake plugin the project discovers.
+const FAKE_LANGUAGE: &str = "fake";
+
+/// One toy file with three top-level declarations, so "the full outline" is a
 /// list a partial or empty index cannot fake.
-const FILES: [(&str, &str); 1] = [(
-    "src/index.ts",
-    "export function connect(): number {\n  return 1;\n}\n\nexport class Pool {}\n\nexport const size = 3;\n",
-)];
+const FILES: [(&str, &str); 1] = [("src/index.fk", "fn connect\n\nfn Pool\n\nfn size\n")];
 
 const FULL_OUTLINE: [&str; 3] = ["connect", "Pool", "size"];
 
@@ -70,13 +70,17 @@ struct Project {
     dir: tempfile::TempDir,
     /// Outside the project root, so writing to it cannot feed the watcher.
     side: tempfile::TempDir,
+    plugins: common::FakePlugins,
 }
 
 impl Project {
     fn new() -> Self {
+        let plugins = common::FakePlugins::new();
+        g_mesh::testkit::test_plugin::install_toy(plugins.root(), FAKE_LANGUAGE, ".fk");
         let project = Self {
             dir: tempfile::tempdir().expect("failed to create a temp project root"),
             side: tempfile::tempdir().expect("failed to create a temp side directory"),
+            plugins,
         };
         for (rel, contents) in FILES {
             let path = project.root().join(rel);
@@ -143,19 +147,21 @@ impl Project {
     ) -> RunningService<RoleClient, H> {
         let root = self.root().to_path_buf();
         let (log, hold) = (self.log(), self.hold());
+        let plugins_env = (self.plugins.env().0, self.plugins.env().1.as_os_str().to_os_string());
         let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let transport = TokioChildProcess::new(Command::new(BIN).configure(|cmd| {
             cmd.lifeline();
             cmd.kill_on_drop(true)
                 .arg("mcp-shim")
                 .current_dir(&root)
-                .env_remove(g_mesh::shim::PROJECT_DIR_ENV)
-                .env(g_mesh::shim::DAEMON_LOG_ENV, &log)
+                .env_remove(g_mesh::testkit::shim::PROJECT_DIR_ENV)
+                .env(g_mesh::testkit::shim::DAEMON_LOG_ENV, &log)
+                .env(plugins_env.0, &plugins_env.1)
                 .env(WALK_HOLD_FILE_ENV, &hold)
                 .env(TRACE_CALLS_ENV, "1")
                 .env(PROGRESS_INTERVAL_ENV, "200")
                 // No real model: keeps the embedding backfill pass a no-op.
-                .env(g_mesh::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
+                .env(g_mesh::testkit::embedding::model::MODEL_DIR_ENV, "/nonexistent-g-mesh-test-model-dir");
             for (key, value) in &env {
                 cmd.env(key, value);
             }
@@ -170,14 +176,16 @@ impl Drop for Project {
         let _ = std::fs::remove_file(self.hold());
         for path in [
             StateDir::of(self.root()).map(|sd| sd.pid_file()),
-            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(g_mesh::daemon::plugin::BUNDLED_LANGUAGE)),
+            StateDir::of(self.root()).map(|sd| sd.plugin_pid_file(FAKE_LANGUAGE)),
         ]
         .into_iter()
         .flatten()
         {
             common::kill_pid_file(&path);
         }
-        if let Ok(endpoint) = StateDir::of(self.root()).and_then(|sd| g_mesh::control::lock::endpoint(&sd)) {
+        if let Ok(endpoint) =
+            StateDir::of(self.root()).and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
+        {
             endpoint.clear_stale();
         }
         if let Ok(state) = project_dir(self.root()) {
@@ -208,7 +216,7 @@ impl ClientHandler for ProgressRecorder {
 
 fn outline_request() -> CallToolRequestParams {
     CallToolRequestParams::new("get_file_outline")
-        .with_arguments(json!({ "file_path": "src/index.ts" }).as_object().cloned().unwrap())
+        .with_arguments(json!({ "file_path": "src/index.fk" }).as_object().cloned().unwrap())
 }
 
 async fn call_outline<H: ClientHandler>(client: &RunningService<RoleClient, H>) -> CallToolResult {
@@ -287,7 +295,7 @@ async fn a_waiting_call_with_a_token_gets_a_heartbeat_then_the_full_answer() {
         "the trace must record the request's progressToken as present:\n{log}"
     );
     // Two heartbeats can serve one call since GM-401: the indexing wait's,
-    // then `ensure_file_fresh`'s while it reindexes `src/index.ts` (written
+    // then `ensure_file_fresh`'s while it reindexes `src/index.fk` (written
     // just before the walk, so the walk leaves it without a baseline). Under
     // load that reindex can outlast a 200 ms tick, so the notifications the
     // client saw are the two traced counts together.
@@ -325,7 +333,7 @@ async fn a_waiting_call_without_a_token_gets_no_notifications_and_the_full_answe
     let bootstrap = project.connect((), &[]).await;
 
     let endpoint = StateDir::of(project.root())
-        .and_then(|sd| g_mesh::control::lock::endpoint(&sd))
+        .and_then(|sd| g_mesh::testkit::control::lock::endpoint(&sd))
         .expect("the daemon must have an endpoint");
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -381,7 +389,7 @@ fn raw_outline_call_without_token(endpoint: &ipc::Endpoint) -> (usize, Value) {
     send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     send(json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "get_file_outline", "arguments": { "file_path": "src/index.ts" } },
+        "params": { "name": "get_file_outline", "arguments": { "file_path": "src/index.fk" } },
     }));
 
     let mut progress_frames = 0;

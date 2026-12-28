@@ -3,7 +3,8 @@
 
 use rusqlite::Connection;
 
-use crate::daemon::{bulk_index, plugin};
+use crate::daemon::bulk_index;
+use crate::daemon::plugin_host::process;
 use crate::mcp::instructions_test_support::{
     build_instructions as build, cause_of, failed, failed_item, indexed, real_plugins,
     rendered_with_rust_failed, warm_real, MAX_CAUSE_BYTES,
@@ -120,7 +121,7 @@ fn an_unbuilt_workspace_plugin_binary_renders_the_build_hint_not_the_step() {
         Some(LanguageOutcome::Failed { error }) => error.clone(),
         other => panic!("rust must be Failed, got {other:?}"),
     };
-    let hint = plugin::missing_workspace_binary_hint(&binary)
+    let hint = process::missing_workspace_binary_hint(&binary)
         .expect("the fixture must be the unbuilt-workspace-binary shape");
     assert!(hint.contains("cargo build --workspace"), "{hint}");
     assert_eq!(
@@ -145,7 +146,7 @@ fn an_unbuilt_workspace_plugin_binary_renders_the_build_hint_not_the_step() {
 
     // The Windows spelling of the same hint, on any host: the `.exe` name
     // still leaves the whole build command inside the cause's byte cap.
-    let windows = plugin::missing_workspace_binary_hint_with_suffix(&binary, ".exe")
+    let windows = process::missing_workspace_binary_hint_with_suffix(&binary, ".exe")
         .expect("the fixture must be the unbuilt-workspace-binary shape");
     let cause = cause_of(&windows);
     assert!(cause.starts_with("Run `cargo build --workspace` in "), "{cause}");
@@ -197,7 +198,7 @@ fn the_cap_never_cuts_the_build_command_out_of_the_longest_windows_hint() {
                 std::fs::write(workspace.path().join("Cargo.toml"), "[workspace]\n").unwrap();
             }
             let binary = workspace.path().join("target").join(profile).join(&name);
-            let hint = plugin::missing_workspace_binary_hint_with_suffix(&binary, ".exe")
+            let hint = process::missing_workspace_binary_hint_with_suffix(&binary, ".exe")
                 .expect("the fixture must be the unbuilt-workspace-binary shape");
             let error = format!("failed to spawn the {language} plugin's bulk index\n{hint}");
 

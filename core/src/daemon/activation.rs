@@ -43,7 +43,7 @@ use anyhow::{Context, Result};
 
 use crate::daemon::bulk_index;
 use crate::daemon::lifecycle::CoreActivity;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginRegistry;
 use crate::daemon::seed::SeedGate;
 use crate::daemon::semantic;
 use crate::daemon::watch_loop::{spawn_watch_consumer, ConsumerStart, WATCH_CANARY_DIR};

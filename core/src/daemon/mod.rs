@@ -3,23 +3,17 @@
 mod activation;
 pub mod build_stamp;
 pub mod bulk_index;
-mod startup;
-pub(crate) mod watch_loop;
-pub use crate::project_detect as candidates;
 pub mod client;
 pub(crate) mod config_reindex;
 pub mod front;
-pub mod identity;
-pub use crate::indexing_status;
 pub mod lifecycle;
 pub(crate) mod mcp_host;
-pub use crate::plugin_manifest as manifest;
-pub mod memory;
 pub(crate) mod path_case;
-pub mod plugin;
-pub mod registry;
+pub(crate) mod plugin_host;
 pub mod seed;
 pub mod semantic;
+mod startup;
+pub(crate) mod watch_loop;
 pub mod workspace_reindex;
 
 use std::fs::{File, TryLockError};
@@ -31,16 +25,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use crate::daemon::lifecycle::CoreActivity;
-use crate::daemon::registry::PluginRegistry;
+use crate::daemon::plugin_host::PluginRegistry;
 use crate::daemon::startup::StartupPlan;
 use crate::indexing_status::IndexingStatus;
 use crate::ipc;
 use crate::mcp;
 use crate::paths::state_dir::{OnUnreadable, StateDir};
+use crate::project_detect as candidates;
 use crate::storage::index_store::IndexStore;
 
 pub use crate::control::lock::{inspect_daemon_lock, DaemonLock};
-pub use crate::paths::state_dir::{read_pid_file, read_pid_file_result, write_pid_file};
+pub use crate::paths::state_dir::{read_pid_file, write_pid_file};
 
 /// Whether a process with this pid exists: a snapshot, and pids are reused, so
 /// callers that care corroborate it with the endpoint.
@@ -230,8 +225,6 @@ pub(crate) fn acquire_singleton_lock(dir: &StateDir) -> Result<Option<File>> {
 
 #[cfg(test)]
 mod failed_language_tests;
-#[cfg(test)]
-mod member_name_collision_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

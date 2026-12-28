@@ -1,11 +1,11 @@
-//! `g_mesh::log_line!` writes each line in one `write(2)`, so
+//! `g_mesh::testkit::log_line!` writes each line in one `write(2)`, so
 //! processes sharing the daemon log never split each other's lines. The tests
 //! themselves are in `log_line/shared.rs`, shared with the plugin SDK's copy
 //! of the macro (`plugins/sdk/tests/log_line_atomic.rs`); the one below is
 //! core's only, because it needs `libc` to grow a socket's buffers.
 #![cfg(unix)]
 
-use g_mesh::log_line;
+use g_mesh::testkit::log_line;
 
 include!("../log_line/shared.rs");
 

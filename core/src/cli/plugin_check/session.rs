@@ -14,7 +14,7 @@
 //! `cli::plugin_check::expectations` queries exactly the linked state this
 //! builds.
 //!
-//! Four things differ from `daemon::plugin::PluginProcess` /
+//! Four things differ from `daemon::plugin_host::process::PluginProcess` /
 //! `daemon::bulk_index::walk_one_language`, each on purpose:
 //!
 //! - **The pipes are tee'd.** [`TeeReader`]/[`TeeWriter`] copy every byte
@@ -71,7 +71,7 @@ use rusqlite::Connection;
 use super::checks::is_placeholder;
 use super::expectations::FilesCreatedPair;
 use crate::daemon::bulk_index::{self, WalkContext, BULK_INDEX_FLAG};
-use crate::daemon::plugin::RoundTripTimeouts;
+use crate::daemon::plugin_host::RoundTripTimeouts;
 use crate::embedding::EmbeddingPipeline;
 use crate::graph::queries;
 pub(crate) use crate::graph::queries::{ImportRow, StoredRange};
@@ -397,7 +397,7 @@ pub(crate) fn run_bulk(manifest: &PluginManifest, scratch: &Scratch, timeout: Du
 
     // The same missing-binary check `daemon::bulk_index::walk_one_language`
     // makes before spawning this same plugin, for the same reason - see
-    // `daemon::plugin::missing_workspace_binary_hint`'s doc comment. Without
+    // `daemon::plugin_host::process::missing_workspace_binary_hint`'s doc comment. Without
     // it, a fresh worktree's unbuilt `target/debug/g-mesh-plugin-{python,rust}`
     // fails `Command::spawn` below with a bare `No such file or directory
     // (os error 2)`, which blames the plugin for a build step nothing in
@@ -408,7 +408,8 @@ pub(crate) fn run_bulk(manifest: &PluginManifest, scratch: &Scratch, timeout: Du
     // produces them and this kit deliberately does not run it - see this
     // module's doc comment on why a crash/missing binary is a finding, not
     // something to work around.
-    if let Some(hint) = crate::daemon::plugin::missing_workspace_binary_hint(&manifest.command) {
+    if let Some(hint) = crate::daemon::plugin_host::process::missing_workspace_binary_hint(&manifest.command)
+    {
         return BulkRun { bytes: Vec::new(), lines: Vec::new(), failure: Some(hint) };
     }
 
@@ -1590,12 +1591,14 @@ impl<'a> Driver<'a> {
             .stderr(Stdio::piped());
         scratch.isolate(&mut command);
 
-        // As in `run_bulk` above - see `daemon::plugin::missing_workspace_binary_hint`'s
+        // As in `run_bulk` above - see `daemon::plugin_host::process::missing_workspace_binary_hint`'s
         // doc comment. `missing_workspace_binary_hint` alone, not the
         // combined `missing_plugin_binary_hint`, for the same reason given there:
         // the typescript plugin's own spawn failure here is already honest and
         // must stay untouched.
-        if let Some(hint) = crate::daemon::plugin::missing_workspace_binary_hint(&manifest.command) {
+        if let Some(hint) =
+            crate::daemon::plugin_host::process::missing_workspace_binary_hint(&manifest.command)
+        {
             return Err(Box::new(Session { failure: Some(hint), ..Session::default() }));
         }
 

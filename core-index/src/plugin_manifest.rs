@@ -700,7 +700,7 @@ impl crate::languages::DiscoveredLanguages for DiscoveredPlugins {
 }
 
 /// Every language among `manifests` whose `capabilities.semantic_pass` is
-/// `true`. The one filter behind both `PluginRegistry::semantic_pass_languages`
+/// `true`. The one filter behind both `LanguageRouter::semantic_pass_languages`
 /// and `daemon::semantic::run_once`. Sorted for determinism: the passes run
 /// sequentially, and `HashMap` order would vary which runs first.
 pub fn semantic_pass_capable_languages(manifests: &HashMap<String, PluginManifest>) -> Vec<String> {
