@@ -147,8 +147,7 @@ pub(super) fn refuses(nl: &NlWindow) -> Option<bool> {
 /// Hand-written, not generated: a model file keeps every measured
 /// language's threshold. A model whose rerank variant has no entry keeps the
 /// floor for every language.
-pub(super) const FLOOR_LANGUAGES: &[(&str, &[&str])] =
-    &[("l6", &["typescript"]), ("qat", &["python", "typescript"])];
+pub(super) const FLOOR_LANGUAGES: &[(&str, &[&str])] = &[("l6", &["typescript"]), ("qat", &["typescript"])];
 
 /// The verdict production uses: [`refuses`], except `None` (keep the floor)
 /// when the shown row's language is in [`FLOOR_LANGUAGES`] for the model's

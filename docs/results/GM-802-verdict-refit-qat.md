@@ -37,11 +37,13 @@ the TypeScript misled delta would be +18.18 [+7.95, +28.41], which is why TypeSc
 
 ## Owner decision (2026-12-28)
 
-"Python на правиле при QAT (Recommended)": on the qat stack a prose page whose shown row is Python keeps F4,
-as TypeScript does (`FLOOR_LANGUAGES` in `core-mcp/src/nl_verdict.rs` is now per stack: l6 `typescript`, qat
-`python`, `typescript`). Go and Rust use the refit qat verdict; the l6 stack is unchanged (Go, Python and Rust on
-the model). This read is not re-run: the held-out numbers above stay as measured, and the measure script's shipped
-arm now treats Python as F4 at `--ce qat`.
+First: "Python на правиле при QAT (Recommended)". The review (GM-802/S11) then re-ran the held-out read
+once, deterministically, for the shipped verdict with Python on F4: pooled dCW go/python/rust -11.87, 90%
+[-14.22, -9.57] (criterion 2 passes; misled go -5.95, python 0, rust -13.46), below l6's -16.97. With the
+corrected numbers the owner chose: "Включить и для Python (Recommended)". The qat stack ships the refit
+verdict for Go, Python and Rust (the shipped-arm numbers in the verdict table above, dCW -18.87);
+`FLOOR_LANGUAGES` stays per stack and lists TypeScript on both. Python's criterion-3 miss (+4.76, 3 queries,
+CI [-6.35, +15.87]) is accepted by that decision.
 
 ## Control: the arms differ
 
